@@ -1125,7 +1125,7 @@ CI fails if:
 
 ## Implementation status
 
-All four milestones are implemented. No release has been made, and no CI server is set up; `tools/check.py` runs the checks that CI should run.
+All four milestones are implemented. Version 0.1.0 contains them. It is not on PyPI, and no CI server is set up; `tools/check.py` runs the checks that CI should run.
 
 - **Generator mode is kept.** The comparison and its reasons are in `design/generators.md`. It is open to review.
 - **Plans** are kept per client class, under the declaration, the service class and the full path prefix, because one service can be attached in two places.

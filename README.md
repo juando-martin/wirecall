@@ -60,13 +60,14 @@ body. The return type says how to read the response.
 
 ## Installation
 
-wirecall needs Python 3.11 or later. It is not on PyPI yet, so install it from a
-checkout of this repository:
+wirecall needs Python 3.11 or later. It is not on PyPI yet, so install it from
+GitHub:
 
 ```shell
-pip install .
-pip install ".[pydantic]"   # or ".[cattrs]", for the adapters
+pip install "wirecall @ git+https://github.com/juando-martin/wirecall@v0.1.0"
 ```
+
+For the adapters, write `wirecall[pydantic]` or `wirecall[cattrs]` instead.
 
 Its only required dependency is [httpx2](https://pypi.org/project/httpx2/).
 
@@ -135,8 +136,7 @@ uv run python tools/docs.py serve   # http://127.0.0.1:8000
 
 ## Status
 
-This is an early version with no release yet, and its interfaces may change before
-1.0. [CHANGES.md](CHANGES.md) lists the changes. The library is synchronous; async
+This is an early version, and its interfaces may change before 1.0. [CHANGES.md](CHANGES.md) lists the changes. The library is synchronous; async
 clients and pagination are planned for later.
 
 ## Development
