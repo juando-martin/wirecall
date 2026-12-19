@@ -46,6 +46,14 @@ def test_readme(monkeypatch, capsys):
     mock = MockTransport()
     mock.on("GET", "/v2/pet/1", json={"id": 1, "name": "Rex"})
     monkeypatch.setattr(wirecall._client, "HttpxTransport", lambda: mock)
+    mock.on("GET", "/v2/pet/findByStatus", status=404, json={"message": "none"})
+    mock.on("GET", "/v2/events", content=b'{"id": 2, "name": "Max"}\n')
+    space = {"__name__": "readme"}
     for line, code in blocks(ROOT / "README.md"):
-        exec(compile("\n" * line + code, "README.md", "exec", dont_inherit=True), {"__name__": "readme"})
-    assert "Rex" in capsys.readouterr().out
+        exec(compile("\n" * line + code, "README.md", "exec", dont_inherit=True), space)
+    assert capsys.readouterr().out == "Pet(id=1, name='Rex', status=None)\n404 none\nMax\n"
+
+
+def test_readme_links():
+    for target in re.findall(r"\]\((?!http)([^)#]+)\)", (ROOT / "README.md").read_text()):
+        assert (ROOT / target).exists(), target

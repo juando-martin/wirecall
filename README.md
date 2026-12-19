@@ -1,7 +1,7 @@
 # wirecall
 
-Typed, declarative HTTP clients for Python. You write the signatures of an API.
-The library sends the requests and converts the answers.
+Typed, declarative HTTP clients for Python. You write the signatures of an API as
+Python methods, and wirecall sends the requests and converts the answers.
 
 ```python
 from dataclasses import dataclass
@@ -19,7 +19,8 @@ class Pet:
 
 class Pets(Service, path="/pet"):
     @GET("/{pet_id}", none_on=404)
-    def get(self, pet_id: int) -> Optional[Pet]: ...
+    def get(self, pet_id: int) -> Optional[Pet]:
+        """Return a pet, or None if it does not exist."""
 
     @GET("/findByStatus")
     def find_by_status(self, status: List[str]) -> List[Pet]: ...
@@ -33,29 +34,122 @@ class PetStore(Client):
 
 
 with PetStore("https://petstore.example.com/v2", timeout=10) as api:
-    print(api.pets.get(1))
+    print(api.pets.get(1))  # Pet(id=1, name='Rex', status=None)
 ```
 
-- Methods keep their signatures, so editors and type checkers understand them.
-- Mistakes in a declaration are reported when the module is imported.
-- Streams, files, retries, deadlines and token refresh are built in.
-- Every call has a timeout, secrets are hidden in logs, and credentials go only to
-  the origin of the API.
+`pet_id` goes into the path, `status` into the query string and `pet` into a JSON
+body. The return type says how to read the response.
 
-The library needs Python 3.11 or later and is synchronous. It has not been
-released yet, and its interfaces may change before 1.0.
+## Features
+
+- **Real methods.** Editors and type checkers see your signatures. The library is
+  checked with mypy and pyright.
+- **Early errors.** A placeholder without a parameter, or a type that cannot be
+  converted, is reported when the module is imported.
+- **Your own models.** Dataclasses, annotated classes, `TypedDict` and pydantic
+  models work as they are. There are adapters for clients built on pydantic or
+  cattrs.
+- **Streams and files.** Lines, JSON lines and bytes are available as they arrive.
+  Uploads are not read into memory.
+- **Retries and deadlines.** Retries are off by default. When they are on, a request
+  is repeated only if that is safe, and a deadline can limit the whole call.
+- **Safe defaults.** Calls time out, known secrets are hidden in logs, and
+  credentials are sent only to the origin of the API.
+- **Full control when needed.** A generator endpoint can change the request, see the
+  raw response and send again.
+
+## Installation
+
+wirecall needs Python 3.11 or later. It is not on PyPI yet, so install it from a
+checkout of this repository:
+
+```shell
+pip install .
+pip install ".[pydantic]"   # or ".[cattrs]", for the adapters
+```
+
+Its only required dependency is [httpx2](https://pypi.org/project/httpx2/).
+
+## A few more examples
+
+Authentication, retries and errors:
+
+```python
+from wirecall import BearerAuth, NotFound, Retry
+
+api = PetStore(
+    "https://petstore.example.com/v2",
+    auth=BearerAuth("my-token"),
+    retry=Retry(attempts=3),
+    deadline=30,
+)
+try:
+    api.pets.find_by_status(["sold"])
+except NotFound as error:
+    print(error.status_code, error.message)
+```
+
+A stream, where each line is converted as soon as it arrives:
+
+```python
+from wirecall import Stream
+
+
+class Events(Client):
+    @GET("/events")
+    def follow(self) -> Stream[Pet]: ...
+
+
+with Events("https://petstore.example.com/v2").follow() as pets:
+    for pet in pets:
+        print(pet.name)
+```
+
+Tests without a network:
+
+```python
+from wirecall.testing import MockTransport
+
+mock = MockTransport()
+mock.on("GET", "/v2/pet/1", json={"id": 1, "name": "Rex"})
+
+api = PetStore("https://petstore.example.com/v2", transport=mock)
+assert api.pets.get(1) == Pet(1, "Rex")
+assert mock.requests[0].method == "GET"
+```
+
+[examples/petstore.py](examples/petstore.py) is a complete client for the Swagger
+Petstore.
 
 ## Documentation
 
-The guides and the reference are in `docs/`. To build and read them:
+Start with [Getting started](docs/getting-started.rst). To read all the guides and
+the API reference in a browser, use [uv](https://docs.astral.sh/uv/):
 
 ```shell
 uv sync --all-extras
-uv run python tools/docs.py serve
+uv run python tools/docs.py serve   # http://127.0.0.1:8000
 ```
 
-`examples/petstore.py` is a complete client. `DESIGN.md` explains the decisions.
+[DESIGN.md](DESIGN.md) explains how the library works and why.
+
+## Status
+
+This is an early version with no release yet, and its interfaces may change before
+1.0. [CHANGES.md](CHANGES.md) lists the changes. The library is synchronous; async
+clients and pagination are planned for later.
+
+## Development
+
+```shell
+uv sync --all-extras
+uv run python tools/check.py                  # lint, types, tests and docs
+uv run python tools/check.py --all-pythons    # also test on Python 3.11 to 3.14
+uv run python tools/check.py --petstore       # also test against a real server
+```
+
+The last one needs Podman or Docker. See [Contributing](docs/contributing.rst).
 
 ## Licence
 
-GPL-3.0-or-later
+[GPL-3.0-or-later](LICENSE). Copyright (C) 2026 Juan Domingo Martín.
