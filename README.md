@@ -60,14 +60,13 @@ body. The return type says how to read the response.
 
 ## Installation
 
-wirecall needs Python 3.11 or later. It is not on PyPI yet, so install it from
-GitHub:
+wirecall needs Python 3.11 or later. Install it from PyPI:
 
 ```shell
-pip install "wirecall @ git+https://github.com/juando-martin/wirecall@v0.1.0"
+pip install wirecall
 ```
 
-For the adapters, write `wirecall[pydantic]` or `wirecall[cattrs]` instead.
+For the adapters, install `"wirecall[pydantic]"` or `"wirecall[cattrs]"` instead.
 
 Its only required dependency is [httpx2](https://pypi.org/project/httpx2/).
 

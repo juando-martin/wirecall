@@ -1125,7 +1125,7 @@ CI fails if:
 
 ## Implementation status
 
-All four milestones are implemented. Version 0.1.0 contains them. GitHub Actions runs the checks on every push and the Petstore tests every night. A version tag runs them all and then publishes to PyPI. `tools/check.py` runs the same checks locally.
+All four milestones are implemented. Version 0.1.0 contains them, and 0.1.1 is the first one on PyPI. GitHub Actions runs the checks on every push and the Petstore tests every night. A version tag runs them all and then publishes to PyPI. `tools/check.py` runs the same checks locally.
 
 - **Generator mode is kept.** The comparison and its reasons are in `design/generators.md`. It is open to review.
 - **Plans** are kept per client class, under the declaration, the service class and the full path prefix, because one service can be attached in two places.

@@ -1,11 +1,11 @@
 Getting started
 ===============
 
-Install the library from GitHub. It needs Python 3.11 or later:
+Install the library from PyPI. It needs Python 3.11 or later:
 
 .. code-block:: shell
 
-   pip install "wirecall @ git+https://github.com/juando-martin/wirecall@v0.1.0"
+   pip install wirecall
 
 .. setup
    mock.on("GET", "/v2/pet/1", json={"id": 1, "name": "Rex", "photoUrls": []})
