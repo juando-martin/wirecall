@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wirecall"
+version = "0.1.0.dev0"
+description = "Typed, declarative HTTP clients"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Juan Domingo Martín" }]
+requires-python = ">=3.11"
+keywords = ["http", "client", "rest", "api", "typed", "declarative"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP",
+    "Typing :: Typed",
+]
+dependencies = ["httpx2>=2.18"]
+
+[project.optional-dependencies]
+pydantic = ["pydantic>=2.7"]
+cattrs = ["cattrs>=24.1"]
+docs = ["sphinx>=8,<9"]
+
+[dependency-groups]
+dev = [
+    "cattrs>=24.1",
+    "mypy>=2.5",
+    "pydantic>=2.7",
+    "pyright>=1.1.414",
+    "pytest>=8",
+    "pytest-xdist>=3.6",
+    "ruff>=0.14",
+    "sphinx>=8,<9",
+    "trustme>=1.2",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+wirecall = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["error"]
+markers = ["petstore: needs a container with the Petstore server"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "D", "UP", "RUF100"]
+ignore = ["D105", "D107", "UP007", "UP006", "UP035", "UP045"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "E501", "B"]
+"docs/conf.py" = ["D"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+[tool.pyright]
+include = ["src"]
+typeCheckingMode = "standard"

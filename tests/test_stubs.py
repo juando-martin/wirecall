@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Juan Domingo Martín
+"""Which method bodies count as stubs. CI runs this on every Python version."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+from wirecall._stubs import body_mode
+
+
+def dots(self): ...
+def empty(self): pass
+def doc(self):
+    """Doc."""
+def doc_dots(self):
+    """Doc."""
+    ...
+def doc_nie(self):
+    """Doc."""
+    raise NotImplementedError
+def nie(self): raise NotImplementedError
+def nothing(self): return None
+def defaults(self, a=1, *, b="x"): ...
+
+
+def five(self): return 5
+def text(self): return "abc"
+def true(self): return True
+def other_error(self): raise ValueError
+def message(self): raise NotImplementedError("later")
+def calls(self): self.run()
+def super_call(self): return super().get()
+def branch(self):
+    if self.x:
+        return 1
+def doc_five(self):
+    """Doc."""
+    return 5
+def doc_text(self):
+    """Doc."""
+    return "Doc."
+
+
+def generator(self):
+    yield 1
+
+
+async def coroutine(self): ...
+async def async_generator(self):
+    yield 1
+
+
+STUBS = [dots, empty, doc, doc_dots, doc_nie, nie, nothing, defaults]
+BODIES = [five, text, true, other_error, message, calls, super_call, branch, doc_five, doc_text]
+
+
+@pytest.mark.parametrize("function", STUBS, ids=lambda f: f.__name__)
+def test_stub(function):
+    assert body_mode(function, False) == "stub"
+
+
+@pytest.mark.parametrize("function", BODIES, ids=lambda f: f.__name__)
+def test_other_body_is_an_error(function):
+    with pytest.raises(TypeError, match="plain method"):
+        body_mode(function, False)
+    assert body_mode(function, True) == "stub"
+
+
+def test_generator():
+    assert body_mode(generator, False) == "generator"
+
+
+@pytest.mark.parametrize("function", [coroutine, async_generator])
+def test_async_is_rejected(function):
+    with pytest.raises(TypeError, match="not supported yet"):
+        body_mode(function, False)
+
+
+@pytest.mark.parametrize("flag", ["-O", "-OO"])
+def test_optimized_python(flag):
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1])\n"
+        "import test_stubs as t\n"
+        "bad = [f.__name__ for f in t.STUBS if t.body_mode(f, False) != 'stub']\n"
+        "for f in t.BODIES:\n"
+        "    try: t.body_mode(f, False)\n"
+        "    except TypeError: continue\n"
+        "    bad.append(f.__name__)\n"
+        "sys.exit(' '.join(bad) or 0)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, flag, "-c", code, os.path.dirname(__file__)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

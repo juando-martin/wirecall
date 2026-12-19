@@ -1,0 +1,525 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Juan Domingo Martín
+"""Where each parameter goes in the request."""
+
+from __future__ import annotations
+
+import collections.abc as cabc
+import io
+import re
+import secrets
+import typing
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Annotated, Any, BinaryIO, Literal, Optional, TypeVar, Union
+from urllib.parse import quote
+
+from ._content import BodyContent, Content, FileWindow, as_content, is_file, is_raw
+from ._converter import ConverterProtocol
+from ._headers import Headers
+from ._sentinels import UNSET
+from ._types import is_simple, members, strip, type_name, without_none
+from .backends import encode_form, multipart_stream
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class ParamInfo:
+    """One parameter of an endpoint, as its marker sees it.
+
+    Attributes:
+        name: The Python name.
+        type: The annotation without its marker.
+        default: The default value, or ``inspect.Parameter.empty``.
+        wire_name: The name that the API uses, if the marker gives no other.
+    """
+
+    name: str
+    type: Any
+    default: Any
+    wire_name: str
+
+
+@dataclass(frozen=True)
+class FilePart:
+    """A file to upload, with its name and media type.
+
+    Attributes:
+        content: The bytes, an open binary file, or a path.
+        filename: The name to send. By default it is the name of the file.
+        content_type: The media type. By default it is guessed from the name.
+    """
+
+    content: Union[bytes, IO[bytes], Path]
+    filename: Optional[str] = None
+    content_type: Optional[str] = None
+
+    def name(self) -> str:
+        """Return the file name to send."""
+        if self.filename is not None:
+            return self.filename
+        source = self.content
+        name = source.name if isinstance(source, Path) else getattr(source, "name", "")
+        return Path(name).name if isinstance(name, str) and name else "upload"
+
+
+class MultipartContent(Content):
+    """A multipart body, encoded again each time it is sent.
+
+    The boundary is chosen once, so every reading gives the same bytes. Paths
+    are opened for each reading and closed afterwards.
+
+    Args:
+        fields: The text parts.
+        files: The file parts, with their names.
+    """
+
+    def __init__(
+        self, fields: list[tuple[str, str]], files: list[tuple[str, FilePart]]
+    ) -> None:
+        self.boundary = secrets.token_hex(16)
+        self._fields = fields
+        self._files = [(name, part, self._window(part.content)) for name, part in files]
+        self.replayable = all(
+            window is None or window.seekable for _, _, window in self._files
+        )
+        opened: list[IO[bytes]] = []
+        try:
+            self.length = self._encode(opened)[0]
+        finally:
+            for file in opened:
+                file.close()
+
+    @staticmethod
+    def _window(content: Any) -> Optional[FileWindow]:
+        if isinstance(content, (bytes, bytearray, Path)):
+            return None
+        if not is_file(content):
+            raise TypeError(f"cannot upload {type(content).__name__} as a file")
+        return FileWindow(content)
+
+    def _encode(self, opened: list[IO[bytes]]) -> tuple[Optional[int], Iterator[bytes]]:
+        files = []
+        for name, part, window in self._files:
+            source: Any = window
+            if isinstance(part.content, Path):
+                file = part.content.open("rb")
+                opened.append(file)
+                source = FileWindow(file)
+            elif window is None:
+                source = bytes(typing.cast(bytes, part.content))
+            else:
+                window.rewind()
+            files.append((name, part.name(), source, part.content_type))
+        return multipart_stream(self._fields, files, self.boundary)
+
+    def _open(self) -> Iterator[bytes]:
+        opened: list[IO[bytes]] = []
+        try:
+            yield from self._encode(opened)[1]
+        finally:
+            for file in opened:
+                file.close()
+
+
+@dataclass
+class RequestBuilder:
+    """Collects the parts of a request while the markers are applied.
+
+    Attributes:
+        converter: The converter of the client.
+        param: The parameter that is being applied.
+        path_values: Encoded values of the path placeholders.
+        query: Names and values, not encoded.
+        headers: Header fields set by parameters.
+    """
+
+    converter: ConverterProtocol
+    param: ParamInfo = field(init=False)
+    path_values: dict[str, str] = field(default_factory=dict)
+    query: list[tuple[str, str]] = field(default_factory=list)
+    headers: Headers = field(default_factory=Headers)
+    partial: bool = False
+    _secret_query: set[str] = field(default_factory=set)
+    _secret_headers: set[str] = field(default_factory=set)
+    _embedded: Optional[dict[str, Any]] = None
+    _form: list[tuple[str, str]] = field(default_factory=list)
+    _files: list[tuple[str, FilePart]] = field(default_factory=list)
+    _kind: str = ""
+    _content: BodyContent = None
+    _content_type: Optional[str] = None
+
+    def add_query(self, name: str, value: str, *, secret: bool = False) -> None:
+        """Add a query parameter.
+
+        Args:
+            name: The name, not encoded.
+            value: The value, not encoded.
+            secret: Whether to hide the value in logs and errors.
+        """
+        self.query.append((name, value))
+        if secret:
+            self._secret_query.add(name)
+
+    def set_header(self, name: str, value: str, *, secret: bool = False) -> None:
+        """Set a header field.
+
+        Args:
+            name: The name of the field.
+            value: The value, without line breaks.
+            secret: Whether to hide the value in logs and errors.
+        """
+        self.headers[name] = value
+        if secret:
+            self._secret_headers.add(name.lower())
+
+    def _claim(self, kind: str) -> None:
+        if self._kind and (self._kind != kind or kind in ("json", "raw")):
+            raise TypeError("a request cannot have more than one body")
+        self._kind = kind
+
+    def set_json(self, value: Any) -> None:
+        """Set the whole body to a value encoded as JSON."""
+        self._claim("json")
+        data = self.converter.unstructure(value, partial=self.partial)
+        self._content = self.converter.dump_json(data)
+        self._content_type = "application/json"
+
+    def set_raw(self, value: Any, content_type: Optional[str] = None) -> None:
+        """Set the whole body to bytes, a file, a path or an iterable of bytes.
+
+        Args:
+            value: The body.
+            content_type: Its media type.
+        """
+        self._claim("raw")
+        self._content = as_content(value)
+        self._content_type = content_type or "application/octet-stream"
+
+    def embed(self, name: str, value: Any) -> None:
+        """Add one key to a JSON body that is made of several parameters."""
+        self._claim("embedded")
+        if self._embedded is None:
+            self._embedded = {}
+        self._embedded[name] = self.converter.unstructure(value, partial=self.partial)
+
+    def add_form(self, name: str, value: str) -> None:
+        """Add a form field."""
+        self._claim("form")
+        self._form.append((name, value))
+
+    def add_file(self, name: str, part: FilePart) -> None:
+        """Add a file, which makes the body ``multipart/form-data``."""
+        self._claim("form")
+        self._files.append((name, part))
+
+    def body(self) -> tuple[BodyContent, Optional[str]]:
+        """Return the finished body and its media type."""
+        if self._files:
+            multipart = MultipartContent(self._form, self._files)
+            return multipart, f"multipart/form-data; boundary={multipart.boundary}"
+        if self._form:
+            return encode_form(self._form), "application/x-www-form-urlencoded"
+        if self._embedded is not None:
+            data = self.converter.dump_json(self._embedded)
+            return data, "application/json"
+        return self._content, self._content_type
+
+
+class ParamMarker:
+    """Puts one parameter into the request.
+
+    Subclass it to add a new kind of parameter, and use an instance in
+    ``Annotated``. This interface is provisional.
+    """
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Check the parameter when the client class is created.
+
+        Raises:
+            TypeError: The marker does not work with this parameter.
+        """
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Write a value to the request, on each call.
+
+        Args:
+            request: The request so far; ``request.param`` is the parameter.
+            value: The argument of the call, or its default.
+        """
+        raise NotImplementedError
+
+
+def _check_text(param: ParamInfo, converter: ConverterProtocol, place: str) -> None:
+    """Reject types that have no text form."""
+    can_param = getattr(converter, "can_param", is_simple)
+    if not can_param(param.type):
+        raise TypeError(
+            f"the parameter {param.name!r} of type {type_name(param.type)} cannot go "
+            f"into the {place}; use Body[...] or register an unstructure hook"
+        )
+
+
+def _texts(request: RequestBuilder, value: Any) -> list[str]:
+    """Return the text of each value, or nothing if it is left out."""
+    text = request.converter.to_param(value)
+    if text is None:
+        return []
+    return text if isinstance(text, list) else [text]
+
+
+def check_segments(path: str) -> None:
+    r"""Reject ``.`` and ``..`` segments, split at ``/`` and ``\``.
+
+    Raises:
+        ValueError: The path has one, so it could reach another endpoint.
+    """
+    if any(part in (".", "..") for part in re.split(r"[/\\]", path)):
+        raise ValueError(f"the path value {path!r} contains a '.' or '..' segment")
+
+
+@dataclass(frozen=True)
+class PathParam(ParamMarker):
+    """Options of a parameter that fills a placeholder of the path.
+
+    A parameter is matched with its placeholder by name, so this is needed only
+    for the options.
+
+    Attributes:
+        name: The placeholder, if it is not the name of the parameter.
+        multi: Whether the value may have several segments. Its slashes are
+            kept, and each segment is encoded by itself.
+    """
+
+    name: Optional[str] = None
+    multi: bool = False
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Reject lists, models and other types without a single text."""
+        _check_text(param, converter, "path")
+        from ._types import is_list
+
+        if any(is_list(member) for member in members(param.type)):
+            raise TypeError(f"the path parameter {param.name!r} cannot be a list")
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Encode the value for its placeholder."""
+        name = request.param.name
+        text = request.converter.to_param(value)
+        if not isinstance(text, str):
+            raise ValueError(f"the path parameter {name!r} must have a single value")
+        if not text:
+            raise ValueError(f"the path parameter {name!r} is empty")
+        check_segments(text)
+        if self.multi:
+            segments = text.split("/")
+            if not all(segments[:-1]) or segments == [""]:
+                raise ValueError(
+                    f"the path parameter {name!r} has an empty segment: {text!r}"
+                )
+            encoded = "/".join(quote(segment, safe="") for segment in segments)
+        else:
+            encoded = quote(text, safe="")
+        request.path_values[self.name or name] = encoded
+
+
+@dataclass(frozen=True)
+class QueryParam(ParamMarker):
+    """Sends a parameter in the query string.
+
+    Attributes:
+        name: The name that the API uses.
+        style: How to send a list: ``"repeat"`` repeats the name, and ``"csv"``
+            joins the values with commas.
+        secret: Whether to hide the value in logs and errors.
+    """
+
+    name: Optional[str] = None
+    style: Literal["repeat", "csv"] = "repeat"
+    secret: bool = False
+
+    def __post_init__(self) -> None:
+        if self.style not in ("repeat", "csv"):
+            raise ValueError("style must be 'repeat' or 'csv'")
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Reject types without a text form."""
+        _check_text(param, converter, "query")
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Add the value, or nothing for ``None`` and an empty list."""
+        name = self.name or request.param.wire_name
+        texts = _texts(request, value)
+        if texts and self.style == "csv":
+            texts = [",".join(texts)]
+        for text in texts:
+            request.add_query(name, text, secret=self.secret)
+
+
+@dataclass(frozen=True)
+class HeaderParam(ParamMarker):
+    """Sends a parameter as a header.
+
+    Attributes:
+        name: The name of the header. By default ``x_api_key`` is sent as
+            ``X-Api-Key``.
+        secret: Whether to hide the value in logs and errors.
+    """
+
+    name: Optional[str] = None
+    secret: bool = False
+
+    def header_name(self, param: str) -> str:
+        """Return the name of the header for a parameter."""
+        return self.name or param.strip("_").replace("_", "-").title()
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Reject types without a text form."""
+        _check_text(param, converter, "headers")
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Set the header, with the items of a list joined by commas."""
+        texts = _texts(request, value)
+        if texts:
+            name = self.header_name(request.param.name)
+            request.set_header(name, ",".join(texts), secret=self.secret)
+
+
+@dataclass(frozen=True)
+class BodyParam(ParamMarker):
+    """Sends a parameter as the body.
+
+    Bytes, files, paths and iterators of bytes are sent as they are. Anything
+    else is sent as JSON.
+
+    Attributes:
+        name: The key in the JSON object, if the parameter is embedded.
+        embed: Whether the body is an object with one key per parameter. It is
+            always so with two or more body parameters.
+        content_type: The media type of a raw body. With it, a ``str`` is sent
+            as it is too.
+    """
+
+    name: Optional[str] = None
+    embed: bool = False
+    content_type: Optional[str] = None
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Check that the type can be sent."""
+        if self.embed and self.content_type:
+            raise TypeError(
+                f"the body parameter {param.name!r} cannot be embedded and raw"
+            )
+        if is_raw_type(param.type) and not self.embed:
+            return
+        check = getattr(converter, "check_send", None) or getattr(
+            converter, "check", None
+        )
+        if check is not None:
+            check(param.type)
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Set the body, or add one key to it."""
+        param = request.param
+        if self.embed:
+            if value is UNSET or (value is None and self._omits_none(request)):
+                request._claim("embedded")
+                request._embedded = request._embedded or {}
+                return
+            request.embed(self.name or param.wire_name, value)
+        elif value is None or value is UNSET:
+            return
+        elif is_raw(value) or is_raw_type(param.type):
+            request.set_raw(value, self.content_type)
+        elif self.content_type is not None and isinstance(value, str):
+            request.set_raw(value, self.content_type)
+        else:
+            request.set_json(value)
+            if self.content_type is not None:
+                request._content_type = self.content_type
+
+    @staticmethod
+    def _omits_none(request: RequestBuilder) -> bool:
+        from ._types import allows_unset
+
+        param = request.param
+        omit = getattr(request.converter, "omit_none", True)
+        return bool(omit) and param.default is None and not allows_unset(param.type)
+
+
+@dataclass(frozen=True)
+class FormParam(ParamMarker):
+    """Sends a parameter as a form field.
+
+    Attributes:
+        name: The name that the API uses.
+    """
+
+    name: Optional[str] = None
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Reject types without a text form."""
+        _check_text(param, converter, "form")
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Add a field for each value."""
+        for text in _texts(request, value):
+            request.add_form(self.name or request.param.wire_name, text)
+
+
+@dataclass(frozen=True)
+class FileParam(ParamMarker):
+    """Sends a parameter as a file, in a ``multipart/form-data`` body.
+
+    The value is ``bytes``, an open binary file, a `pathlib.Path`, a `FilePart`,
+    or a list of them.
+
+    Attributes:
+        name: The name that the API uses.
+    """
+
+    name: Optional[str] = None
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Add the file, or each file of a list."""
+        if value is None or value is UNSET:
+            return
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            part = item if isinstance(item, FilePart) else FilePart(item)
+            request.add_file(self.name or request.param.wire_name, part)
+
+
+_RAW_ORIGINS = (cabc.Iterator, cabc.Generator)
+_RAW_TYPES = (bytes, bytearray, memoryview, Path, io.IOBase, Content)
+
+
+def is_raw_type(tp: Any) -> bool:
+    """Tell whether a type is sent as it is, not as JSON."""
+    tp = strip(without_none(tp))
+    parts = members(tp)
+    if len(parts) > 1:
+        return all(is_raw_type(part) for part in parts)
+    origin = typing.get_origin(tp) or tp
+    if origin in _RAW_ORIGINS or origin in (IO, BinaryIO):
+        return True
+    if origin is cabc.Iterable:
+        return typing.get_args(tp) == (bytes,)
+    return isinstance(origin, type) and issubclass(origin, _RAW_TYPES)
+
+
+Query = Annotated[T, QueryParam()]
+"""Sends a parameter in the query string, as in ``ids: Query[List[int]]``."""
+
+Header = Annotated[T, HeaderParam()]
+"""Sends a parameter as a header, as in ``x_trace_id: Header[str]``."""
+
+Body = Annotated[T, BodyParam()]
+"""Sends a parameter as the body, as in ``names: Body[List[str]]``."""
+
+Form = Annotated[T, FormParam()]
+"""Sends a parameter as a form field, as in ``name: Form[str]``."""
+
+File = Annotated[T, FileParam()]
+"""Uploads a parameter as a file, as in ``photo: File[Path]``."""

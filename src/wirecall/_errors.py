@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Juan Domingo Martín
+"""The exceptions that the library raises."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from ._messages import Response
+
+
+class WirecallError(Exception):
+    """Base class of every exception of the library."""
+
+
+class TransportError(WirecallError):
+    """No response arrived, or its body was cut off."""
+
+
+class ConnectError(TransportError):
+    """The connection could not be opened, so nothing was sent."""
+
+
+class RequestTimeout(TransportError):
+    """The server took too long to accept or send data."""
+
+
+class ConnectTimeout(ConnectError, RequestTimeout):
+    """The connection was not opened in time."""
+
+
+class PoolTimeout(RequestTimeout):
+    """Every connection of the pool is in use.
+
+    The usual cause is streams that were never closed.
+    """
+
+
+class DeadlineExceeded(TransportError):
+    """The time allowed for the whole call has passed."""
+
+
+class _ResponseError(WirecallError):
+    """An error that may have a response."""
+
+    response: Optional[Response]
+
+    def __init__(self, message: str, response: Optional[Response] = None) -> None:
+        super().__init__(message)
+        self.response = response
+
+
+class DecodeError(_ResponseError):
+    """The body could not be read, or does not fit the declared type.
+
+    Attributes:
+        response: The response, if there is one.
+    """
+
+
+class RedirectError(_ResponseError):
+    """A redirect was blocked, or there were too many.
+
+    Attributes:
+        response: The response that asked for the redirect.
+    """
+
+
+class ResponseTooLarge(_ResponseError):
+    """The body or one of its lines is over the configured limit.
+
+    Attributes:
+        response: The response whose body is too large.
+    """
+
+
+class BodyNotReplayable(WirecallError):
+    """The body has to be read again, to send or sign it, but cannot be."""
+
+
+_MESSAGE_KEYS = ("message", "error_description", "detail", "error", "title")
+
+
+class HTTPError(WirecallError):
+    """The server answered with an error status, or an unfollowed redirect.
+
+    The text of the exception holds the method, the URL with its secrets
+    hidden, and the status. It holds the start of the body only if the client
+    sets ``error_body_chars``.
+
+    Args:
+        response: The response that caused the error.
+
+    Attributes:
+        response: The response, whose body has been read.
+    """
+
+    def __init__(self, response: Response) -> None:
+        super().__init__(response)
+        self.response = response
+
+    @property
+    def status_code(self) -> int:
+        """The status of the response."""
+        return self.response.status_code
+
+    @property
+    def data(self) -> Any:
+        """The decoded JSON body, or ``None`` if it is not JSON."""
+        try:
+            return json.loads(self.response.content)
+        except (ValueError, WirecallError):
+            return None
+
+    @property
+    def message(self) -> Optional[str]:
+        """What the server says went wrong, if it says so.
+
+        It comes from a common JSON key such as ``message`` or ``detail``, or
+        from a text body.
+        """
+        data = self.data
+        if isinstance(data, dict):
+            for key in _MESSAGE_KEYS:
+                value = data.get(key)
+                if isinstance(value, dict):
+                    value = value.get("message")
+                if isinstance(value, str) and value:
+                    return value
+            return None
+        if isinstance(data, str):
+            return data or None
+        media_type = self.response.headers.get("content-type", "")
+        if media_type.lower().startswith("text/plain"):
+            return self.response.text.strip() or None
+        return None
+
+    def __str__(self) -> str:
+        response = self.response
+        text = f"{response.describe()}: {response.status_code}"
+        limit = response._limits.error_body_chars
+        if limit > 0:
+            body = response.text
+            if body:
+                text += f": {body[:limit]}{'…' if len(body) > limit else ''}"
+        return text
+
+
+class ClientError(HTTPError):
+    """The server rejected the request (4xx)."""
+
+
+class BadRequest(ClientError):
+    """400: the request is malformed."""
+
+
+class Unauthorized(ClientError):
+    """401: the credentials are missing or wrong."""
+
+
+class Forbidden(ClientError):
+    """403: the credentials do not allow this."""
+
+
+class NotFound(ClientError):
+    """404: there is no such object, or the URL is wrong."""
+
+
+class Conflict(ClientError):
+    """409: the request does not fit the current state of the object."""
+
+
+class UnprocessableEntity(ClientError):
+    """422: the data is well-formed but not valid."""
+
+
+class TooManyRequests(ClientError):
+    """429: the client sends too many requests."""
+
+
+class ServerError(HTTPError):
+    """The server failed (5xx)."""
+
+
+_BY_STATUS: dict[int, type[HTTPError]] = {
+    400: BadRequest,
+    401: Unauthorized,
+    403: Forbidden,
+    404: NotFound,
+    409: Conflict,
+    422: UnprocessableEntity,
+    429: TooManyRequests,
+}
+
+
+def default_error(response: Response) -> HTTPError:
+    """Return the built-in exception for the status of a response."""
+    status = response.status_code
+    kind = _BY_STATUS.get(status)
+    if kind is None:
+        kind = HTTPError
+        if 400 <= status < 500:
+            kind = ClientError
+        elif status >= 500:
+            kind = ServerError
+    return kind(response)

@@ -1,0 +1,28 @@
+# Generators or plain methods?
+
+Dec 19, 2026 · outcome of milestone 1
+
+The design asked for three real cases written both ways before building more,
+and for generator mode to be redesigned if it was no clearer. The code is in
+`tests/test_comparison.py`, and both versions pass the same tests. Nobody but
+the implementer has judged it yet, so treat the decision as open to review.
+
+| Case | Generator | Plain method | Better |
+| --- | --- | --- | --- |
+| Polling | One endpoint. One deadline covers every attempt. | Two methods and `raise_for_status=False`. Each attempt has its own deadline, so nothing limits the loop. | Generator |
+| Fallback | Edits the URL by hand. | Two endpoints and `try`/`except`; both stay discoverable. | Plain method |
+| Edited request | Sets a header on the request. | Passes the value to a `Header[...]` parameter. | Plain method, slightly |
+
+## Decision
+
+Keep generator mode as designed.
+
+- Polling is clearly better with it, and the shared deadline is something that a
+  plain method cannot have at all.
+- The same holds for what the test suite also covers: deciding on a redirect,
+  and reading an error body as another type.
+- `response.parse()` passes mypy and pyright in strict mode. Only
+  `parse(Optional[X])` needs an intermediate variable, as the design says.
+
+The documentation should present plain methods first, and generators for the
+cases that need the raw response or several sends in one call.

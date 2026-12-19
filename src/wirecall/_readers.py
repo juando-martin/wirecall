@@ -1,0 +1,532 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Juan Domingo Martín
+"""How each result type is read from a response."""
+
+from __future__ import annotations
+
+import io
+import typing
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any, Generic, Optional, Protocol, TypeVar, Union
+
+from ._converter import ConverterProtocol, StructureError
+from ._errors import DecodeError, WirecallError
+from ._headers import Headers
+from ._messages import Request, Response
+from ._streams import Lines, Stream, byte_stream, text_chunks, text_stream
+from ._types import (
+    NoneType,
+    allows_none,
+    is_list,
+    is_simple,
+    metadata,
+    strip,
+    type_name,
+    unalias,
+    without_none,
+)
+
+T = TypeVar("T")
+
+DEFAULT_CHUNK = 8192
+JSON_ACCEPT = "application/json, */*;q=0.1"
+NDJSON_ACCEPT = "application/x-ndjson, */*;q=0.1"
+
+
+class _NoAnnotation:
+    """Stands for a result type that was not given."""
+
+    def __repr__(self) -> str:
+        return "no annotation"
+
+
+NO_ANNOTATION: Any = _NoAnnotation()
+
+
+@dataclass(frozen=True)
+class WithResponse(Generic[T]):
+    """A result together with the status and headers of its response.
+
+    Attributes:
+        data: The body, read as ``T``.
+        status_code: The HTTP status.
+        headers: The header fields.
+        url: The URL that answered, after any redirects.
+    """
+
+    data: T
+    status_code: int
+    headers: Headers
+    url: str
+
+
+@dataclass(frozen=True)
+class ReadContext:
+    """What a reader may need besides the response.
+
+    Attributes:
+        annotation: The result type.
+        converter: The converter of the client.
+        request: The request that was sent.
+        client: The client, or ``None`` if the response was made by hand.
+        chunk_size: The largest piece of a stream of bytes or text.
+    """
+
+    annotation: Any
+    converter: ConverterProtocol
+    request: Request
+    client: Any = None
+    chunk_size: int = DEFAULT_CHUNK
+
+    def label(self) -> str:
+        """Return the name of the endpoint, for error messages."""
+        endpoint = self.request.endpoint
+        return endpoint.name if endpoint else self.request.describe()
+
+
+class Reader(Protocol):
+    """Turns a response into the result of an endpoint.
+
+    A type brings its own reader with a class method ``__reader__(cls, args)``.
+    For other types, use ``Annotated[Feed, ReadWith(FeedReader())]``. This
+    interface is provisional.
+
+    Attributes:
+        stream: Whether to leave the body unread. The result then owns the
+            response and has to close it.
+        accept: The default ``Accept`` header.
+    """
+
+    stream: bool
+    accept: str
+
+    def read(self, response: Response, context: ReadContext) -> Any:
+        """Return the result. The status has been checked."""
+        ...
+
+
+@dataclass(frozen=True)
+class ReadWith:
+    """Chooses the reader of a result type that you do not control.
+
+    Attributes:
+        reader: The reader to use.
+    """
+
+    reader: Reader
+
+
+class BaseReader:
+    """Default attributes of the built-in readers."""
+
+    stream = False
+    accept = "*/*"
+
+    def __init__(self, optional: bool = False) -> None:
+        self.optional = optional
+
+    def read(self, response: Response, context: ReadContext) -> Any:
+        """Return the result."""
+        raise NotImplementedError
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Raise `TypeError` if the result type cannot be read."""
+
+
+class NoneReader(BaseReader):
+    """Ignores the body."""
+
+    stream = True
+
+    def read(self, response: Response, context: ReadContext) -> None:
+        """Release the connection."""
+        response._drain()
+
+
+class HeadersReader(BaseReader):
+    """Returns the header fields and ignores the body."""
+
+    stream = True
+
+    def read(self, response: Response, context: ReadContext) -> Headers:
+        """Release the connection and return the headers."""
+        response._drain()
+        return response.headers
+
+
+class ResponseReader(BaseReader):
+    """Returns the response itself."""
+
+    def read(self, response: Response, context: ReadContext) -> Response:
+        """Return the response."""
+        return response
+
+
+class BytesReader(BaseReader):
+    """Returns the body."""
+
+    def read(self, response: Response, context: ReadContext) -> Optional[bytes]:
+        """Return the body, or ``None`` if it is empty and that is allowed."""
+        return response.content or (None if self.optional else b"")
+
+
+def is_json(response: Response) -> bool:
+    """Tell whether the media type of a response is JSON."""
+    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    return media_type == "application/json" or media_type.endswith("+json")
+
+
+class StrReader(BaseReader):
+    """Returns the body as text."""
+
+    def read(self, response: Response, context: ReadContext) -> Optional[str]:
+        """Return the text; a JSON string is returned without its quotes."""
+        if not response.content:
+            return None if self.optional else ""
+        if is_json(response):
+            try:
+                value = response.json()
+            except DecodeError:
+                return response.text
+            if isinstance(value, str):
+                return value
+        return response.text
+
+
+class AutoReader(BaseReader):
+    """Chooses by media type, for endpoints without a result type."""
+
+    def read(self, response: Response, context: ReadContext) -> Any:
+        """Return JSON data, text, bytes, or ``None`` for an empty body."""
+        if response.request.method == "HEAD":
+            return response.headers
+        if not response.content:
+            return None
+        if is_json(response):
+            return response.json()
+        if response.headers.get("content-type", "").lower().startswith("text/"):
+            return response.text
+        return response.content
+
+
+class JsonReader(BaseReader):
+    """Reads JSON with the converter."""
+
+    accept = JSON_ACCEPT
+
+    def __init__(self, tp: Any, optional: bool) -> None:
+        super().__init__(optional)
+        self.type = tp
+        bare = strip(without_none(tp))
+        self.plain_text = is_simple(bare) and not is_list(bare)
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Ask the converter whether it can read the type."""
+        check = getattr(converter, "check", None)
+        if check is not None:
+            check(self.type)
+
+    def read(self, response: Response, context: ReadContext) -> Any:
+        """Return the value that the JSON body stands for."""
+        body = response.content
+        if not body.strip():
+            if self.optional:
+                return None
+            raise DecodeError(
+                f"{context.label()}: expected {type_name(self.type)}, "
+                f"but the body is empty",
+                response,
+            )
+        return decode(body, self.type, response, context, plain_text=self.plain_text)
+
+
+def decode(
+    body: bytes,
+    tp: Any,
+    response: Response,
+    context: ReadContext,
+    *,
+    plain_text: bool = False,
+    where: str = "",
+) -> Any:
+    """Decode JSON as a type, and describe any failure.
+
+    Args:
+        body: The JSON text.
+        tp: The wanted type.
+        response: The response, for the exception.
+        context: The converter and the name of the endpoint.
+        plain_text: Whether to accept text that is not JSON as a value.
+        where: The place in the body, for the message.
+
+    Raises:
+        DecodeError: The text is not JSON or does not fit the type.
+    """
+    prefix = f"{context.label()}: {where}"
+    converter = context.converter
+    try:
+        data = converter.load_json(body, tp)
+    except ValueError as error:
+        if not plain_text:
+            raise DecodeError(
+                f"{prefix}the body is not JSON: {error}", response
+            ) from error
+        data = body.decode(response.charset, errors="replace").strip()
+    try:
+        return converter.structure(data, tp)
+    except StructureError as error:
+        name = type_name(without_none(tp))
+        raise DecodeError(
+            f"{prefix}{name}{error.path}: {error.reason}", response
+        ) from error
+    except WirecallError:
+        raise
+    except Exception as error:
+        raise DecodeError(
+            f"{prefix}{type_name(tp)}: {type(error).__name__}: {error}", response
+        ) from error
+
+
+class WithResponseReader(BaseReader):
+    """Reads the body with another reader and adds the headers."""
+
+    def __init__(self, inner: Reader) -> None:
+        super().__init__()
+        self.inner = inner
+        self.stream = inner.stream
+        self.accept = inner.accept
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Check the inner type."""
+        check_reader(self.inner, converter)
+
+    def read(self, response: Response, context: ReadContext) -> WithResponse[Any]:
+        """Return the result and its headers."""
+        return self.wrap(self.inner.read(response, context), response)
+
+    @staticmethod
+    def wrap(data: Any, response: Response) -> WithResponse[Any]:
+        """Put data and the headers of a response together."""
+        return WithResponse(data, response.status_code, response.headers, response.url)
+
+
+class StreamReader(BaseReader):
+    """Base of the readers whose result owns the response."""
+
+    stream = True
+
+    def read(self, response: Response, context: ReadContext) -> Any:
+        """Give the response to the result, and end the deadline."""
+        response._deadline = None
+        response._kept = True
+        return self.open(response, context)
+
+    def open(self, response: Response, context: ReadContext) -> Any:
+        """Return the object that owns the response."""
+        raise NotImplementedError
+
+
+class LinesReader(StreamReader):
+    """Returns `Lines`."""
+
+    def open(self, response: Response, context: ReadContext) -> Lines:
+        """Return the lines of the body."""
+        return Lines(response, response.iter_lines())
+
+
+class ChunkReader(StreamReader):
+    """Returns a stream of bytes or text."""
+
+    def __init__(self, text: bool) -> None:
+        super().__init__()
+        self.text = text
+
+    def open(self, response: Response, context: ReadContext) -> Stream[Any]:
+        """Return the pieces of the body."""
+        items: Iterator[Any]
+        if self.text:
+            items = text_chunks(response, context.chunk_size)
+        else:
+            items = response.iter_bytes(context.chunk_size)
+        return Stream(response, items)
+
+
+class NdjsonReader(StreamReader):
+    """Returns a stream with one value per line."""
+
+    accept = NDJSON_ACCEPT
+
+    def __init__(self, tp: Any) -> None:
+        super().__init__()
+        self.type = tp
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Ask the converter whether it can read the items."""
+        JsonReader(self.type, False).check(converter)
+
+    def open(self, response: Response, context: ReadContext) -> Stream[Any]:
+        """Return the values of the lines that are not empty."""
+        return Stream(response, self._items(response, context))
+
+    def _items(self, response: Response, context: ReadContext) -> Iterator[Any]:
+        for number, line in enumerate(response.iter_lines(), 1):
+            if line.strip():
+                where = f"line {number}: "
+                raw = line.encode("utf-8")
+                yield decode(raw, self.type, response, context, where=where)
+
+
+class FileReader(StreamReader):
+    """Returns a file object over the body."""
+
+    def __init__(self, text: bool) -> None:
+        super().__init__()
+        self.text = text
+
+    def open(self, response: Response, context: ReadContext) -> Any:
+        """Return a binary or text file."""
+        return text_stream(response) if self.text else byte_stream(response)
+
+
+def _custom_reader(tp: Any) -> Optional[Reader]:
+    """Return the reader that a type or its annotation brings."""
+    for item in metadata(unalias(tp)):
+        if isinstance(item, ReadWith):
+            return item.reader
+    bare = strip(tp)
+    make = getattr(typing.get_origin(bare) or bare, "__reader__", None)
+    if make is not None:
+        return typing.cast(Reader, make(typing.get_args(bare)))
+    return None
+
+
+def build_reader(tp: Any) -> Reader:
+    """Choose the reader of a result type.
+
+    Raises:
+        TypeError: The type is never valid as a result.
+    """
+    if tp is NO_ANNOTATION:
+        return AutoReader()
+    custom = _custom_reader(tp) or _custom_reader(without_none(tp))
+    if custom is not None:
+        return custom
+    optional = allows_none(tp)
+    bare = strip(without_none(tp))
+    origin = typing.get_origin(bare) or bare
+    args = typing.get_args(bare)
+    if bare in (None, NoneType):
+        return NoneReader()
+    simple: dict[Any, type[BaseReader]] = {
+        Response: ResponseReader,
+        Headers: HeadersReader,
+        bytes: BytesReader,
+        str: StrReader,
+        Lines: LinesReader,
+    }
+    if bare in simple:
+        return simple[bare](optional)
+    if bare in (io.BufferedReader, io.TextIOWrapper):
+        return FileReader(text=bare is io.TextIOWrapper)
+    if origin is WithResponse:
+        return WithResponseReader(build_reader(args[0] if args else NO_ANNOTATION))
+    if origin is Stream:
+        if not args:
+            raise TypeError("Stream needs an item type, such as Stream[bytes]")
+        if strip(args[0]) in (bytes, str):
+            return ChunkReader(text=strip(args[0]) is str)
+        return NdjsonReader(args[0])
+    if origin in _ITERATORS:
+        raise TypeError(
+            f"{type_name(tp)} cannot be a result type, because it cannot be closed; "
+            f"use Stream[...] or Lines"
+        )
+    return JsonReader(tp, optional)
+
+
+_ITERATORS: tuple[Any, ...] = (
+    typing.get_origin(typing.Iterator[Any]),
+    typing.get_origin(typing.Generator[Any, Any, Any]),
+    typing.get_origin(typing.AsyncIterator[Any]),
+)
+
+
+def check_reader(reader: Reader, converter: ConverterProtocol) -> None:
+    """Check that a reader can do its work with a converter.
+
+    Raises:
+        TypeError: The result type cannot be converted.
+    """
+    check = getattr(reader, "check", None)
+    if check is not None:
+        check(converter)
+
+
+def read_with(reader: Reader, response: Response, context: ReadContext) -> Any:
+    """Read a response, and leave it open if the result now owns it."""
+    inner = reader
+    while isinstance(inner, WithResponseReader):
+        inner = inner.inner
+    if inner.stream and not isinstance(inner, BaseReader):
+        # A streaming reader from outside the library.
+        response._deadline = None
+        result = reader.read(response, context)
+        response._kept = True
+        return result
+    return reader.read(response, context)
+
+
+def result_kind(tp: Any) -> Any:
+    """Return the bare class of a result type, without ``None`` around it."""
+    if tp is NO_ANNOTATION:
+        return tp
+    bare = strip(without_none(tp))
+    return typing.get_origin(bare) or bare
+
+
+def data_type(tp: Any) -> Any:
+    """Return the type that holds the body: the argument of `WithResponse`."""
+    if result_kind(tp) is WithResponse:
+        args = typing.get_args(strip(without_none(tp)))
+        return args[0] if args else NO_ANNOTATION
+    return tp
+
+
+class Parser:
+    """Reads responses as any type, for `Response.parse`.
+
+    Args:
+        converter: The converter of the client.
+        client: The client.
+        chunk_size: The largest piece of a stream.
+    """
+
+    def __init__(
+        self,
+        converter: ConverterProtocol,
+        client: Any = None,
+        chunk_size: int = DEFAULT_CHUNK,
+    ) -> None:
+        self.converter = converter
+        self.client = client
+        self.chunk_size = chunk_size
+
+    def context(self, response: Response, tp: Any) -> ReadContext:
+        """Return the context for reading a response."""
+        return ReadContext(
+            tp, self.converter, response.request, self.client, self.chunk_size
+        )
+
+    def __call__(self, response: Response, tp: Any) -> Any:
+        return read_with(build_reader(tp), response, self.context(response, tp))
+
+
+def default_parser(response: Response, tp: Any) -> Any:
+    """Read a response that does not belong to a client."""
+    from ._messages import _default_converter
+
+    return Parser(_default_converter())(response, tp)
+
+
+ResultType = Union[type[T], Any]
