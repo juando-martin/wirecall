@@ -37,7 +37,9 @@ Checks at import time:
 
 **The converter formats parameters too.** The table describes `to_param()` of the built-in converter. It applies registered hooks first, so a hook that turns `Money` into `"10 EUR"` works in a body and in `Query[Money]` alike. A hook whose result is not a single value is an error there.
 
-**Lists in a query.** Repeated keys are the default. `QueryParam(style="csv")` sends `?status=a,b` instead.
+**Lists in a query.** Repeated keys are the default. `QueryParam(style="csv")` sends `?status=a,b` instead; `"pipe"` and `"space"` use other separators.
+
+**Objects in a query or a form.** There is no standard, so a model needs a style: `"deep"` (`total[gte]=5`, `items[0][name]=x`, `tags[]=a`), `"flat"` (each key is a parameter) or `"json"`. Without one it stays an error at import time, because any guess would be wrong for most servers. Lists of plain values get `[]` and not an index, which servers accept more widely.
 
 **Unsafe path values.** A path value raises a `ValueError` before anything is sent if it encodes to an empty string, or if any of its segments is `.` or `..`, where both `/` and `\` separate segments. The finished path is checked again after substitution, because `/{a}{b}` with two `.` values also makes `..`. There is no option to turn this off. Quoting does not protect against these: an empty ID would turn `DELETE /pet/{pet_id}` into `DELETE /pet/`, and `..` can be normalized into a different endpoint. `../admin` is rejected as well: it is sent as `..%2Fadmin`, which some servers decode before they normalize the path.
 

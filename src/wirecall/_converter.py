@@ -290,6 +290,10 @@ class Converter(BaseConverter):
         coerce: Whether to read numbers and booleans that are sent as strings.
         decimal_as_number: Whether to send a ``Decimal`` as a JSON number, which
             can lose digits, instead of a string.
+        unions: What to do with a union of models that have nothing to tell them
+            apart. ``"strict"`` rejects it when the client class is created.
+            ``"best"`` tries them all, and takes the one that declares most of the
+            keys in the data.
     """
 
     def __init__(
@@ -300,18 +304,24 @@ class Converter(BaseConverter):
         unknown: Literal["ignore", "error"] = "ignore",
         coerce: bool = False,
         decimal_as_number: bool = False,
+        unions: Literal["strict", "best"] = "strict",
     ) -> None:
         super().__init__(field_name)
+        if unions not in ("strict", "best"):
+            raise ValueError("unions must be 'strict' or 'best'")
         if unknown not in ("ignore", "error"):
             raise ValueError("unknown must be 'ignore' or 'error'")
         self.omit_none = omit_none
         self.unknown = unknown
         self.coerce = coerce
         self.decimal_as_number = decimal_as_number
+        self.unions = unions
         self._structure_hooks: dict[Any, Callable[[Any, Any], Any]] = {}
         self._unstructure_hooks: dict[Any, Callable[[Any], Any]] = {}
         self._resolvers: dict[Any, Callable[[Any], Any]] = {}
         self._models: dict[Any, Model] = {}
+        self._keys: dict[Any, tuple[frozenset[str], dict[str, Any]]] = {}
+        self._tags: dict[Any, dict[str, frozenset[Any]]] = {}
         # The types that passed a check, for sending (False) and reading (True).
         self._checked: dict[bool, set[Any]] = {False: set(), True: set()}
 
@@ -652,6 +662,12 @@ class Converter(BaseConverter):
             if chosen is not None:
                 return self._read(data, chosen, coerce)
             options = [m for m in options if m not in models]
+            if self.unions == "best":
+                try:
+                    return self._read_best(data, models, coerce)
+                except StructureError:
+                    if not options:
+                        raise
         last = StructureError("no member of the union fits")
         for relaxed in (False, True) if coerce else (False,):
             for option in options:
@@ -667,6 +683,21 @@ class Converter(BaseConverter):
         names = ", ".join(type_name(strip(m)) for m in members(tp))
         raise StructureError(f"expected one of {names}, got {_show(data)}")
 
+    def _read_best(self, data: dict[str, Any], models: list[Any], coerce: bool) -> Any:
+        """Build the model that fits and declares most of the keys in the data."""
+
+        def known(model: Any) -> int:
+            return len(data.keys() & self._model_keys(model)[1].keys())
+
+        first: Optional[StructureError] = None
+        # The sort keeps the order of models that know as many keys.
+        for model in sorted(models, key=known, reverse=True):
+            try:
+                return self._read(data, model, coerce)
+            except StructureError as error:
+                first = first or error
+        raise first or StructureError("no member of the union fits")
+
     def _read_tagged(self, data: Any, tp: Any, key: str, coerce: bool) -> Any:
         """Build the member of a union that the discriminator field names."""
         if data is None and any(strip(m) in (None, NoneType) for m in members(tp)):
@@ -678,8 +709,8 @@ class Converter(BaseConverter):
         for option in members(tp):
             if strip(option) in (None, NoneType, Unset):
                 continue
-            tags = literal_tags(strip(option), self.wire_name)
-            if data[key] in tags.get(key, ()):
+            tags = self._literal_tags(option)
+            if _hashable(data[key]) and data[key] in tags.get(key, ()):
                 return self._read(data, option, coerce)
         raise StructureError(f"no model for {data[key]!r}", f".{key}")
 
@@ -704,8 +735,8 @@ class Converter(BaseConverter):
         key = self._shared_tag(models)
         if key is not None:
             for model in models:
-                tags = literal_tags(strip(model), self.wire_name)[key]
-                if key in data and data[key] in tags:
+                tags = self._literal_tags(model)[key]
+                if key in data and _hashable(data[key]) and data[key] in tags:
                     return model
             return None
         for model, only in zip(models, self._own_keys(models), strict=True):
@@ -713,9 +744,25 @@ class Converter(BaseConverter):
                 return model
         return None
 
+    def _model_keys(self, tp: Any) -> tuple[frozenset[str], dict[str, Any]]:
+        """Return the keys of a model, worked out only once."""
+        tp = strip(tp)
+        keys = self._keys.get(tp)
+        if keys is None:
+            keys = self._keys[tp] = model_keys(tp, self.wire_name)
+        return keys
+
+    def _literal_tags(self, tp: Any) -> dict[str, frozenset[Any]]:
+        """Return the literals of a model, worked out only once."""
+        tp = strip(tp)
+        tags = self._tags.get(tp)
+        if tags is None:
+            tags = self._tags[tp] = literal_tags(tp, self.wire_name)
+        return tags
+
     def _shared_tag(self, models: list[Any]) -> Optional[str]:
         """Return a key with different literals in every model, if any."""
-        tags = [literal_tags(strip(m), self.wire_name) for m in models]
+        tags = [self._literal_tags(m) for m in models]
         for key in tags[0]:
             if all(key in other for other in tags):
                 values = [value for other in tags for value in other[key]]
@@ -725,7 +772,7 @@ class Converter(BaseConverter):
 
     def _own_keys(self, models: list[Any]) -> list[frozenset[str]]:
         """Return the required keys that only one of the models has."""
-        keys = [model_keys(strip(m), self.wire_name) for m in models]
+        keys = [self._model_keys(m) for m in models]
         result = []
         for index, (required, _) in enumerate(keys):
             others: set[str] = set()
@@ -793,7 +840,7 @@ class Converter(BaseConverter):
                 for option in members(inner):
                     if strip(option) in (None, NoneType, Unset):
                         continue
-                    tags = literal_tags(strip(option), self.wire_name)
+                    tags = self._literal_tags(option)
                     if tagged[0].key not in tags:
                         raise TypeError(
                             f"{type_name(strip(option))} has no Literal field for the "
@@ -855,12 +902,14 @@ class Converter(BaseConverter):
         """Reject unions whose members cannot be told apart when reading."""
         options = [m for m in members(tp) if strip(m) not in (None, NoneType, Unset)]
         models = [m for m in options if self._is_model(m)]
-        if len(models) > 1 and self._shared_tag(models) is None:
+        strict = self.unions == "strict"
+        if strict and len(models) > 1 and self._shared_tag(models) is None:
             if not all(self._own_keys(models)):
                 names = ", ".join(type_name(strip(m)) for m in models)
                 raise TypeError(
                     f"cannot tell {names} apart; give them a field with different "
-                    f"Literal values, or use Discriminator"
+                    f"Literal values, use Discriminator, or create the converter "
+                    f'with unions="best"'
                 )
         for index, later in enumerate(options):
             for earlier in options[:index]:
@@ -919,6 +968,11 @@ SCALAR_TYPES: tuple[type, ...] = (
     datetime.time,
     enum.Enum,
 )
+
+
+def _hashable(data: Any) -> bool:
+    """Tell whether JSON data can be looked up in a set."""
+    return not isinstance(data, (dict, list))
 
 
 def _show(data: Any) -> str:

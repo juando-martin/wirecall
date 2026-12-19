@@ -67,6 +67,33 @@ A value marked ``secret=True`` is hidden in logs and error messages. A path valu
 that is empty or contains a ``..`` segment raises a `ValueError`, because it could
 reach another endpoint.
 
+Nested values
+-------------
+
+There is no standard way to put an object into a query string or a form, so the marker
+has to name the ``style`` of the API:
+
+.. code-block:: python
+
+   @dataclass
+   class Range:
+       gte: Optional[int] = None
+       lt: Optional[int] = None
+
+   class Orders(Client):
+       @GET("/orders")
+       def find(
+           self,
+           total: Annotated[Optional[Range], QueryParam(style="deep")] = None,
+           page: Annotated[Optional[Range], QueryParam(style="json")] = None,
+       ) -> bytes: ...
+
+   api = Orders("https://api.example.com")
+   url = build_request(api.find, Range(5, 9)).url
+   assert url.endswith("/orders?total%5Bgte%5D=5&total%5Blt%5D=9")  # total[gte]=5&total[lt]=9
+
+`wirecall.QueryParam` lists all the styles. `wirecall.FormParam` has the same ones.
+
 None and absent values
 ----------------------
 

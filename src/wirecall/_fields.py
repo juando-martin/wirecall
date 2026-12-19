@@ -14,6 +14,7 @@ from typing import Annotated, Any, ClassVar, Optional
 
 from ._types import (
     allows_unset,
+    members,
     metadata,
     strip,
     substitute,
@@ -206,15 +207,21 @@ def build_model(tp: Any, wire_name: Any) -> Model:
 
 
 def literal_tags(tp: Any, wire_name: Any) -> dict[str, frozenset[Any]]:
-    """Return the JSON keys of a model that are typed as ``Literal``."""
+    """Return the JSON keys of a model that are typed as ``Literal``.
+
+    A union of literals and another type, such as ``Union[Literal["cat"], str]``,
+    counts with its literals.
+    """
     tags = {}
     for key, hint in model_keys(tp, wire_name)[1].items():
-        bare = strip(bare_key_type(hint))
-        if typing.get_origin(bare) is typing.Literal:
-            tags[key] = frozenset(
-                value.value if isinstance(value, enum.Enum) else value
-                for value in typing.get_args(bare)
-            )
+        values = [
+            value.value if isinstance(value, enum.Enum) else value
+            for member in members(bare_key_type(hint))
+            if typing.get_origin(strip(member)) is typing.Literal
+            for value in typing.get_args(strip(member))
+        ]
+        if values:
+            tags[key] = frozenset(values)
     return tags
 
 

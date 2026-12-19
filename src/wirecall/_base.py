@@ -27,11 +27,14 @@ from ._content import AsyncContent
 from ._converter import Converter, ConverterProtocol
 from ._endpoint import (
     Declaration,
+    ErrorModels,
     Plan,
     Unresolved,
     analyse,
+    check_error_models,
     check_path,
     endpoints_of,
+    error_model,
     fill,
     finish_wrapper,
     is_idempotent,
@@ -75,7 +78,15 @@ BaseClientT = TypeVar("BaseClientT", bound="BaseClient")
 HeaderValues = Mapping[str, Optional[str]]
 
 _SERVICE_NAMES = frozenset(
-    {"client", "error_for_response", "headers", "timeout", "deadline", "retry"}
+    {
+        "client",
+        "error_for_response",
+        "error_models",
+        "headers",
+        "timeout",
+        "deadline",
+        "retry",
+    }
 )
 _CLIENT_NAMES = _SERVICE_NAMES | {
     "auth",
@@ -146,6 +157,7 @@ class BaseService:
     timeout: Union[Timeout, Unset] = UNSET
     deadline: Union[float, None, Unset] = UNSET
     retry: Union[Retry, None, Unset] = UNSET
+    error_models: ErrorModels = {}
 
     _path: ClassVar[str] = ""
     _prefix: str = ""
@@ -260,13 +272,56 @@ class BaseClient(BaseService):
         if getattr(cls, "__parameters__", ()):
             return
         for owner, prefix in _tree(cls, ""):
+            try:
+                check_error_models(owner.error_models, cls.converter)
+            except TypeError as error:
+                raise TypeError(f"{owner.__name__}: {error}") from error
             for declaration in endpoints_of(owner).values():
+                cls._check_server(owner, declaration)
                 try:
                     plan = make_plan(declaration, owner, prefix, cls.converter)
                 except Unresolved:
                     continue
                 cls._plans[declaration, owner, prefix] = plan
                 _finish(owner, declaration, plan)
+
+    @classmethod
+    def _declared_server(cls) -> str:
+        """Return the first ``base_url`` that a class of this client declares.
+
+        A subclass for a test server changes the attribute, but then the servers of
+        single endpoints must not count.
+        """
+        urls = (vars(base).get("base_url") for base in reversed(cls.__mro__))
+        return next((url for url in urls if url), "")
+
+    @classmethod
+    def _check_server(cls, owner: type[BaseService], declaration: Declaration) -> None:
+        """Check the ``base_url`` of an endpoint."""
+        url = declaration.options.get("base_url")
+        if url is None:
+            return
+        name = f"{owner.__name__}.{declaration.name}"
+        if not cls._declared_server():
+            raise TypeError(
+                f"{name}: base_url of an endpoint needs a base_url in the client class"
+            )
+        try:
+            login = _clean_base_url(url)[1]
+        except ValueError as error:
+            raise TypeError(f"{name}: {error}") from None
+        if login is not None:
+            raise TypeError(f"{name}: base_url of an endpoint cannot have a password")
+
+    def _server(self, options: Mapping[str, Any]) -> str:
+        """Return the URL in front of the path of an endpoint."""
+        other: Optional[str] = options.get("base_url")
+        if other is None:
+            return self.base_url
+        declared = _clean_base_url(self._declared_server())[0]
+        if self.base_url.rstrip("/") != declared.rstrip("/"):
+            return self.base_url
+        return _clean_base_url(other)[0]
 
     def _configure(
         self,
@@ -393,6 +448,16 @@ class BaseClient(BaseService):
             chunk = request.endpoint.options.get("chunk_size", DEFAULT_CHUNK)
         response._parser = Parser(self.converter, self, chunk)
         response._error_factory = owner.error_for_response
+        options: Mapping[str, Any] = {}
+        if request.endpoint is not None:
+            options = cast(Mapping[str, Any], request.endpoint.options)
+        places = (options.get("error_models", {}), owner.error_models)
+
+        def find(status: int) -> Any:
+            found = (error_model(m, status) for m in (*places, self.error_models))
+            return next((model for model in found if model is not None), None)
+
+        response._error_model = find
 
     def _plan(self, declaration: Declaration, owner: BaseService) -> Plan:
         """Return the plan of an endpoint, making it if it was not possible yet."""
@@ -434,7 +499,7 @@ class BaseClient(BaseService):
         """Gather what the sender needs for one call, by precedence."""
         resend = options.get("resend_body_to", self.resend_body_to)
         return SendSettings(
-            home=origin_of(self.base_url),
+            home=origin_of(self._server(options)),
             auth=self._setting("auth", options, None),
             retry=self._setting("retry", options, owner),
             idempotent=idempotent or bool(options.get("idempotency_key")),
@@ -561,7 +626,7 @@ class BaseClient(BaseService):
         if builder.path_values:
             for segment in path.split("/"):
                 check_segments(unquote(segment))
-        url = join_path(self.base_url, path)
+        url = join_path(self._server(options), path)
         fixed = options.get("query", {})
         request = self._assemble(
             endpoint.method, url, builder, options, owner, spec.reader.accept, fixed

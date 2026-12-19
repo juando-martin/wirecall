@@ -7,7 +7,15 @@ into HTTP calls and the responses into typed results.
 """
 
 from ._async_client import AsyncClient, AsyncService
-from ._auth import ApiKeyAuth, AsyncAuth, Auth, BasicAuth, BearerAuth, RefreshingAuth
+from ._auth import (
+    ApiKeyAuth,
+    AsyncAuth,
+    Auth,
+    BasicAuth,
+    BearerAuth,
+    MultiAuth,
+    RefreshingAuth,
+)
 from ._base import build_request, service
 from ._client import Client, Service
 from ._converter import (
@@ -29,6 +37,7 @@ from ._endpoint import (
     Endpoint,
     EndpointDecorator,
     EndpointOptions,
+    ErrorModels,
     Verb,
     endpoint_of,
     verb,
@@ -74,7 +83,9 @@ from ._markers import (
     PathParam,
     Query,
     QueryParam,
+    QueryStyle,
     RequestBuilder,
+    Upload,
 )
 from ._messages import AsyncResponse, BaseResponse, Request, Response, Timeout
 from ._readers import ReadContext, Reader, ReadWith, WithResponse
@@ -128,6 +139,7 @@ __all__ = [
     "Endpoint",
     "EndpointDecorator",
     "EndpointOptions",
+    "ErrorModels",
     "File",
     "FileParam",
     "FilePart",
@@ -142,6 +154,7 @@ __all__ = [
     "JsonName",
     "JsonObject",
     "Lines",
+    "MultiAuth",
     "NotFound",
     "ParamInfo",
     "ParamMarker",
@@ -149,6 +162,7 @@ __all__ = [
     "PoolTimeout",
     "Query",
     "QueryParam",
+    "QueryStyle",
     "ReadContext",
     "ReadWith",
     "Reader",
@@ -172,6 +186,7 @@ __all__ = [
     "Unauthorized",
     "UnprocessableEntity",
     "Unset",
+    "Upload",
     "Verb",
     "WirecallError",
     "WithResponse",

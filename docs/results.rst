@@ -29,6 +29,14 @@ and `wirecall.AsyncStream` instead, and has no file objects.
    mock.on("GET", "/log", content=b"one\ntwo\n")
    mock.on("GET", "/events", content=b'{"id": 1}\n{"id": 2}\n')
 
+Unions of models
+----------------
+
+`wirecall.Converter` chooses a member of a union by a field with different ``Literal``
+values, or by a required field that only one model has. A union without either is an
+error when the class is created. With ``Converter(unions="best")``, all the models are
+tried, and the one that declares most of the keys in the data wins.
+
 Missing objects
 ---------------
 

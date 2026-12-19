@@ -31,6 +31,7 @@ from ._errors import (
     RequestTimeout,
     ResponseTooLarge,
     TransportError,
+    WirecallError,
     default_error,
 )
 from ._headers import Headers, HeaderSource, redact_headers, redact_url
@@ -364,6 +365,7 @@ class BaseResponse(BodyReader):
         self._limits = Limits()
         self._parser: Optional[Callable[[BaseResponse, Any], Any]] = None
         self._error_factory: Callable[[Any], HTTPError] = default_error
+        self._error_model: Callable[[int], Any] = lambda status: None
         # Set by a transport that had to shorten the read timeout.
         self._lift_timeout: Optional[Callable[[], None]] = None
 
@@ -488,6 +490,16 @@ class BaseResponse(BodyReader):
         if self.status_code >= 400 or (redirects and 300 <= self.status_code < 400):
             self._read_error()
             raise self._error_factory(self)
+
+    def _error_body(self) -> Any:
+        """Read the body with the model for errors, or return ``None``."""
+        model = self._error_model(self.status_code)
+        if model is None:
+            return None
+        try:
+            return self.parse(model, check=False)
+        except WirecallError:
+            return None
 
     def raise_for_status(self) -> None:
         """Raise an `HTTPError` for 4xx, 5xx and unfollowed redirects."""

@@ -1,0 +1,153 @@
+Generating clients from OpenAPI
+===============================
+
+If an API has an OpenAPI definition, wirecall can write its client:
+
+.. code-block:: shell
+
+   pip install "wirecall[openapi]"
+   wirecall generate petstore.yaml --output src/pets_api
+
+The definition has to be a file with OpenAPI 3.0, 3.1 or 3.2. JSON needs no extra. The
+result is a package with ordinary wirecall code:
+
+===================  ==============================================================
+File                 Contents
+===================  ==============================================================
+``models.py``        Dataclasses, and names for enums and unions
+``client.py``        The services and the client
+``async_client.py``  The same for :doc:`async`
+===================  ==============================================================
+
+.. setup
+   import json, pathlib, sys, tempfile
+   from wirecall import *
+   from wirecall.openapi import generate
+   folder = pathlib.Path(tempfile.mkdtemp())
+   pet = {"$ref": "#/components/schemas/Pet"}
+   answer = {"description": "", "content": {"application/json": {"schema": pet}}}
+   number = {"name": "petId", "in": "path", "required": True, "schema": {"type": "integer"}}
+   (folder / "petstore.json").write_text(json.dumps({
+       "openapi": "3.1.0", "info": {"title": "Petstore", "version": "1"},
+       "servers": [{"url": "https://petstore.example.com"}],
+       "paths": {
+           "/pets": {"post": {"operationId": "addPet", "tags": ["pets"], "requestBody": {"required": True, "content": {"application/json": {"schema": pet}}}, "responses": {"200": answer}}},
+           "/pets/{petId}": {"get": {"operationId": "getPet", "tags": ["pets"], "parameters": [number], "responses": {"200": answer}}}},
+       "components": {"schemas": {"Pet": {"type": "object", "required": ["name"], "properties": {
+           "id": {"type": "integer", "readOnly": True}, "name": {"type": "string"},
+           "status": {"enum": ["available", "sold"]}, "note": {"type": ["string", "null"]}}}}}}))
+   generate(folder / "petstore.json", folder / "pets_api")
+   sys.path.insert(0, str(folder))
+   import pets_api.client
+   sys.path.remove(str(folder))
+   mock.on("GET", "/pets/1", json={"id": 1, "name": "Rex", "status": "lost"})
+
+.. code-block:: python
+
+   from pets_api.client import Petstore
+   from pets_api.models import Pet
+
+   with Petstore() as api:
+       pet = api.pets.get(1)
+       assert pet == Pet(id=1, name="Rex", status="lost")
+
+Do not edit these files. Put your own methods into a subclass, and run the command again
+when the definition changes. The same definition always gives the same files, and the
+command never overwrites a file that it did not write.
+
+What to expect
+--------------
+
+- Each operation is a method of a service. The service is its first tag, and the method
+  comes from its ``operationId`` without the name of the service: ``getPet`` becomes
+  ``pets.get``.
+- Path parameters and a body with a model can be given by position. Everything else needs
+  its name, so that new parameters do not break your calls.
+- ``None`` leaves an optional parameter out, and the server then uses its default, which
+  the docstring mentions.
+- Enums that are received accept new values, such as ``"lost"`` above, because servers
+  add some. A missing required field is an error.
+- In models that are sent, a field that may be left out or be ``null`` has the default
+  `UNSET <wirecall.Unset>`: ``None`` sends ``null``.
+
+.. code-block:: python
+
+   assert build_request(api.pets.add, Pet(name="Rex")).content == b'{"name":"Rex"}'
+   request = build_request(api.pets.add, Pet(name="Rex", note=None))
+   assert request.content == b'{"name":"Rex","note":null}'
+
+- If required fields are marked ``readOnly`` or ``writeOnly``, a model that is sent and
+  received becomes two: ``Pet`` and ``PetInput``.
+- ``error.body`` has the model that the definition gives for an error; see :doc:`sending`.
+- The docstring of the client shows how to pass the credentials.
+
+The command lists everything that it could not express, such as callbacks, parameters in
+cookies and XML. Add ``--verbose`` to see every place. Server-sent events are read as
+`Lines <wirecall.Lines>` for now.
+
+Settings
+--------
+
+A TOML file adjusts the result. Pass it with ``--config``. Every entry is optional:
+
+.. code-block:: toml
+
+   client = "PetStore"          # the name of the client class
+   forms = ["sync"]             # "sync", "async" or both, which is the default
+   lenient = true               # any field of a received model may be missing
+   descriptions = false         # only one line of documentation for each method
+
+   [services]
+   pet = "pets"                 # rename a service, by tag
+
+   [models]
+   "pet-simple" = "Pet"         # rename a model
+
+   [optional_fields]
+   Pet = ["photoUrls"]          # these may be missing, although the definition denies it
+
+   [formats]
+   date-time = "str"            # the Python type for a format of strings
+
+   [operations.getPet]          # by operationId, or "GET /pets/{petId}"
+   name = "pets.find"
+   none_on = 404                # return None instead of raising NotFound
+   media = "application/json"   # which body to use, if there are several
+   multi_segment = ["path"]     # path parameters that may contain slashes
+
+   [only]                       # leave everything else out
+   tags = ["pets"]
+
+   [skip]
+   operations = ["*Legacy"]
+
+An entry that matches nothing in the definition is an error, so you notice when an
+operation is renamed.
+
+For a very large API, such as that of Stripe, use ``[only]``. It makes the import faster,
+and pyright gives up on a module with thousands of models.
+
+In a CI job, ``--check`` writes nothing and fails if the files are out of date:
+
+.. code-block:: shell
+
+   wirecall generate petstore.yaml --output src/pets_api --check
+
+Definitions from other people
+-----------------------------
+
+A definition is only data. Its texts cannot become code, the command does not run what it
+writes, and it opens no connection. References to other files need ``--external-refs``,
+and then only reach files in the folder of the definition or below it. Bundle a definition
+that refers to URLs into one file first.
+
+From Python
+-----------
+
+`wirecall.openapi.generate` does the same as the command, and returns the files and the
+notes:
+
+.. code-block:: python
+
+   result = generate(folder / "petstore.json")
+   assert result.endpoints == 2 and not result.notes

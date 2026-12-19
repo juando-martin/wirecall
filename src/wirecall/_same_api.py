@@ -29,7 +29,7 @@ from ._readers import NO_ANNOTATION, WithResponse, data_type, result_kind
 from ._streams import AsyncLines, AsyncStream, Lines, Stream
 from ._types import allows_none, is_union, members, strip, type_name, without_none
 
-_SERVICE_SETTINGS = ("headers", "timeout", "deadline", "retry")
+_SERVICE_SETTINGS = ("headers", "timeout", "deadline", "retry", "error_models")
 _CLIENT_SETTINGS = (
     *_SERVICE_SETTINGS,
     "base_url",

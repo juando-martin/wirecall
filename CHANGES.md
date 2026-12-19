@@ -1,5 +1,19 @@
 # Changes
 
+## Unreleased
+
+- `wirecall generate` writes sync and async clients for an OpenAPI 3 definition, with
+  dataclasses for its models. YAML needs the new extra `wirecall[openapi]`.
+- `QueryParam` and `FormParam` can send nested values: the styles `deep`
+  (`total[gte]=5`), `flat` and `json`. Lists can also be joined with `pipe` and `space`.
+- `error_models` on an endpoint, a service or a client gives the types of error bodies,
+  and `HTTPError.body` returns them.
+- `Converter(unions="best")` reads unions of models that have nothing to tell them apart.
+- A field such as `kind: Union[Literal["cat"], str]` also tells the models of a union apart.
+- `base_url` on an endpoint, for APIs with several servers.
+- `MultiAuth` sends several credentials at once.
+- `Upload` is the type of what a file parameter accepts.
+
 ## 0.2.1 (2026-12-19)
 
 - A synchronous stream that has failed no longer looks finished. The first error is raised

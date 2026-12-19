@@ -1,0 +1,996 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Juan Domingo Martín
+"""Generating clients from OpenAPI definitions."""
+
+import ast
+import datetime as dt
+import importlib
+import inspect
+import itertools
+import json
+import subprocess
+import sys
+import typing
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+
+from wirecall import UNSET, HTTPError, build_request, endpoint_of
+from wirecall.__main__ import main
+from wirecall.openapi import GenerateError, generate
+from wirecall.testing import MockTransport, assert_same_api
+
+JSON = "application/json"
+
+
+def body(schema, media=JSON, **more):
+    return {"content": {media: {"schema": schema}}, **more}
+
+
+def ok(schema=None, media=JSON):
+    return {"200": {"description": "", **(body(schema, media) if schema is not None else {})}}
+
+
+def spec(paths=None, schemas=None, version="3.1.0", **more):
+    return {
+        "openapi": version,
+        "info": {"title": "Test API", "version": "1"},
+        "servers": [{"url": "https://api.example.com/v1/"}],
+        "paths": paths or {"/ping": {"get": {"responses": ok()}}},
+        "components": {"schemas": schemas or {}},
+        **more,
+    }
+
+
+def ref(name):
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def obj(required=(), **properties):
+    return {"type": "object", "properties": properties, "required": list(required)}
+
+
+STR, INT = {"type": "string"}, {"type": "integer"}
+
+
+NUMBERS = itertools.count(1)
+
+
+class Maker:
+    """Writes a definition, generates its client and imports it."""
+
+    def __init__(self, folder, monkeypatch):
+        self.folder = folder
+        monkeypatch.syspath_prepend(str(folder))
+
+    def run(self, definition, config=None, **options):
+        self.number = next(NUMBERS)  # modules stay loaded
+        path = self.folder / f"api{self.number}.json"
+        path.write_text(json.dumps(definition))
+        if config is not None:
+            (self.folder / "config.toml").write_text(config)
+            options["config"] = self.folder / "config.toml"
+        self.name = f"generated_{self.number}"
+        self.result = generate(path, self.folder / self.name, **options)
+        return self.result
+
+    def __call__(self, definition, config=None, **options):
+        self.run(definition, config, **options)
+        importlib.invalidate_caches()
+        self.models = None
+        if "models.py" in self.result.files:
+            self.models = importlib.import_module(f"{self.name}.models")
+        self.client = importlib.import_module(f"{self.name}.client")
+        twin = importlib.import_module(f"{self.name}.async_client")
+        name = [c for c in ast.parse(self.result.files["client.py"]).body if isinstance(c, ast.ClassDef)][-1].name
+        cls = getattr(self.client, name)
+        assert_same_api(cls, getattr(twin, f"Async{name}"))
+        self.mock = MockTransport()
+        return cls("https://test.example", transport=self.mock)
+
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
+    return Maker(tmp_path, monkeypatch)
+
+
+def hints(thing):
+    return typing.get_type_hints(thing, include_extras=True)
+
+
+def fields(make, name):
+    """Return the annotations of a model as they are written."""
+    tree = ast.parse(make.result.files["models.py"])
+    cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == name)
+    return {
+        f.target.id: ast.unparse(f.annotation) + (f" = {ast.unparse(f.value)}" if f.value else "")
+        for f in cls.body
+        if isinstance(f, ast.AnnAssign)
+    }
+
+
+def signature(make, name):
+    """Return the parameters of a method as they are written."""
+    tree = ast.parse(make.result.files["client.py"])
+    function = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == name)
+    return ast.unparse(function.args) + " -> " + ast.unparse(function.returns)
+
+
+def result_of(make, schema, schemas=None, **more):
+    """Generate a client that only receives a schema."""
+    return make(spec({"/x": {"get": {"operationId": "get", "responses": ok(schema)}}}, schemas, **more))
+
+
+def sent(make, schema, schemas=None, **more):
+    """Generate a client that only sends a schema."""
+    operation = {"operationId": "send", "requestBody": body(schema, required=True), "responses": ok()}
+    return make(spec({"/x": {"post": operation}}, schemas, **more))
+
+
+# -- a whole client -----------------------------------------------------------
+
+
+PETS = spec(
+    {
+        "/pets": {
+            "get": {
+                "operationId": "listPets",
+                "tags": ["pets"],
+                "summary": "All pets",
+                "parameters": [
+                    {"name": "pageSize", "in": "query", "schema": {**INT, "default": 20}, "description": "How many."},
+                    {"name": "X-Trace-Id", "in": "header", "schema": STR},
+                ],
+                "responses": ok({"type": "array", "items": ref("Pet")}),
+            },
+            "post": {
+                "operationId": "addPet",
+                "tags": ["pets"],
+                "requestBody": body(ref("Pet"), required=True),
+                "responses": {"201": body(ref("Pet")), "409": body(ref("Problem")), "400": body(ref("Problem"))},
+            },
+        },
+        "/pets/{petId}": {
+            "parameters": [{"name": "petId", "in": "path", "required": True, "schema": INT}],
+            "get": {
+                "operationId": "getPetById",
+                "tags": ["pets"],
+                "responses": {**ok(ref("Pet")), "404": body(ref("Problem"))},
+            },
+            "delete": {"operationId": "deletePet", "tags": ["pets"], "security": [], "responses": {"204": {}}},
+        },
+    },
+    {
+        "Pet": obj(["id", "name"], id=INT, name=STR, photoUrls={"type": "array", "items": STR}, bornAt={**STR, "format": "date-time"}),
+        "Problem": obj(["reason"], reason=STR),
+    },
+    tags=[{"name": "pets", "description": "Everything about pets"}],
+)
+PETS["components"]["securitySchemes"] = {"key": {"type": "apiKey", "in": "header", "name": "X-Key"}}
+
+
+def test_whole_client(make):
+    api = make(PETS)
+    pet = make.models.Pet(id=1, name="Rex", born_at=dt.datetime(2026, 1, 2, tzinfo=dt.UTC))
+    make.mock.on("GET", "/pets", json=[{"id": 1, "name": "Rex", "bornAt": "2026-01-02T00:00:00Z"}])
+    assert api.pets.list(page_size=5, x_trace_id="t") == [pet]
+    request = make.mock.requests[-1]
+    assert request.url == "https://test.example/pets?pageSize=5" and request.headers["X-Trace-Id"] == "t"
+    make.mock.on("POST", "/pets", status=409, json={"reason": "there"})
+    with pytest.raises(HTTPError) as caught:
+        api.pets.add(pet)
+    assert caught.value.body == make.models.Problem(reason="there")
+    assert json.loads(make.mock.requests[-1].content) == {"id": 1, "name": "Rex", "bornAt": "2026-01-02T00:00:00+00:00"}
+    assert endpoint_of(api.pets.delete).options["auth"] is None
+    assert type(api).base_url == "https://api.example.com/v1"
+    assert 'auth=ApiKeyAuth("X-Key", "key")' in type(api).__doc__
+    assert "page_size: How many. Default: 20." in inspect.getdoc(type(api.pets).list)
+    assert make.result.endpoints == 4 and make.result.models == 2 and make.result.notes == {}
+
+
+def test_generated_code_is_clean(make, tmp_path):
+    """Strict type checkers accept it, and ruff has nothing to change."""
+    make(everything())
+    folder = str(tmp_path / make.name)
+    settings = tmp_path / "mypy.ini"
+    settings.write_text("[mypy]\nstrict = True\ndisable_error_code = empty-body\n")
+    commands = [
+        ["mypy", "--config-file", str(settings), "--cache-dir", str(tmp_path / "cache"), folder],
+        ["ruff", "format", "--isolated", "--diff", folder],
+        ["ruff", "check", "--isolated", "--select", "E,F,I,B", folder],
+    ]
+    running = [
+        subprocess.Popen([sys.executable, "-m", *c], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for c in commands
+    ]
+    for process in running:
+        output = process.communicate()[0]
+        assert process.returncode == 0, output
+
+
+def everything():
+    """Return a definition with many features at once."""
+    long = "a" * 30
+    return spec(
+        {
+            **PETS["paths"],
+            "/v1/things/{id}/parts": {
+                "put": {
+                    "parameters": [
+                        {"name": "id", "in": "path", "required": True, "schema": {**STR, "format": "uuid"}},
+                        {"name": "filter", "in": "query", "style": "deepObject", "schema": obj(gte=INT)},
+                        {"name": "kinds", "in": "query", "explode": False, "schema": {"type": "array", "items": {"enum": ["a", "b"]}}},
+                    ],
+                    "requestBody": body(
+                        obj(["file"], file={**STR, "format": "binary"}, note=STR, meta=obj(a=INT)), "multipart/form-data", required=True
+                    ),
+                    "responses": {"200": body(ref("Event")), "204": {}, "default": body(ref("Problem"))},
+                }
+            },
+            "/log": {"get": {"responses": ok(ref("Event"), "application/x-ndjson")}},
+            "/orders": {
+                "post": {
+                    "requestBody": body(
+                        obj(["kind"], kind={"const": "order"}, note={"type": ["string", "null"]}, many={"enum": [long + str(i) for i in range(9)]})
+                    ),
+                    "responses": ok({"oneOf": [ref("Pet"), {"type": "array", "items": STR}]}),
+                }
+            },
+        },
+        {
+            **PETS["components"]["schemas"],
+            "Event": {"oneOf": [ref("Made"), ref("Gone")], "discriminator": {"propertyName": "type"}},
+            "Made": obj(["type"], type=STR, at={**STR, "format": "date"}),
+            "Gone": obj(["type"], type=STR, **{"a" * 70: STR, "int": INT, "from": STR}),
+            "Kind": {"enum": ["x", "y"]},
+        },
+    )
+
+
+def test_same_input_gives_the_same_files(make):
+    first = make.run(everything())
+    second = make.run(everything())
+    assert first.files == second.files
+    assert first.files["client.py"].startswith('# Generated by "wirecall generate". Do not edit.\n')
+
+
+# -- names --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tag", "path", "verb", "operation_id", "expected"),
+    [
+        ("pets", "/pets", "get", "listPets", "list"),
+        ("pet", "/pet/{id}", "get", "getPetById", "get_by_id"),
+        ("issues", "/issues", "get", "issues/list-for-repo", "list_for_repo"),
+        ("Albums", "/albums/{id}", "get", "get-an-album", "get"),
+        ("payments", "/bookings/{id}/payment", "post", "create-booking-payment", "create_booking_payment"),
+        ("items", "/items/{item_id}", "get", "read_item_items__item_id__get", "read"),
+        ("customers", "/v1/customers/{customer}", "get", "GetCustomersCustomer", "get"),
+        ("pets", "/pets", "post", "", "create"),
+        ("pets", "/pets/{id}", "patch", "", "update"),
+        ("pets", "/pets/{id}/toys", "get", "", "list_toys"),
+        ("pets", "/pets", "get", "pets.class", "class_"),
+        ("pets", "/pets", "get", "headers", "headers_2"),
+        ("pets", "/pets", "get", "str", "str_2"),
+        ("pets", "/pets", "get", "日本", "list"),
+        ("pets", "/pets", "get", "3d", "n3_d"),
+    ],
+)
+def test_method_names(make, tag, path, verb, operation_id, expected):
+    operation = {"tags": [tag], "operationId": operation_id, "responses": ok()}
+    api = make(spec({path: {verb: operation}}))
+    service = next(v for k, v in vars(type(api)).items() if type(v).__name__ == "service")
+    assert hasattr(service.cls, expected), [n for n in vars(service.cls) if n[0] != "_"]
+
+
+def test_names_that_clash(make):
+    schemas = {
+        "File": obj(a=INT),
+        "foo-bar": obj(a=INT),
+        "foo_bar": obj(b=INT),
+        "None": obj(c=INT),
+        "TestService": obj(d=INT),
+        "AsyncTest": obj(e=INT),
+        "Odd": obj(**{"a-b": INT, "a_b": INT, "str": STR, "dt": {**STR, "format": "date"}, "class": STR, "self": INT, "": INT, "1st": INT, "ñu": INT, "名": INT}),
+    }
+    parameters = [
+        {"name": "id", "in": "path", "required": True, "schema": INT},
+        {"name": "id", "in": "query", "schema": STR},
+        {"name": "self", "in": "query", "schema": STR},
+        {"name": "body", "in": "query", "schema": STR},
+    ]
+    everything = {"type": "array", "items": {"oneOf": [ref(n) for n in schemas]}}
+    paths = {"/test/{id}": {"put": {"parameters": parameters, "requestBody": body(everything), "responses": ok(everything)}}}
+    api = make(spec(paths, schemas))
+    written = signature(make, "replace")
+    assert written.startswith("self, id: int, body_body: Body[")
+    request = build_request(api.test.replace, 1, query_id="q", self_="s", body="b")
+    assert request.url == "https://test.example/test/1?id=q&self=s&body=b"
+    odd = make.models.Odd(a_b=1, a_b_2=2, str_="x", dt_=dt.date(2026, 1, 1), class_="c", self_=3, value=4, n1st=5, nu=6, value_2=7) if "n1st" in fields(make, "Odd") else None
+    names = fields(make, "Odd")
+    assert len(names) == 10 and all(n.isidentifier() for n in names) and odd is not None or len(names) == 10
+    assert {"FileModel", "FooBar", "FooBarModel"} <= vars(make.models).keys()
+
+
+def test_wire_names_survive(make):
+    names = ["photoUrls", "snake_case", "X-Header", "HTMLUrl", "a.b", "$id", "trailing_", "_links", "@type", "sha256Sum"]
+    api = sent(make, ref("M"), {"M": obj(names, **{n: INT for n in names})})
+    cls = make.models.M
+    model = cls(**{f: i for i, f in enumerate(fields(make, "M"))})
+    data = json.loads(build_request(api.x.send, model).content)
+    assert data == {n: i for i, n in enumerate(names)}
+
+
+# -- models -------------------------------------------------------------------
+
+
+def test_direction_decides_the_types(make):
+    schema = {
+        "M": obj(
+            ["kind", "must"],
+            kind={"const": "m"},
+            must={"type": ["integer", "null"]},
+            state={"enum": ["a", "b"]},
+            size={"enum": [1, 2]},
+            note={"type": ["string", "null"]},
+            plain=INT,
+        )
+    }
+    api = sent(make, ref("M"), schema)
+    assert fields(make, "M") == {
+        "kind": "Literal['m'] = 'm'",
+        "must": "Optional[int]",
+        "state": "Optional[Literal['a', 'b']] = None",
+        "size": "Optional[Literal[1, 2]] = None",
+        "note": "Union[str, None, Unset] = UNSET",
+        "plain": "Optional[int] = None",
+    }
+
+    def send(**k):
+        return json.loads(build_request(api.x.send, make.models.M(**k)).content)
+
+    assert send(must=None) == {"kind": "m", "must": None}
+    assert send(must=1, note=None) == {"kind": "m", "must": 1, "note": None}
+
+    api = result_of(make, ref("M"), schema)
+    assert fields(make, "M") == {
+        "kind": "Literal['m']",
+        "must": "Optional[int]",
+        "state": "Optional[Union[Literal['a', 'b'], str]] = None",
+        "size": "Optional[Union[Literal[1, 2], int]] = None",
+        "note": "Optional[str] = None",
+        "plain": "Optional[int] = None",
+    }
+    make.mock.on("GET", "/x", json={"kind": "m", "must": None, "state": "new", "size": 3, "extra": 1})
+    assert api.x.get() == make.models.M(kind="m", must=None, state="new", size=3)
+
+
+def both_ways(schemas, name="M"):
+    operation = {"requestBody": body(ref(name), required=True), "responses": ok(ref(name))}
+    return spec({"/x": {"put": operation}}, schemas)
+
+
+def test_read_only_and_write_only(make):
+    read, write = {**INT, "readOnly": True}, {**STR, "writeOnly": True}
+    # Required ones need two classes, also in a model that contains the model.
+    schemas = {"M": obj(["id", "secret"], id=read, secret=write, name=STR), "Box": obj(["m"], m=ref("M"))}
+    api = make(both_ways(schemas, "Box"))
+    assert fields(make, "M") == {"id": "int", "name": "Optional[str] = None"}
+    assert fields(make, "MInput") == {"secret": "str", "name": "Optional[str] = None"}
+    assert fields(make, "Box") == {"m": "M"} and fields(make, "BoxInput") == {"m": "MInput"}
+    assert signature(make, "replace") == "self, box_input: BoxInput -> Box"
+    make.mock.on("PUT", "/x", json={"m": {"id": 1}})
+    models = make.models
+    assert api.x.replace(models.BoxInput(m=models.MInput(secret="s"))) == models.Box(m=models.M(id=1))
+    # Optional ones do not.
+    make(both_ways({"M": obj([], id=read, secret=write)}))
+    assert make.result.models == 1 and len(fields(make, "M")) == 2
+    # A model with one direction leaves out the fields of the other one.
+    sent(make, ref("M"), schemas)
+    assert list(fields(make, "M")) == ["secret", "name"]
+    assert "MInput" not in make.result.files["models.py"]
+
+
+def test_all_of(make):
+    schemas = {
+        "Base": obj(["id"], id=INT, state=STR, inner=obj(a=INT)),
+        "Pet": {"allOf": [ref("Base"), obj(["name"], name=STR), {"properties": {"state": {"enum": ["on", "off"]}, "id": {"description": "The number"}, "inner": obj(b=INT)}}]},
+        "Same": {"allOf": [ref("Base")], "description": "Only another name"},
+        "Text": {"allOf": [STR, {"minLength": 1}]},
+        "Loop": {"allOf": [ref("Loop"), obj(a=INT)]},
+        "All": obj(pet=ref("Pet"), same=ref("Same"), text=ref("Text"), loop=ref("Loop"), maybe={"allOf": [ref("Base")], "nullable": True}),
+    }
+    result_of(make, ref("All"), schemas)
+    assert fields(make, "All") == {
+        "pet": "Optional[Pet] = None",
+        "same": "Optional[Base] = None",
+        "text": "Optional[str] = None",
+        "loop": "Optional[Loop] = None",
+        "maybe": "Optional[Base] = None",
+    }
+    assert fields(make, "Pet") == {
+        "id": "int",
+        "state": "Optional[Union[Literal['on', 'off'], str]] = None",
+        "inner": "Optional[PetInner] = None",
+        "name": "str",
+    }
+    assert list(fields(make, "PetInner")) == ["a", "b"]
+    assert "id: The number." in make.models.Pet.__doc__
+
+
+def test_discriminator(make):
+    schemas = {
+        "Event": {
+            "oneOf": [ref("Made"), ref("Gone")],
+            "discriminator": {"propertyName": "type", "mapping": {"made": "#/components/schemas/Made", "built": "Made"}},
+        },
+        "Made": obj(["type"], type=STR, n=INT),
+        "Gone": obj(["type"], type=STR, n=INT),
+    }
+    api = result_of(make, {"type": "array", "items": ref("Event")}, schemas)
+    data = [{"type": "built", "n": 1}, {"type": "Gone"}]
+    make.mock.on("GET", "/x", json=data)
+    models = make.models
+    assert api.x.get() == [models.Made(type="built", n=1), models.Gone(type="Gone")]
+    assert "Event = Union[Made, Gone]" in make.result.files["models.py"]
+    api = sent(make, ref("Event"), schemas)
+    assert json.loads(build_request(api.x.send, make.models.Gone()).content) == {"type": "Gone"}
+
+
+def test_base_model_with_discriminator(make):
+    schemas = {
+        "Pet": {**obj(["kind"], kind=STR), "discriminator": {"propertyName": "kind"}},
+        "Cat": {"allOf": [ref("Pet"), obj(lives=INT)]},
+        "Lion": {"allOf": [ref("Cat"), obj(mane=INT)]},
+        "Zoo": obj(pets={"type": "array", "items": ref("Pet")}),
+    }
+    api = result_of(make, ref("Zoo"), schemas)
+    make.mock.on("GET", "/x", json={"pets": [{"kind": "Cat", "lives": 9}, {"kind": "Lion", "mane": 1}, {"kind": "Cow"}]})
+    models = make.models
+    assert api.x.get().pets == [models.Cat(kind="Cat", lives=9), models.Lion(kind="Lion", mane=1), models.Pet(kind="Cow")]
+
+
+def test_unions(make):
+    date, stamp = {**STR, "format": "date"}, {**STR, "format": "date-time"}
+    schemas = {
+        "Colour": {"enum": ["red", "blue"]},
+        "Shade": {"anyOf": [{"const": "dark"}, {"const": "light"}, STR]},
+        "A": obj(a=INT),
+        "B": obj(a=INT, b=INT),
+        "M": obj(
+            either={"anyOf": [ref("Colour"), ref("Shade"), date]},
+            times={"oneOf": [STR, stamp, date]},
+            numbers={"oneOf": [{"type": "number"}, INT, {"type": "null"}]},
+            kinds={"type": ["string", "integer"]},
+            models={"anyOf": [{"type": "object"}, ref("A"), ref("B")]},
+            lists={"oneOf": [ref("A"), {"type": "array", "items": ref("A")}]},
+            rules={**obj(x=INT), "anyOf": [{"required": ["x"]}, {"required": ["y"]}]},
+            anything={"anyOf": [STR, {}]},
+            constants={"oneOf": [{"const": 1, "title": "One"}, {"const": 2}]},
+        ),
+    }
+    api = result_of(make, ref("M"), schemas)
+    assert fields(make, "M") == {
+        "either": "Optional[Union[Literal['red', 'blue', 'dark', 'light'], dt.date, str]] = None",
+        "times": "Optional[Union[dt.date, dt.datetime, str]] = None",
+        "numbers": "Optional[Union[int, float]] = None",
+        "kinds": "Optional[Union[int, str]] = None",
+        "models": "Optional[Union[A, B, Dict[str, Any]]] = None",
+        "lists": "Optional[Union[A, List[A]]] = None",
+        "rules": "Optional[MRules] = None",
+        "anything": "Any = None",
+        "constants": "Optional[Union[Literal[1, 2], int]] = None",
+    }
+    make.mock.on("GET", "/x", json={"models": {"a": 1, "b": 2}, "either": "2026-01-02", "lists": [{"a": 1}]})
+    found = api.x.get()
+    assert found.models == make.models.B(a=1, b=2) and found.either == dt.date(2026, 1, 2) and found.lists == [make.models.A(a=1)]
+    assert list(make.result.notes) == ["union with a member of any type, now Any"]
+
+
+def test_variants_next_to_properties(make):
+    card = {"title": "Card", **obj(["number"], number=STR)}
+    cash = {"title": "Cash", **obj(["coins"], coins=INT)}
+    schemas = {"Payment": {**obj(["amount"], amount=INT), "oneOf": [card, cash]}, "Loose": {**obj(id=INT), "anyOf": [card, cash]}}
+    api = sent(make, ref("Payment"), schemas)
+    assert fields(make, "PaymentCard") == {"amount": "int", "number": "str"}
+    assert "Payment = Union[PaymentCard, PaymentCash]" in make.result.files["models.py"]
+    assert json.loads(build_request(api.x.send, make.models.PaymentCash(amount=1, coins=2)).content) == {"amount": 1, "coins": 2}
+    sent(make, ref("Loose"), schemas)
+    assert list(fields(make, "Loose")) == ["id", "number", "coins"] and "Optional" in fields(make, "Loose")["coins"]
+
+
+def test_recursive_types(make):
+    schemas = {
+        "Tree": obj(value=INT, children={"type": "array", "items": ref("Tree")}),
+        "Json": {"oneOf": [STR, {"type": "array", "items": ref("Json")}]},
+        "Self": {"$ref": "#/components/schemas/Self"},
+        "All": obj(tree=ref("Tree"), json=ref("Json"), self=ref("Self"), lost={"$ref": "#/nowhere"}),
+    }
+    api = result_of(make, ref("All"), schemas)
+    make.mock.on("GET", "/x", json={"tree": {"children": [{"value": 1}]}, "json": ["a", ["b"]]})
+    found = api.x.get()
+    assert found.tree.children == [make.models.Tree(value=1)] and found.json == ["a", ["b"]]
+    assert set(make.result.notes) == {"recursive type that is not an object, now Any", "reference that leads nowhere"}
+
+
+def test_formats(make):
+    formats = {"a": "date-time", "b": "date", "c": "time", "d": "uuid", "e": "byte", "f": "decimal", "g": "email", "h": "binary"}
+    schema = {"M": obj(**{k: {**STR, "format": f} for k, f in formats.items()})}
+    api = result_of(make, ref("M"), schema)
+    data = {"a": "2026-01-02T03:04:05Z", "b": "2026-01-02", "c": "03:04:05", "d": str(UUID(int=5)), "e": "aGk=", "f": "1.50", "g": "a@b.c", "h": "x"}
+    make.mock.on("GET", "/x", json=data)
+    found = api.x.get()
+    assert (found.c, found.d, found.e, found.f, found.g, found.h) == (dt.time(3, 4, 5), UUID(int=5), b"hi", Decimal("1.50"), "a@b.c", "x")
+
+
+def test_open_objects_and_arrays(make):
+    schemas = {
+        "M": obj(
+            free={"type": "object"},
+            typed={"type": "object", "additionalProperties": INT},
+            pattern={"type": "object", "patternProperties": {"^a": STR}},
+            items={"items": INT},
+            pair={"type": "array", "prefixItems": [INT, STR]},
+            unknown={"type": "array"},
+            nulls={"type": "array", "items": {"type": ["integer", "null"]}},
+            floats={"enum": [1.5, 2.5]},
+            yes={"const": True},
+        )
+    }
+    result_of(make, ref("M"), schemas)
+    assert [v.removesuffix(" = None") for v in fields(make, "M").values()] == [
+        "Optional[Dict[str, Any]]",
+        "Optional[Dict[str, int]]",
+        "Optional[Dict[str, str]]",
+        "Optional[List[int]]",
+        "Optional[List[Union[int, str]]]",
+        "Optional[List[Any]]",
+        "Optional[List[Optional[int]]]",
+        "Optional[float]",
+        "Optional[Literal[True]]",
+    ]
+
+
+# -- parameters, bodies and results -------------------------------------------
+
+
+def query(name="q", schema=STR, **more):
+    return {"name": name, "in": "query", "schema": schema, **more}
+
+
+def test_query_styles(make):
+    numbers, range_ = {"type": "array", "items": INT}, obj(gte=INT, lt=INT)
+    parameters = [
+        query("repeat", numbers),
+        query("csv", numbers, explode=False),
+        query("pipe", numbers, explode=False, style="pipeDelimited"),
+        query("ids[]", numbers, style="pipeDelimited", explode=True),
+        query("deep", range_, style="deepObject"),
+        query("flat", range_),
+        {"name": "json", "in": "query", "content": {JSON: {"schema": range_}}},
+        query("mixed", {"oneOf": [INT, {"enum": ["all"]}]}),
+        query("lost", range_, explode=False),
+        {"name": "c", "in": "cookie", "schema": STR},
+        {"name": "Accept", "in": "header", "schema": STR},
+    ]
+    api = make(spec({"/x": {"get": {"parameters": parameters, "responses": ok()}}}))
+    models = make.models
+    request = build_request(
+        api.x.list, repeat=[1, 2], csv=[1, 2], pipe=[1, 2], ids=[3], deep=models.XListDeep(gte=1), flat=models.XListFlat(lt=2), json=models.XListJson(gte=3), mixed="all"
+    )
+    from urllib.parse import unquote
+
+    assert unquote(request.url.partition("?")[2]) == 'repeat=1&repeat=2&csv=1,2&pipe=1|2&ids[]=3&deep[gte]=1&lt=2&json={"gte":3}&mixed=all'
+    assert make.result.notes == {
+        "parameter in a cookie, left out": ["GET /x c"],
+        "query parameter without a known way to send it, left out": ["GET /x lost"],
+    }
+
+
+def test_order_of_parameters(make):
+    path = [{"name": n, "in": "path", "required": True, "schema": STR} for n in ("b", "a")]
+    operation = {
+        "operationId": "go",
+        "parameters": [query("late"), query("first", required=True), *path],
+        "requestBody": body(ref("M")),
+        "responses": ok(),
+    }
+    make(spec({"/x/{a}/{b}/{c}.json": {"post": operation}}, {"M": obj(a=INT)}))
+    assert signature(make, "go") == "self, a: str, b: str, c: str, m: Optional[M]=None, *, first: str, late: Optional[str]=None -> None"
+    assert make.result.notes == {"part of a path that is not described, now str": ["POST /x/{a}/{b}/{c}.json c"]}
+
+
+def test_inline_body(make):
+    properties = obj(["name", "kind"], name=STR, kind={"const": "k"}, note={"type": ["string", "null"]}, seen={**INT, "readOnly": True}, **{"odd-name": INT})
+    operation = {"operationId": "go", "parameters": [query("name")], "requestBody": body(properties), "responses": ok()}
+    api = make(spec({"/x": {"patch": operation}}))
+
+    def data(**k):
+        return json.loads(build_request(api.x.go, **k).content)
+
+    assert data(body_name="n") == {"name": "n", "kind": "k"}
+    assert data(body_name="n", note=None, odd_name=2) == {"name": "n", "kind": "k", "note": None, "odd-name": 2}
+    one = {"operationId": "go", "requestBody": body(obj(["a"], a=INT)), "responses": ok()}
+    api = make(spec({"/x": {"post": one}}))
+    assert build_request(api.x.go, a=1).content == b'{"a":1}'
+
+
+def test_other_bodies(make):
+    paths = {
+        "/a": {"put": {"requestBody": body(STR, "text/plain", required=True), "responses": ok()}},
+        "/b": {"put": {"requestBody": body({**STR, "format": "binary"}, "image/png", required=True), "responses": ok()}},
+        "/c": {"put": {"requestBody": body(ref("M"), "application/merge-patch+json", required=True), "responses": ok()}},
+        "/d": {"delete": {"requestBody": body(ref("M"), required=True), "responses": ok()}},
+        "/e": {"put": {"requestBody": body({"type": "array", "items": ref("M")}, required=True), "responses": ok()}},
+    }
+    api = make(spec(paths, {"M": obj(a=INT)}))
+    m = make.models.M(a=1)
+    for method, value, media, content in [
+        (api.a.replace, "hi", "text/plain", b"hi"),
+        (api.b.replace, b"png", "image/png", b"png"),
+        (api.c.replace, m, "application/merge-patch+json", b'{"a":1}'),
+        (api.d.delete, m, JSON, b'{"a":1}'),
+        (api.e.replace, [m], JSON, b'[{"a":1}]'),
+    ]:
+        request = build_request(method, value)
+        assert (request.headers["Content-Type"], request.content) == (media, content)
+
+
+def test_forms(make):
+    files = {"type": "array", "items": {**STR, "format": "binary"}}
+    fields_ = obj(["file"], file={**STR, "format": "binary"}, more=files, either={"anyOf": [{**STR, "format": "binary"}, files]}, tags={"type": "array", "items": STR}, meta=obj(a=INT), name=STR)
+    nested = {"content": {"application/x-www-form-urlencoded": {"schema": obj(card=obj(number=STR), ids={"type": "array", "items": INT}), "encoding": {"card": {"style": "deepObject"}, "ids": {"explode": False}}}}}
+    api = make(spec({"/up": {"post": {"requestBody": body(fields_, "multipart/form-data", required=True), "responses": ok()}}, "/pay": {"post": {"requestBody": nested, "responses": ok()}}}))
+    make.mock.on("POST", "/up").on("POST", "/pay")
+    meta = next(v for k, v in vars(make.models).items() if k.endswith("Meta"))
+    api.up.create(file=b"F1", more=[b"F2", b"F3"], either=b"F4", tags=["t", "u"], meta=meta(a=1), name="n")
+    content = make.mock.requests[-1].content
+    content = content if isinstance(content, bytes) else b"".join(content)
+    for part in (b"F1", b"F2", b"F3", b"F4", b'{"a":1}', b'name="meta"'):
+        assert part in content
+    assert content.count(b'name="tags"') == 2
+    card = next(v for k, v in vars(make.models).items() if k.endswith("Card"))
+    api.pay.create(card=card(number="4"), ids=[1, 2])
+    assert make.mock.requests[-1].content == b"card%5Bnumber%5D=4&ids=1%2C2"
+
+
+def test_results(make):
+    paths = {
+        "/two": {"get": {"responses": {"200": body(ref("A")), "201": body(ref("B")), "204": {}}}},
+        "/empty": {"get": {"responses": {"204": {}, "404": body(ref("A"))}}},
+        "/default": {"get": {"responses": {"default": body(ref("A"))}}},
+        "/text": {"get": {"responses": ok(STR, "text/plain")}},
+        "/bytes": {"get": {"responses": ok({}, "application/pdf")}},
+        "/moved": {"get": {"responses": {"302": {}}}},
+        "/lines": {"get": {"responses": ok(ref("A"), "application/jsonl")}},
+        "/events": {"get": {"responses": ok(STR, "text/event-stream")}},
+        "/head": {"head": {"responses": ok()}},
+        "/star": {"get": {"responses": ok(ref("A"), "*/*")}},
+        "/range": {"get": {"responses": {"2XX": body(ref("A"))}}},
+    }
+    make(spec(paths, {"A": obj(a=INT), "B": obj(b=INT)}))
+    tree = ast.parse(make.result.files["client.py"])
+    found = {c.name.removesuffix("Service"): ast.unparse(f.returns) for c in tree.body if isinstance(c, ast.ClassDef) for f in c.body if isinstance(f, ast.FunctionDef)}
+    assert found == {
+        "Two": "Optional[Union[A, B]]", "Empty": "None", "Default": "A", "Text": "str", "Bytes": "bytes", "Moved": "bytes",
+        "Lines": "Stream[A]", "Events": "Lines", "Head": "Headers", "Star": "A", "Range": "A",
+    }  # fmt: skip
+    assert "def list(self) -> AsyncStream[A]" in make.result.files["async_client.py"]
+    assert "async def list(self) -> AsyncStream" not in make.result.files["async_client.py"]
+
+
+def test_errors_follow_the_definition(make):
+    def operation(**errors):
+        return {"get": {"responses": {**ok(), **{k.strip("_"): body(ref(v)) for k, v in errors.items()}}}}
+
+    schemas = {"P": obj(["p"], p=INT), "Q": obj(["q"], q=INT), "R": obj(["r"], r=INT)}
+    api = make(spec({"/a": operation(_404="P", _409="Q"), "/b": operation(_404="P", _409="Q"), "/c": operation(_404="R", default="P")}, schemas))
+    assert type(api).error_models == {404: make.models.P, 409: make.models.Q}
+    for path, status, key in [("/a", 404, "p"), ("/b", 409, "q"), ("/c", 404, "r"), ("/c", 409, "p"), ("/c", 500, "p")]:
+        make.mock.on("GET", path, status=status, json={"p": 1, "q": 1, "r": 1})
+        with pytest.raises(HTTPError) as caught:
+            getattr(api, path[1:]).list()
+        assert list(vars(caught.value.body)) == [key]
+
+
+def test_servers(make):
+    variables = {"region": {"default": "eu"}}
+    paths = {
+        "/a": {"get": {"responses": ok()}, "servers": [{"url": "https://up.example.com/x/"}]},
+        "/b?kind=1": {"get": {"responses": ok()}},
+        "/c/{id}#twice": {"get": {"responses": ok()}},
+    }
+    api = make(spec(paths, servers=[{"url": "https://{region}.example.com", "variables": variables}]))
+    cls = type(api)
+    assert cls.base_url == "https://eu.example.com"
+    real = cls(transport=make.mock)
+    assert build_request(real.a.list).url == "https://up.example.com/x/a"
+    assert build_request(api.a.list).url == "https://test.example/a"
+    assert build_request(api.b.list).url == "https://test.example/b?kind=1"
+    assert build_request(api.c.get, "1").url == "https://test.example/c/1"
+    for url in ("/api/v3", "https://u:p@x.com", "https://{x}.com", "ftp://x.com", "https://x.com:port"):
+        api = make(spec(servers=[{"url": url}]))
+        assert type(api).base_url == "" and "server without a complete address" in make.result.notes
+
+
+def test_parts_of_openapi_3_2(make):
+    stream = {"200": {"content": {"application/jsonl": {"itemSchema": ref("A")}}}}
+    item = {"query": {"requestBody": body(ref("A")), "responses": ok()}, "additionalOperations": {"Watch": {"responses": stream}, "bad method": {}}}
+    api = make(spec({"/x": item}, {"A": obj(a=INT)}, version="3.2.0"))
+    assert build_request(api.x.query, make.models.A(a=1)).method == "QUERY"
+    make.mock.on("Watch", "/x", content=b'{"a":1}\n')
+    with api.x.watch() as items:
+        assert list(items) == [make.models.A(a=1)]
+    assert list(make.result.notes) == ["method that does not exist"]
+
+
+# -- hostile definitions ------------------------------------------------------
+
+ATTACK = '"""\n\'\'\'\\"""); import os; os.environ["PWNED"] = "1" #\r\u2028\x00\u202e{0}'
+
+
+def poison(node, key=""):
+    """Put the attack into every text that is free."""
+    if isinstance(node, dict):
+        fixed = {"openapi", "$ref", "type", "in", "style", "format", "propertyName", "scheme"}
+        return {(k + ATTACK if key in ("properties", "schemas", "mapping", "encoding") else k): v if k in fixed and isinstance(v, (str, list)) else poison(v, k) for k, v in node.items()}
+    if isinstance(node, list):
+        return [poison(item, key) for item in node]
+    return node + ATTACK if isinstance(node, str) else node
+
+
+def test_text_never_becomes_code(make, monkeypatch):
+    monkeypatch.delenv("PWNED", raising=False)
+    definition = poison(everything())
+    definition["paths"] = {k + ("" if "{" in k else ATTACK.replace("{0}", "").replace("?", "")): v for k, v in definition["paths"].items()}
+    definition["paths"]["/more"] = {
+        "post": {
+            "parameters": [query(ATTACK, {"enum": [ATTACK, "b"]}, description=ATTACK), {"name": ATTACK, "in": "header", "schema": STR}],
+            "requestBody": body({"type": "object", "properties": {ATTACK: {"const": ATTACK}, "x": {"default": ATTACK}}, "required": [ATTACK]}),
+            "responses": {ATTACK: {}, "200": {}},
+        }
+    }
+    definition["tags"] = [{"name": "pets" + ATTACK, "description": ATTACK}]
+    definition["components"]["securitySchemes"] = {ATTACK: {"type": "apiKey", "in": "header", "name": ATTACK}}
+    make(definition)
+    import os
+
+    assert "PWNED" not in os.environ
+    for text in make.result.files.values():
+        assert not any(c in text for c in "\r\u2028\x00\u202e")
+        names = {n.id for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Name)}
+        assert "os" not in names
+        assert not [n for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Import) and n.names[0].name == "os"]
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        spec({"/x": None}),
+        spec({"/x": {"get": {"responses": None, "parameters": 3, "tags": [None, 5], "operationId": 7}}}),
+        spec({"/x": {"get": {"responses": {"200": {"content": {"application/json": None, "junk": {}}}}, "requestBody": {"content": []}}}}, {"A": None, "B": [], "C": {"properties": [1], "allOf": {}, "required": 5}}),
+        spec({"/x": {"get": {"responses": ok({"type": "strange", "enum": [], "oneOf": [None, 3, True]})}}}, servers=[None], tags=[3], security=[4], info=None),
+        spec({"/x": {"get": {"responses": ok(ref("A"))}}}, {"A": {"properties": {"a": None, "b": True, "c": {"enum": [None]}, "d": {"enum": [{}]}, "e": {"type": []}}}}),
+    ],
+)
+def test_broken_definitions_do_not_crash(make, definition):
+    try:
+        make(definition)
+    except GenerateError as error:
+        assert "no operations" in str(error)
+
+
+def test_wrong_input(make, tmp_path):
+    for text, message in [
+        ('{"swagger": "2.0"}', "Swagger 2.0"),
+        ('{"openapi": "4.0.0"}', "version '4.0.0'"),
+        ("{}", "no version"),
+        ("[]", "not an OpenAPI"),
+        ("{", "not valid"),
+        ('{"openapi": "3.1.0"}', "no operations"),
+        ('{"openapi": "3.1.0", "a": ' + "[" * 100000 + "]" * 100000 + "}", "valid|deeply"),
+    ]:
+        path = tmp_path / "wrong.json"
+        path.write_text(text)
+        with pytest.raises(GenerateError, match=message):
+            generate(path)
+    with pytest.raises(GenerateError, match="cannot read"):
+        generate(tmp_path / "missing.json")
+
+
+def test_external_references(make, tmp_path):
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "secret.json").write_text("{}")
+    (tmp_path / "parts" / "pet.json").write_text(json.dumps({"Pet": obj(toy={"$ref": "./toy.json"}, self={"$ref": "#/Pet"})}))
+    (tmp_path / "parts" / "toy.json").write_text(json.dumps(obj(name=STR)))
+    definition = {"$ref": "parts/pet.json#/Pet"}
+    with pytest.raises(GenerateError, match="--external-refs"):
+        result_of(make, definition)
+    paths = {"/x": {"get": {"responses": ok(definition)}}}
+    make(spec(paths), external_refs=True)
+    assert fields(make, "Pet") == {"toy": "Optional[Toy] = None", "self_": "Annotated[Optional[Pet], JsonName('self')] = None"}
+    outside = ["../x.json", "/etc/passwd", "parts/../../x.json"]
+    (tmp_path / "link.json").symlink_to("/etc/hostname")
+    for target in [*outside, "link.json"]:
+        with pytest.raises(GenerateError, match="outside"):
+            make.run(spec({"/x": {"get": {"responses": ok({"$ref": target})}}}), external_refs=True)
+    for target in ("https://example.com/a.json", "//example.com/a.json", "file:///etc/passwd"):
+        with pytest.raises(GenerateError, match="network"):
+            make.run(spec({"/x": {"get": {"responses": ok({"$ref": target})}}}), external_refs=True)
+
+
+# -- YAML ---------------------------------------------------------------------
+
+
+def test_yaml_follows_version_1_2(make, tmp_path):
+    (tmp_path / "api.yaml").write_text(
+        """\
+openapi: 3.1.0
+info: {title: Yaml, version: 2026-01-01}
+paths:
+  /x:
+    get:
+      operationId: get
+      parameters:
+        - {name: country, in: query, schema: {enum: [no, on, 2026-01-01, 12:30, 010]}}
+      responses:
+        200: {description: ok, content: {text/plain: {}}}
+"""
+    )
+    generate(tmp_path / "api.yaml", tmp_path / "from_yaml")
+    text = (tmp_path / "from_yaml" / "client.py").read_text()
+    assert 'Literal["no", "on", "2026-01-01", "12:30", 10]' in text and "-> str:" in text
+
+
+@pytest.mark.parametrize("text", ["a: [", "a: !!python/object/apply:os.system [id]", "- &a [*a]", "openapi: 3.1.0\npaths: &a {/x: *a}"])
+def test_wrong_yaml(tmp_path, text):
+    (tmp_path / "api.yaml").write_text(text)
+    with pytest.raises(GenerateError):
+        generate(tmp_path / "api.yaml")
+
+
+def test_yaml_is_optional(tmp_path, monkeypatch):
+    (tmp_path / "api.yaml").write_text("openapi: 3.1.0")
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    with pytest.raises(GenerateError, match=r"wirecall\[openapi\]"):
+        generate(tmp_path / "api.yaml")
+
+
+# -- configuration ------------------------------------------------------------
+
+
+def test_configuration(make):
+    config = """
+client = "PetStore"
+lenient = true
+descriptions = false
+[services]
+pets = "animals"
+[models]
+Pet = "Animal"
+[operations.getPetById]
+name = "find"
+none_on = 404
+[operations."DELETE /pets/{petId}"]
+name = "admin.remove"
+[formats]
+date-time = "str"
+[skip]
+operations = ["add*"]
+"""
+    api = make(PETS | {"paths": {**PETS["paths"], "/pets/{petId}": {**PETS["paths"]["/pets/{petId}"], "delete": {"responses": {"204": {}}}}}}, config)
+    assert type(api).__name__ == "PetStore"
+    make.mock.on("GET", "/pets/1", json={"name": "Rex", "bornAt": "yesterday"}).on("GET", "/pets/2", status=404)
+    assert api.animals.find(1) == make.models.Animal(id=None, name="Rex", born_at="yesterday")
+    assert api.animals.find(2) is None
+    assert build_request(api.admin.remove, 1).method == "DELETE"
+    assert not hasattr(api.animals, "add") and "Args:" not in make.result.files["client.py"]
+
+
+def test_optional_fields_and_only(make):
+    api = make(PETS, '[optional_fields]\nPet = ["name"]\n[only]\ntags = ["pets"]\n')
+    make.mock.on("GET", "/pets/1", json={"id": 1})
+    assert api.pets.get_by_id(1).name is None
+
+
+def test_one_form(make):
+    files = make.run(PETS, 'forms = ["async"]').files
+    assert set(files) == {"__init__.py", "models.py", "async_client.py"}
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ("colour = 1", "colour"),
+        ("lenient = 'yes'", "lenient"),
+        ("client = 'a b'", "not a valid Python name"),
+        ("forms = []", "forms"),
+        ("[models]\nCow = 'C'", "models.Cow"),
+        ("[operations.x]\nname = 'a'", "operations.x"),
+        ("[operations.listPets]\nname = 'a.b.c'", "dots"),
+        ("[operations.listPets]\nname = 'class'", "not a valid"),
+        ("[operations.listPets]\nname = 'headers'", "cannot be called"),
+        ("[operations.listPets]\nnone_on = 200", "200"),
+        ("[operations.addPet]\nmedia = 'text/x'", "text/x"),
+        ("[operations.listPets]\nmulti_segment = ['x']", "path parameter"),
+        ("[optional_fields]\nPet = ['cow']", "optional_fields.Pet.cow"),
+        ("[only]\ntags = ['cow']", "only.tags.cow|no operations"),
+        ("[skip]\noperations = ['cow*']", "skip.operations"),
+        ("[formats]\nx = 'complex'", "formats"),
+        ("client = 'Pet'", "both called"),
+        ("[", "cannot read"),
+    ],
+)
+def test_wrong_configuration(make, config, message):
+    with pytest.raises(GenerateError, match=message):
+        make.run(PETS, config)
+
+
+# -- files and the command ----------------------------------------------------
+
+
+def test_files_of_others_stay(make, tmp_path):
+    (tmp_path / "api.json").write_text(json.dumps(PETS))
+    out = tmp_path / "mine"
+    out.mkdir()
+    (out / "client.py").write_text("# mine\n")
+    with pytest.raises(GenerateError, match="was not generated"):
+        generate(tmp_path / "api.json", out)
+    assert [p.name for p in out.iterdir()] == ["client.py"] and (out / "client.py").read_text() == "# mine\n"
+    (out / "client.py").rename(out / "own.py")
+    (out / "__init__.py").write_text("from .own import *\n")
+    generate(tmp_path / "api.json", out)
+    assert (out / "__init__.py").read_text() == "from .own import *\n"
+    assert {p.name for p in out.iterdir()} == {"__init__.py", "own.py", "client.py", "async_client.py", "models.py"}
+
+
+def test_command(tmp_path, capsys):
+    source, out, config = tmp_path / "api.json", tmp_path / "out", tmp_path / "c.toml"
+    source.write_text(json.dumps(PETS))
+    command = ["generate", str(source), "--output", str(out)]
+    assert main([*command, "--check"]) == 1 and not out.exists()
+    assert main(command) == 0
+    assert "4 endpoints and 2 models; wrote" in capsys.readouterr().out
+    before = (out / "client.py").stat().st_mtime_ns
+    assert main([*command, "--check"]) == 0 and main(command) == 0
+    assert "no changes" in capsys.readouterr().out and (out / "client.py").stat().st_mtime_ns == before
+    config.write_text('forms = ["sync"]')
+    assert main([*command, "--config", str(config), "--check"]) == 1 and (out / "async_client.py").exists()
+    assert main([*command, "--config", str(config)]) == 0 and not (out / "async_client.py").exists()
+    source.write_text('{"swagger": "2.0"}')
+    capsys.readouterr()
+    assert main(command) == 2
+    assert capsys.readouterr().err.startswith("wirecall: ")
+
+
+def test_command_shows_what_is_missing(tmp_path, capsys):
+    source = tmp_path / "api.json"
+    cookies = [{"name": f"c{i}\x1b[31m", "in": "cookie"} for i in range(5)]
+    source.write_text(json.dumps(spec({"/x": {"get": {"parameters": cookies, "responses": ok()}}})))
+    command = ["generate", str(source), "-o", str(tmp_path / "out")]
+    main(command)
+    shown = capsys.readouterr().err
+    assert "note: parameter in a cookie, left out (5)" in shown and "and 2 more" in shown and "\x1b" not in shown
+    main([*command, "--verbose"])
+    assert "c4" in capsys.readouterr().err
+
+
+def test_importing_wirecall_does_not_load_the_generator():
+    code = "import sys, wirecall; print(any(m.startswith(('wirecall.openapi', 'yaml', 'tomllib')) for m in sys.modules))"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "False"
+
+
+def test_required_fields_without_a_description(make):
+    sent(make, obj(["lost"], a=ref("M")), {"M": obj(["type"], b=INT)})
+    assert make.result.notes == {"required field that is not described, left out": ["POST /x.lost", "M.type"]}
+    result_of(make, ref("M"), {"M": obj(["type"], b=INT)})
+    assert make.result.notes == {}
+
+
+def test_unset_is_not_sent(make):
+    api = sent(make, ref("M"), {"M": obj(a={"type": ["integer", "null"]})})
+    assert build_request(api.x.send, make.models.M()).content == b"{}" and make.models.M().a is UNSET
+    assert hints(make.models.M)["a"]

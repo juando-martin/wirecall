@@ -2,6 +2,7 @@ Authentication, retries and errors
 ==================================
 
 .. setup
+   from dataclasses import dataclass
    from typing import Optional
    from wirecall import *
    mock.on("POST", "/login", json="token").on("GET", "/me", json={"name": "Ana"})
@@ -33,6 +34,13 @@ of ``base_url``, also after a redirect.
    assert api.me().name == "Ana"
 
 In an asynchronous client, the function that gets a token can be async; see :doc:`async`.
+
+If an API asks for several credentials at once, put them into a `wirecall.MultiAuth`.
+
+An endpoint on another server has its own ``base_url``, as in
+``@POST("/files", base_url="https://upload.example.com")``, and gets the credentials
+too. If you give the client another ``base_url`` than the one of its class, such as a
+test server, all requests go there.
 
 Retries
 -------
@@ -78,6 +86,29 @@ The text of an exception leaves the body out, because messages end up in logs.
 ``error_body_chars=300`` adds the start of it. To raise your own exceptions, set
 ``errors`` in the client class, or override
 `Client.error_for_response <wirecall.Client.error_for_response>`.
+
+``error.data`` is the body as plain JSON. To get a model in ``error.body``, name the types
+in ``error_models``, on an endpoint, a service or the client. The most specific place
+decides, and there the status goes before ``"4XX"`` and ``"default"``:
+
+.. code-block:: python
+
+   @dataclass
+   class Problem:
+       message: str
+
+   class Kitchen(Client):
+       error_models = {"default": Problem}
+
+       @GET("/teapot")
+       def teapot(self) -> None: ...
+
+   try:
+       Kitchen("https://api.example.com").teapot()
+   except HTTPError as error:
+       assert error.body == Problem("short and stout")
+
+``error.body`` is ``None`` if the body does not fit the model.
 
 Redirects
 ---------

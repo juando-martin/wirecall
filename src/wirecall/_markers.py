@@ -65,6 +65,10 @@ class FilePart:
         return Path(name).name if isinstance(name, str) and name else "upload"
 
 
+Upload = Union[bytes, BinaryIO, Path, FilePart]
+"""What a file parameter accepts, as in ``photo: File[Upload]``."""
+
+
 class MultipartContent(Content):
     """A multipart body, encoded again each time it is sent.
 
@@ -275,7 +279,8 @@ def _check_text(param: ParamInfo, converter: ConverterProtocol, place: str) -> N
     if not can_param(param.type):
         raise TypeError(
             f"the parameter {param.name!r} of type {type_name(param.type)} cannot go "
-            f"into the {place}; use Body[...] or register an unstructure hook"
+            f"into the {place}; use Body[...], a style such as 'deep', or an "
+            f"unstructure hook"
         )
 
 
@@ -285,6 +290,88 @@ def _texts(request: RequestBuilder, value: Any) -> list[str]:
     if text is None:
         return []
     return text if isinstance(text, list) else [text]
+
+
+QueryStyle = Literal["repeat", "csv", "pipe", "space", "deep", "flat", "json"]
+"""How a query parameter or a form field sends lists and objects."""
+
+_JOINERS = {"csv": ",", "pipe": "|", "space": " "}
+_NESTED = ("deep", "flat", "json")
+
+
+def _check_style(style: str) -> None:
+    """Raise if a style does not exist."""
+    styles = typing.get_args(QueryStyle)
+    if style not in styles:
+        raise ValueError(f"style must be one of {', '.join(map(repr, styles))}")
+
+
+def _check_styled(
+    param: ParamInfo, converter: ConverterProtocol, place: str, style: str
+) -> None:
+    """Reject types that a style cannot send."""
+    if style not in _NESTED:
+        return _check_text(param, converter, place)
+    check = getattr(converter, "check_send", None)
+    if check is not None:
+        check(param.type)
+
+
+def _styled(
+    request: RequestBuilder, name: str, value: Any, style: str
+) -> list[tuple[str, str]]:
+    """Return the names and texts that a value gives in a style."""
+    if style not in _NESTED:
+        texts = _texts(request, value)
+        if texts and style in _JOINERS:
+            texts = [_JOINERS[style].join(texts)]
+        return [(name, text) for text in texts]
+    if value is None or value is UNSET:
+        return []
+    converter = request.converter
+    data = converter.unstructure(value)
+    if style == "json":
+        return [(name, converter.dump_json(data).decode("utf-8"))]
+    if style == "deep":
+        return list(_deep(converter, name, data))
+    if not isinstance(data, dict):
+        raise TypeError(
+            f"the parameter {request.param.name!r} has the style 'flat', so it must "
+            f"be an object"
+        )
+    pairs = []
+    for key, item in data.items():
+        for one in item if isinstance(item, list) else [item]:
+            if isinstance(one, (dict, list)):
+                raise TypeError(
+                    f"the parameter {request.param.name!r} has the style 'flat', so "
+                    f"{key!r} cannot have nested values; use 'deep' or 'json'"
+                )
+            pairs.append((key, _leaf(converter, one)))
+    return pairs
+
+
+def _leaf(converter: ConverterProtocol, data: Any) -> str:
+    """Return the text of one value inside an object; null is an empty text."""
+    text = converter.to_param(data)
+    return text if isinstance(text, str) else ""
+
+
+def _deep(
+    converter: ConverterProtocol, name: str, data: Any
+) -> Iterator[tuple[str, str]]:
+    """Yield ``a[b]`` for objects, ``a[]`` for lists, ``a[0][b]`` for both."""
+    if isinstance(data, dict):
+        for key, item in data.items():
+            yield from _deep(converter, f"{name}[{key}]", item)
+    elif isinstance(data, list):
+        for index, item in enumerate(data):
+            # Servers do not agree on indexes for plain values, but all take [].
+            nested = isinstance(item, (dict, list))
+            step = f"{name}[{index}]" if nested else f"{name}[]"
+            yield from _deep(converter, step, item)
+    else:
+        yield name, _leaf(converter, data)
 
 
 def check_segments(path: str) -> None:
@@ -348,31 +435,31 @@ class QueryParam(ParamMarker):
 
     Attributes:
         name: The name that the API uses.
-        style: How to send a list: ``"repeat"`` repeats the name, and ``"csv"``
-            joins the values with commas.
+        style: How to send a list or an object. ``"repeat"`` repeats the name for
+            each item of a list. ``"csv"``, ``"pipe"`` and ``"space"`` join them with
+            a comma, a ``|`` or a space. ``"deep"`` sends objects as
+            ``name[key]=value``, at any depth, and lists as ``name[]=value``.
+            ``"flat"`` sends each key of an object as a parameter of its own.
+            ``"json"`` sends the value as JSON.
         secret: Whether to hide the value in logs and errors.
     """
 
     name: Optional[str] = None
-    style: Literal["repeat", "csv"] = "repeat"
+    style: QueryStyle = "repeat"
     secret: bool = False
 
     def __post_init__(self) -> None:
-        if self.style not in ("repeat", "csv"):
-            raise ValueError("style must be 'repeat' or 'csv'")
+        _check_style(self.style)
 
     def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
-        """Reject types without a text form."""
-        _check_text(param, converter, "query")
+        """Reject types that cannot be sent in this style."""
+        _check_styled(param, converter, "query", self.style)
 
     def apply(self, request: RequestBuilder, value: Any) -> None:
         """Add the value, or nothing for ``None`` and an empty list."""
         name = self.name or request.param.wire_name
-        texts = _texts(request, value)
-        if texts and self.style == "csv":
-            texts = [",".join(texts)]
-        for text in texts:
-            request.add_query(name, text, secret=self.secret)
+        for key, text in _styled(request, name, value, self.style):
+            request.add_query(key, text, secret=self.secret)
 
 
 @dataclass(frozen=True)
@@ -473,18 +560,24 @@ class FormParam(ParamMarker):
 
     Attributes:
         name: The name that the API uses.
+        style: How to send a list or an object; see `QueryParam`.
     """
 
     name: Optional[str] = None
+    style: QueryStyle = "repeat"
+
+    def __post_init__(self) -> None:
+        _check_style(self.style)
 
     def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
-        """Reject types without a text form."""
-        _check_text(param, converter, "form")
+        """Reject types that cannot be sent in this style."""
+        _check_styled(param, converter, "form", self.style)
 
     def apply(self, request: RequestBuilder, value: Any) -> None:
         """Add a field for each value."""
-        for text in _texts(request, value):
-            request.add_form(self.name or request.param.wire_name, text)
+        name = self.name or request.param.wire_name
+        for key, text in _styled(request, name, value, self.style):
+            request.add_form(key, text)
 
 
 @dataclass(frozen=True)

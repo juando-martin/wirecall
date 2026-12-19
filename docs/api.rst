@@ -61,6 +61,9 @@ Endpoints
 
 .. autofunction:: wirecall.endpoint_of
 
+.. autodata:: wirecall.ErrorModels
+   :no-value:
+
 Parameters
 ----------
 
@@ -82,6 +85,9 @@ Parameters
 .. autoclass:: wirecall.QueryParam
    :members:
 
+.. autodata:: wirecall.QueryStyle
+   :no-value:
+
 .. autoclass:: wirecall.HeaderParam
    :members:
 
@@ -99,6 +105,9 @@ Parameters
 
 .. autoclass:: wirecall.FilePart
    :members:
+
+.. autodata:: wirecall.Upload
+   :no-value:
 
 .. autodata:: wirecall.INJECTED
    :no-value:
@@ -212,6 +221,9 @@ Authentication
 .. autoclass:: wirecall.BasicAuth
    :members:
 
+.. autoclass:: wirecall.MultiAuth
+   :members:
+
 .. autoclass:: wirecall.RefreshingAuth
    :members:
 
@@ -302,3 +314,12 @@ Errors
 .. autoclass:: wirecall.BodyNotReplayable
    :members:
 
+Generating clients
+------------------
+
+.. autofunction:: wirecall.openapi.generate
+
+.. autoclass:: wirecall.openapi.Generated
+   :members:
+
+.. autoexception:: wirecall.openapi.GenerateError

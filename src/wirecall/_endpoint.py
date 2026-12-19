@@ -67,6 +67,10 @@ _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
+ErrorModels = Mapping[Union[int, str], Any]
+"""The types of error bodies by status, ``"4XX"`` or ``"default"``."""
+
+
 class EndpointOptions(TypedDict, total=False):
     """Options of the endpoint decorators.
 
@@ -93,6 +97,11 @@ class EndpointOptions(TypedDict, total=False):
         idempotent: Whether the request can be repeated without harm.
         idempotency_key: ``True``, or the name of a header, to send a unique
             key that lets the server recognise a repeated request.
+        error_models: The types of error bodies, for `HTTPError.body`. The keys are
+            statuses, ``"4XX"`` and similar, or ``"default"``.
+        base_url: Another server for this endpoint, which gets the credentials
+            too. It counts only while the client uses the ``base_url`` of its
+            class, so that a client for a test server never reaches the real one.
     """
 
     headers: Mapping[str, Optional[str]]
@@ -110,6 +119,8 @@ class EndpointOptions(TypedDict, total=False):
     stub: bool
     idempotent: bool
     idempotency_key: Union[bool, str]
+    error_models: ErrorModels
+    base_url: str
 
 
 class EndpointDecorator(Protocol):
@@ -229,6 +240,32 @@ def endpoints_of(cls: type) -> dict[str, Declaration]:
         for name, value in found.items()
         if isinstance(getattr(value, "_wirecall", None), Declaration)
     }
+
+
+def check_error_models(models: ErrorModels, converter: ConverterProtocol) -> None:
+    """Check the keys and the types of ``error_models``.
+
+    Raises:
+        TypeError: A key is not a status, or a type cannot be read.
+    """
+    check = getattr(converter, "check", None)
+    for key, tp in models.items():
+        status = type(key) is int and 300 <= key < 600
+        if not status and key not in ("3XX", "4XX", "5XX", "default"):
+            raise TypeError(
+                f"error_models has the key {key!r}; use a status from 300 to 599, "
+                f"'4XX', '5XX' or 'default'"
+            )
+        if check is not None:
+            check(tp)
+
+
+def error_model(models: ErrorModels, status: int) -> Any:
+    """Return the type for a status, by the most specific key, or ``None``."""
+    for key in (status, f"{status // 100}XX", "default"):
+        if key in models:
+            return models[key]
+    return None
 
 
 # -- decorators ---------------------------------------------------------------
@@ -850,6 +887,7 @@ def make_plan(
             marker.check(info, converter)
         if not spec.generator:
             check_reader(spec.reader, converter)
+        check_error_models(declaration.options.get("error_models", {}), converter)
     except TypeError as error:
         raise TypeError(f"{spec.name}: {error}") from error
     except NameError as error:

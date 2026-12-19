@@ -58,6 +58,8 @@ body. The return type says how to read the response.
   credentials are sent only to the origin of the API.
 - **Sync and async.** An async client has the same decorators, options and models, and
   runs the same code for retries, redirects and authentication.
+- **OpenAPI.** `wirecall generate` writes readable clients, with dataclasses for the
+  models, from an OpenAPI 3 definition.
 - **Full control when needed.** A generator endpoint can change the request, see the
   raw response and send again.
 
@@ -69,7 +71,8 @@ wirecall needs Python 3.11 or later. Install it from PyPI:
 pip install wirecall
 ```
 
-For the adapters, install `"wirecall[pydantic]"` or `"wirecall[cattrs]"` instead.
+For the adapters, install `"wirecall[pydantic]"` or `"wirecall[cattrs]"` instead. To
+generate clients from definitions in YAML, install `"wirecall[openapi]"`.
 
 It needs only [httpx2](https://pypi.org/project/httpx2/) and
 [anyio](https://pypi.org/project/anyio/), which httpx2 needs too.
@@ -133,6 +136,13 @@ async def main() -> None:
         async with api.pets.follow() as pets:
             async for pet in pets:
                 print(pet.name, rex.name)
+```
+
+A client for an API with an OpenAPI definition; see the
+[guide](https://wirecall.readthedocs.io/en/latest/openapi.html):
+
+```shell
+wirecall generate petstore.json --output src/petstore
 ```
 
 Tests without a network:

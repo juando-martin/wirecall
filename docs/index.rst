@@ -21,6 +21,7 @@ read the answer. Clients can be synchronous or :doc:`asynchronous <async>`.
    generators
    sending
    async
+   openapi
    testing
 
 .. toctree::

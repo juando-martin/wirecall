@@ -26,6 +26,7 @@ WirecallError
 - The text of an `HTTPError`, `str(error)`, holds the method, the redacted URL and the status. It leaves the body out, because exception messages end up in logs and a body can hold tokens or personal data. The client’s `error_body_chars=300` adds the first 300 characters; the default is `0`. The body is always available through `.data`, `.message` and `.response`.
 - `HTTPError` also has `.status_code`, `.data` (the decoded JSON body, or `None`) and `.message`, taken from common JSON keys (`message`, `error_description`, `detail`, `error`, `title`) or from a text body.
 - An author can map statuses to their own `HTTPError` subclasses on the client: `errors = {404: PetNotFound}`.
+- `error_models = {404: Missing, "4XX": Problem, "default": Problem}` on an endpoint, a service or the client gives the type of `error.body`. The most specific place decides, and there the most specific key. A body that does not fit gives `None`, because an exception about the exception would hide the real problem; `error.data` still has the JSON.
 - For errors identified by the body, override `error_for_response()` on the client or on a service. The service’s version wins, and its default calls the client’s, which applies `errors`:
 
 ```python
@@ -69,6 +70,8 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 | `query`, `follow_redirects`, `none_on`, `idempotency_key` | — | yes | — | — | — |
 | `resend_body_to` | — | yes | — | yes | yes |
 | `max_response_size`, `max_line_length`, `error_body_chars` | — | — | — | yes | yes |
+| `error_models` | — | yes | yes | — | yes |
+| `base_url` | — | yes | — | yes | yes |
 | `converter`, `errors` | — | — | — | — | yes |
 
-The leftmost value wins. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. There is one exception: `auth=None` and `retry=None` on a decorator always win, so `with_options()` neither adds credentials to such an endpoint nor turns its retries back on.
+The leftmost value wins. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. There is one exception: `auth=None` and `retry=None` on a decorator always win, so `with_options()` neither adds credentials to such an endpoint nor turns its retries back on. The `base_url` of an endpoint is for APIs with several servers. It counts only while the client uses the `base_url` of its class, so that a client for a test server never reaches the real one.

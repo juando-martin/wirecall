@@ -93,6 +93,10 @@ Order is not enough for models, since ignoring unknown keys lets a `Dog` fit `Ca
 - `Annotated[Union[Cat, Dog], Discriminator("petType")]`
 - a required field in each model that the others do not have
 
+`Union[Literal["cat"], str]` counts as a `Literal` here, so that enums which accept new values still work as tags.
+
+`Converter(unions="best")` accepts any union of models. It tries them all, those that declare most of the keys in the data first, and takes the first that fits. This is for generated clients, whose definitions contain unions that nobody can tell apart by design. It is not the default, because an author can do better.
+
 ## Absent and null fields
 
 With `omit_none=True`, a model field that is `None` is left out of request bodies if `None` is also its default. Otherwise it is sent as `null`, because leaving it out would change its meaning: with `limit: Optional[int] = 10`, the receiver would read a missing field as `10`, and a required field would be missing.

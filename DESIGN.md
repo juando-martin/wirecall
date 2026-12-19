@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 19, 2026 · @Juando · revision 14
+Dec 19, 2026 · @Juando · revision 15
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.
@@ -19,11 +19,11 @@ Goals:
 - **Independent of the HTTP backend.** No `httpx2` type appears in the public API.
 - **Safe defaults.** Calls time out, secrets stay out of logs, and by default a request is retried only if it is idempotent or was never sent.
 
-Clients can be synchronous or asynchronous. The final goal is to generate readable clients from an OpenAPI definition. Pagination and server-sent events are planned too; see the [roadmap](design/proposed/roadmap.md).
+Clients can be synchronous or asynchronous. `wirecall generate` writes readable clients from an OpenAPI definition, which was the final goal. Pagination and server-sent events are planned too; see the [roadmap](design/proposed/roadmap.md).
 
 ## Implemented
 
-This is how version 0.2.1 works, and why.
+This is how the next version after 0.2.1 works, and why.
 
 | Document | What it covers |
 | --- | --- |
@@ -37,6 +37,7 @@ This is how version 0.2.1 works, and why.
 | [Sending](design/implemented/sending.md) | Transport, redirects, authentication and retries |
 | [Async clients](design/implemented/async.md) | How the async form differs from the sync one, streams, tokens and cancellation |
 | [Errors, logging, timeouts and settings](design/implemented/errors-and-settings.md) | Exceptions, hidden secrets, deadlines, and which setting wins |
+| [Generating clients from OpenAPI](design/implemented/openapi.md) | The command, what it writes and why, and its results with 13 public definitions |
 | [Typing and IDE support](design/implemented/typing.md) | How type checkers see endpoints |
 | [Testing](design/implemented/testing.md) | Tools for authors, and how the library is tested |
 | [Documentation](design/implemented/documentation.md) | Docstrings and the generated pages |
@@ -47,7 +48,6 @@ This is how version 0.2.1 works, and why.
 | Document | Status |
 | --- | --- |
 | [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried. It waits until somebody needs it |
-| [Generating clients from OpenAPI](design/proposed/openapi.md) | What the code should look like, and findings of a first trial. No design yet |
 | [Roadmap](design/proposed/roadmap.md) | Ideas for later, with no design yet |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is

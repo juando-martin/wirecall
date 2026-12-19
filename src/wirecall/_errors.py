@@ -116,6 +116,14 @@ class HTTPError(WirecallError):
             return None
 
     @property
+    def body(self) -> Any:
+        """The body as the model that ``error_models`` gives for the status.
+
+        It is ``None`` if there is no model for it, or if the body does not fit.
+        """
+        return self.response._error_body()
+
+    @property
     def message(self) -> Optional[str]:
         """What the server says went wrong, if it says so.
 

@@ -53,6 +53,11 @@
 | Wait for a free connection in async clients | `pool_timeout` of 60 s | Many calls at once are normal there |
 | Token fetch of an interrupted async call | Goes on, and its token is kept | A login service may accept a refresh token only once |
 | Event loops | asyncio supported, trio only tested | Both run through anyio, but few users need trio |
+| OpenAPI generator | Inside wirecall, as a command, without new dependencies | One version to install, and the generator can rely on what the library does |
+| Models in generated code | Dataclasses only | They need no extra, and work in every client |
+| New enum values | Accepted when received, rejected by type checkers when sent | Servers add values |
+| A missing required field | An error, unless the configuration allows it | Types that say `Optional` everywhere are no help |
+| Ambiguous unions in generated clients | The model that knows most of the keys | Nobody can change those definitions |
 
 ## Milestones
 

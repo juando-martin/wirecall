@@ -24,7 +24,7 @@ async with AsyncPetStore("https://petstore.example.com/v2", timeout=10) as api:
 
 ## The two forms
 
-The goal is to [generate both forms](../proposed/openapi.md) from one definition, so they
+The goal is to [generate both forms](openapi.md) from one definition, so they
 differ only by fixed rules:
 
 | Sync | Async |

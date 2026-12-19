@@ -14,7 +14,7 @@ from collections.abc import (
     Generator,
     Iterator,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from typing import Any, Literal, Optional, Protocol, TypeVar, Union
 
@@ -145,6 +145,9 @@ def check_sync_auth(auth: Any) -> None:
     Raises:
         TypeError: The token comes from an ``async`` function.
     """
+    if isinstance(auth, MultiAuth):
+        for part in getattr(auth, "_parts", ()):
+            check_sync_auth(part)
     if isinstance(auth, (BearerAuth, RefreshingAuth)):
         # A subclass may not have called our __init__().
         if _is_async(getattr(auth, "_source", None)):
@@ -243,6 +246,66 @@ class ApiKeyAuth:
             request.set_query(self._name, self._value)
             request._secret_query |= {self._name}
         yield request
+
+
+class MultiAuth:
+    """Sends several credentials at once, for APIs that ask for more than one.
+
+    Use it as ``MultiAuth(ApiKeyAuth("Client-Id", "..."), BearerAuth("..."))``. If
+    one of them wants to send the request again, such as `RefreshingAuth` after a 401,
+    the others stay in it.
+
+    Args:
+        *auths: The credentials, added in this order.
+    """
+
+    def __init__(self, *auths: Union[Auth, AsyncAuth]) -> None:
+        if not auths:
+            raise TypeError("MultiAuth needs at least one Auth object")
+        self._parts = auths
+
+    def flow(self, request: Request) -> Generator[Request, Any, None]:
+        """Yield the request with all the credentials."""
+        flows: list[Any] = []
+        try:
+            for auth in self._parts:
+                flow = auth.flow(request)
+                flows.append(flow)
+                request = next(flow, request)
+            while flows:
+                response = yield request
+                going = []
+                for flow in flows:
+                    with suppress(StopIteration):
+                        request = flow.send(response)
+                        going.append(flow)
+                flows = going
+        finally:
+            for flow in flows:
+                flow.close()
+
+    async def async_flow(
+        self, request: Request
+    ) -> AsyncGenerator[Request, BaseResponse]:
+        """Yield the request with all the credentials, and wait for them."""
+        flows: list[AuthSteps] = []
+        try:
+            for auth in self._parts:
+                steps = AuthSteps(auth, request, waits=True)
+                flows.append(steps)
+                request = await steps.advance(None) or request
+            while flows:
+                response = yield request
+                going = []
+                for steps in flows:
+                    again = await steps.advance(response)
+                    if again is not None:
+                        request = again
+                        going.append(steps)
+                flows = going
+        finally:
+            for steps in flows:
+                await steps.close()
 
 
 class BasicAuth:
