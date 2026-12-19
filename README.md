@@ -119,12 +119,12 @@ assert api.pets.get(1) == Pet(1, "Rex")
 assert mock.requests[0].method == "GET"
 ```
 
-[examples/petstore.py](examples/petstore.py) is a complete client for the Swagger
+[examples/petstore.py](https://github.com/juando-martin/wirecall/blob/main/examples/petstore.py) is a complete client for the Swagger
 Petstore.
 
 ## Documentation
 
-Start with [Getting started](docs/getting-started.rst). To read all the guides and
+Start with [Getting started](https://github.com/juando-martin/wirecall/blob/main/docs/getting-started.rst). To read all the guides and
 the API reference in a browser, use [uv](https://docs.astral.sh/uv/):
 
 ```shell
@@ -132,12 +132,13 @@ uv sync --all-extras
 uv run python tools/docs.py serve   # http://127.0.0.1:8000
 ```
 
-[DESIGN.md](DESIGN.md) explains how the library works and why.
+[DESIGN.md](https://github.com/juando-martin/wirecall/blob/main/DESIGN.md) explains how the library works and why.
 
 ## Status
 
-This is an early version, and its interfaces may change before 1.0. [CHANGES.md](CHANGES.md) lists the changes. The library is synchronous; async
-clients and pagination are planned for later.
+This is an early version, and its interfaces may change before 1.0.
+[CHANGES.md](https://github.com/juando-martin/wirecall/blob/main/CHANGES.md) lists
+the changes. The library is synchronous; async clients and pagination are planned for later.
 
 ## Development
 
@@ -148,8 +149,8 @@ uv run python tools/check.py --all-pythons    # also test on Python 3.11 to 3.14
 uv run python tools/check.py --petstore       # also test against a real server
 ```
 
-The last one needs Podman or Docker. See [Contributing](docs/contributing.rst).
+The last one needs Podman or Docker. See [Contributing](https://github.com/juando-martin/wirecall/blob/main/docs/contributing.rst).
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE). Copyright (C) 2026 Juan Domingo Martín.
+[GPL-3.0-or-later](https://github.com/juando-martin/wirecall/blob/main/LICENSE). Copyright (C) 2026 Juan Domingo Martín.

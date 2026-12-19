@@ -55,5 +55,10 @@ def test_readme(monkeypatch, capsys):
 
 
 def test_readme_links():
-    for target in re.findall(r"\]\((?!http)([^)#]+)\)", (ROOT / "README.md").read_text()):
-        assert (ROOT / target).exists(), target
+    """Links are absolute, because the README is also the page on PyPI."""
+    links = re.findall(r"\]\(([^)#]+)\)", (ROOT / "README.md").read_text())
+    here = "https://github.com/juando-martin/wirecall/blob/main/"
+    files = [link.removeprefix(here) for link in links if link.startswith(here)]
+    assert len(files) >= 5
+    assert all(link.startswith("https://") for link in links)
+    assert [name for name in files if not (ROOT / name).exists()] == []

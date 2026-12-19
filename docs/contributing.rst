@@ -12,6 +12,13 @@ Set the project up with `uv <https://docs.astral.sh/uv/>`_, and run every check:
 ``--petstore`` adds the tests against the real Petstore server, which need Podman or
 Docker.
 
+Releases
+--------
+
+Set the version in ``pyproject.toml``, run ``uv lock``, and date the entry in
+``CHANGES.md``. Then push a tag such as ``v0.1.1``. GitHub Actions runs every
+check, and publishes to PyPI if the tag matches the version.
+
 Documentation
 -------------
 
