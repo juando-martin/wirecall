@@ -123,8 +123,8 @@ Petstore.
 
 ## Documentation
 
-The guides and the API reference are at <https://juando-martin.github.io/wirecall/>.
-Start with [Getting started](https://juando-martin.github.io/wirecall/getting-started.html).
+The guides and the API reference are at <https://wirecall.readthedocs.io/en/latest/>.
+Start with [Getting started](https://wirecall.readthedocs.io/en/latest/getting-started.html).
 The site follows the `main` branch, so it can be ahead of the latest release.
 
 [DESIGN.md](https://github.com/juando-martin/wirecall/blob/main/DESIGN.md) explains how the library works and why.

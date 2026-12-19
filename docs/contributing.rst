@@ -27,7 +27,8 @@ Documentation
    uv run python tools/docs.py build
    uv run python tools/docs.py serve --port 8000
 
-Each push to ``main`` publishes the pages on GitHub Pages.
+Each push to ``main`` publishes the pages on Read the Docs, as set up in
+``.readthedocs.yaml``.
 
 The build fails on any warning, and works without a network. The reference comes
 from the docstrings, which follow the Google style. Types belong in the signature,

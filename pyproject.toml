@@ -26,7 +26,7 @@ classifiers = [
 dependencies = ["httpx2>=2.18"]
 
 [project.urls]
-Documentation = "https://juando-martin.github.io/wirecall/"
+Documentation = "https://wirecall.readthedocs.io/en/latest/"
 Repository = "https://github.com/juando-martin/wirecall"
 Changelog = "https://github.com/juando-martin/wirecall/blob/main/CHANGES.md"
 
