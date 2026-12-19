@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.0 (2026-12-20)
 
 - The licence is now Apache-2.0. Versions up to 0.2.1 stay under GPL-3.0-or-later. The author
   claims no rights over the code that `wirecall generate` writes.

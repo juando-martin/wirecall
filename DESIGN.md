@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how the next version after 0.2.1 works, and why.
+This is how version 0.3.0 works, and why.
 
 | Document | What it covers |
 | --- | --- |
