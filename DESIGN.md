@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 19, 2026 · @Juando · revision 11
+Dec 19, 2026 · @Juando · revision 12
 
 ## Summary and goals
 
@@ -363,7 +363,7 @@ Building requests and decoding bodies does no I/O. Only a thin driver talks to t
 
 ### Origins and redirects
 
-Credentials belong to the origin (scheme, host and port) of `base_url`. Requests to any other origin are sent without auth, and:
+Credentials belong to the origin (scheme, host and port) of `base_url`. A user name and password in `base_url` become `BasicAuth` and are removed from the URL; in any other URL that the author gives they are an error. Requests to any other origin are sent without auth, and:
 
 - After a redirect to another origin, or when a generator has changed the URL to one, only `Accept`, `Accept-*`, `Content-*`, `Range`, `If-Range` and `User-Agent` are kept. A list of safe headers is used because an API key can be in a header with any name. `Range` and `If-Range` are on it because a resumed download that is redirected to a storage server would otherwise return the whole file.
 - `client.request()` with an absolute URL leaves out the client’s default headers, but sends those passed to that call.
@@ -493,11 +493,11 @@ class Stores(Service, path="/store"):
 
 ### Detecting a stub
 
-At import time the library compiles reference stubs and compares each method with them in the same interpreter. Two functions match when their `co_code`, `co_names` and `co_consts` are equal, ignoring the docstring constant. Bytecode alone is not enough: on Python 3.13 `return 5` has the same bytecode as a docstring-only body, and `raise ValueError` the same as `raise NotImplementedError`.
+At import time the library compiles reference stubs and compares each method with them in the same interpreter. Two functions match when their `co_code`, `co_names` and `co_consts` are equal, ignoring the docstring constant and any `NOP` instruction. With `-OO`, Python 3.11 and 3.12 leave a `NOP` where the docstring was. Bytecode alone is not enough: on Python 3.13 `return 5` has the same bytecode as a docstring-only body, and `raise ValueError` the same as `raise NotImplementedError`.
 
 A body that compiles to the same code as `pass`, such as `return None`, a bare `return` or a lone annotation, also counts as a stub. Nothing is lost, because such a body does nothing. A body with only an `assert` is rejected normally, but under `-O` Python removes the `assert` and leaves a stub.
 
-This rule was checked on Python 3.11 to 3.14, and on 3.13 also with `-O` and `-OO`; CI runs the same cases on every supported version. `raise NotImplementedError("message")` is not recognised, so it needs `stub=True`.
+This rule was checked on Python 3.11 to 3.14, each also with `-O` and `-OO`; the tests run the same cases on every supported version. `raise NotImplementedError("message")` is not recognised, so it needs `stub=True`.
 
 ### Alternatives considered
 
@@ -945,7 +945,7 @@ assert api.pets.get(1).name == "Rex"
 assert mock.requests[0].method == "GET"
 ```
 
-`on()` also accepts `status`, `headers`, `content`, an exception to raise, or a list of responses to return in turn. `content` may be a list of pieces, which arrive one by one, to test streams and broken connections. A request that matches nothing fails the test with the list of registered routes.
+`on()` also accepts `status`, `headers` and `content`, or, as its third argument, a `MockResponse`, an exception to raise, a function of the request, or a list of these to give in turn. `content` may be a list of pieces, which arrive one by one, to test streams and broken connections. A request that matches nothing fails the test with the list of registered routes.
 
 **`ScriptServer`** is a small server on `127.0.0.1`, built on raw sockets. The test decides exactly which bytes are sent and when, so it can stall, send half a body or hang up, which ordinary test servers do not do:
 
@@ -972,7 +972,7 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
 | --- | --- | --- |
 | `MockTransport` | Parameters, converters, errors, auth, retries, redirect rules, generators | Always; most of the tests |
 | `ScriptServer` | `HttpxTransport` on a real connection: prompt streaming, chunked uploads, decompression, timeouts, broken connections, TLS, no secrets in backend logs | Always |
-| A real API | The complete Petstore client, against a local container | Nightly and before a release; skipped without Docker |
+| A real API | The complete Petstore client, against a local container | Nightly and before a release, with `tools/check.py --petstore`; skipped without Podman or Docker |
 | mypy and pyright | Sample clients that must pass in strict mode, and wrong ones that must fail | Always |
 
 - **No internet.** The normal test run uses only the local machine. The public Petstore is shared and changes without notice, so it is not used.
@@ -1046,7 +1046,10 @@ autodoc_preserve_defaults = True            # show INJECTED, not its value
 python_use_unqualified_type_names = True
 python_maximum_signature_line_length = 88   # one parameter per line if longer
 intersphinx_mapping = {"python": ("https://docs.python.org/3", "_inventories/python.inv")}
-nitpick_ignore_regex = [(r"py:(class|obj)", r"(.*\.)?[CPRST]")]   # type variables
+nitpick_ignore_regex = [   # type variables, and packages without an inventory
+    (r"py:.*", r"(cattrs|pydantic)\..*"),
+    (r"py:(class|obj)", r"(.*\.)?(C|P|R|S|T|ServiceT|ClientT|P\.args|P\.kwargs)"),
+]
 ```
 
 It also showed what settings alone do not solve:
@@ -1119,6 +1122,16 @@ CI fails if:
 | Types in the documentation | In the signature, linked, not repeated in the text | The type hints are the single source of truth |
 | Type of `Service.client` | `Any`, narrowed by the author | The only tested form that lets authors narrow it with an annotation under strict pyright |
 | Yields per generator | Unlimited | Polling, fallback and resending need it |
+
+## Implementation status
+
+All four milestones are implemented. No release has been made, and no CI server is set up; `tools/check.py` runs the checks that CI should run.
+
+- **Generator mode is kept.** The comparison and its reasons are in `design/generators.md`. It is open to review.
+- **Plans** are kept per client class, under the declaration, the service class and the full path prefix, because one service can be attached in two places.
+- **A generator endpoint without a `request` parameter** is rejected at import time, because it could not yield anything.
+- **The Petstore example** follows version 3 of the API, the one in the container. It differs from the version 2 API in Target usage: renaming sends a query instead of a form, and an image is uploaded as a raw body. The server also answers `createWithList` with a list, although its specification promises one user.
+- **Still provisional:** `ParamMarker` and `Reader`, until an add-on outside the library uses them.
 
 ## Scope and roadmap
 

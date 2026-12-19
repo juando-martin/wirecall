@@ -1,0 +1,112 @@
+Parameters
+==========
+
+Each parameter goes to one place in the request. The first rule that fits wins:
+
+1. A marker says where: ``Query``, ``Header``, ``Body``, ``Form`` or ``File``.
+2. A name that appears as ``{name}`` in the path goes into the path.
+3. A simple type goes into the query string. Simple types are text, numbers,
+   ``bool``, ``Decimal``, ``UUID``, enums, literals, dates and times, and lists
+   of them.
+4. Anything else is the JSON body.
+
+The HTTP method plays no part, so a ``POST`` with only simple parameters sends a
+query string.
+
+.. setup
+   from dataclasses import dataclass
+   from typing import Annotated, List, Optional, Union
+   from pathlib import Path
+   from wirecall import *
+
+.. code-block:: python
+
+   class Pets(Client):
+       @GET("/pets")
+       def find(self, status: List[str], limit: int = 20, page: Optional[int] = None) -> bytes: ...
+
+       @POST("/pets/{pet_id}")
+       def rename(self, pet_id: int, name: Form[str]) -> None: ...
+
+       @POST("/pets/{pet_id}/photo")
+       def add_photo(self, pet_id: int, photo: File[Path], x_trace_id: Header[str] = "0") -> None: ...
+
+       @POST("/pets/{pet_id}/move")
+       def move(self, pet_id: int, store_id: Body[int], reason: Body[Optional[str]] = None) -> None: ...
+
+   api = Pets("https://api.example.com")
+   request = build_request(api.find, ["sold", "new"])
+   assert request.url == "https://api.example.com/pets?status=sold&status=new&limit=20"
+   assert build_request(api.move, 1, store_id=7).content == b'{"store_id":7}'
+
+Use `wirecall.build_request` as above to see what a call would send.
+
+Options
+-------
+
+The long form of a marker takes a name and options:
+
+.. code-block:: python
+
+   class Search(Client):
+       @GET("/search")
+       def find(
+           self,
+           ids: Annotated[List[int], QueryParam("id", style="csv")],
+           key: Annotated[str, HeaderParam("X-Key", secret=True)],
+       ) -> bytes: ...
+
+       @GET("/files/{path}")
+       def file(self, path: Annotated[str, PathParam(multi=True)]) -> bytes: ...
+
+   api = Search("https://api.example.com")
+   assert build_request(api.find, [1, 2], "k").url.endswith("/search?id=1%2C2")
+   assert build_request(api.file, "docs/a b.txt").url.endswith("/files/docs/a%20b.txt")
+
+A value marked ``secret=True`` is hidden in logs and error messages. A path value
+that is empty or contains a ``..`` segment raises a `ValueError`, because it could
+reach another endpoint.
+
+None and absent values
+----------------------
+
+``None`` leaves out a query parameter, a header or a form field. In a model, a
+field that is ``None`` is left out only if that is its default; otherwise it is
+sent as ``null``. To tell "leave it alone" from "set it to null", as in a
+``PATCH``, add `wirecall.Unset` to the type:
+
+.. code-block:: python
+
+   @dataclass
+   class PetPatch:
+       name: Union[str, Unset] = UNSET
+       status: Union[str, None, Unset] = UNSET
+
+   class Patches(Client):
+       @PATCH("/pets/{pet_id}")
+       def update(self, pet_id: int, patch: PetPatch) -> None: ...
+
+   api = Patches("https://api.example.com")
+   assert build_request(api.update, 1, PetPatch(status=None)).content == b'{"status":null}'
+
+Models
+------
+
+Dataclasses need nothing else. `wirecall.Converter` also reads classes with
+annotated attributes, ``TypedDict`` and pydantic models. Every public annotated
+attribute is sent, including one such as ``password``. Register a hook for a type
+that is a single value in JSON:
+
+.. code-block:: python
+
+   class Money:
+       def __init__(self, text: str) -> None:
+           self.text = text
+
+   converter = Converter(field_name=camel_case)
+   converter.register_structure_hook(Money, lambda data, tp: Money(data))
+   converter.register_unstructure_hook(Money, lambda money: money.text)
+   assert converter.unstructure([Money("10 EUR")]) == ["10 EUR"]
+
+For clients built entirely on pydantic or cattrs, see
+`wirecall.pydantic.PydanticConverter` and `wirecall.cattrs.CattrsConverter`.

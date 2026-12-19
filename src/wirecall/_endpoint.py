@@ -236,6 +236,7 @@ def endpoints_of(cls: type) -> dict[str, Declaration]:
 def _declare(
     method: str, path: Any, options: EndpointOptions, idempotent: bool
 ) -> EndpointDecorator:
+    """Check the arguments of a decorator, and return the decorator."""
     if callable(path):
         raise TypeError(
             "endpoint decorators need parentheses, such as @GET() or @GET('/path')"
@@ -461,6 +462,7 @@ def _analyse(
     prefix: str,
     wire_name: Callable[[str], str],
 ) -> Spec:
+    """Work out the parameters and the result of an endpoint."""
     function, options = declaration.function, declaration.options
     generator = body_mode(function, options.get("stub", False)) == "generator"
     hints = resolve_hints(declaration, owner)
@@ -545,6 +547,7 @@ def _analyse(
 
 
 def _request_type() -> Any:
+    """Return `Request`, imported late to avoid a cycle."""
     from ._messages import Request
 
     return Request
@@ -564,6 +567,7 @@ def _check_unmarked(info: ParamInfo) -> None:
 def _check_placeholders(
     names: list[str], parameters: list[tuple[ParamInfo, ParamMarker]], path: str
 ) -> None:
+    """Check that the path and the path parameters agree."""
     filled = {
         marker.name or info.name
         for info, marker in parameters

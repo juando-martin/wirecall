@@ -16,8 +16,7 @@ from urllib.parse import urlsplit
 
 from ._clock import Clock, set_clock
 from ._content import Content
-from ._errors import TransportError
-from ._headers import HeaderSource
+from ._headers import Headers, HeaderSource
 from ._messages import Request, Response
 
 Piece = Union[bytes, Exception]
@@ -115,6 +114,7 @@ class MockTransport:
         return _make_response(answer, request)
 
     def _find(self, request: Request) -> Answer:
+        """Return the next answer of the route that fits a request."""
         for method, url, answers in self._routes:
             if method == request.method and _matches(url, request.url):
                 return answers.pop(0) if len(answers) > 1 else answers[0]
@@ -143,7 +143,8 @@ def _matches(pattern: str, url: str) -> bool:
 
 
 def _make_response(answer: MockResponse, request: Request) -> Response:
-    headers = dict(answer.headers)
+    """Build the response for a canned answer."""
+    headers = Headers(answer.headers)
     content = answer.content
     if answer.json is not None:
         content = jsonlib.dumps(answer.json).encode()
@@ -157,6 +158,7 @@ def _make_response(answer: MockResponse, request: Request) -> Response:
 
 
 def _play(pieces: Iterable[Piece]) -> Iterator[bytes]:
+    """Hand over the pieces one by one, and raise the exceptions."""
     for piece in pieces:
         if isinstance(piece, Exception):
             raise piece
@@ -264,6 +266,7 @@ class ScriptServer:
             raise self._errors[0]
 
     def _accept(self) -> None:
+        """Accept connections until the server stops."""
         while not self._stopping.is_set():
             try:
                 connection, _ = self._socket.accept()
@@ -281,6 +284,7 @@ class ScriptServer:
             worker.start()
 
     def _serve(self, connection: socket.socket, handler: Handler) -> None:
+        """Read one request and let the handler answer it."""
         connection.settimeout(5)
         try:
             if self._context is not None:
@@ -365,7 +369,6 @@ __all__ = [
     "MockResponse",
     "MockTransport",
     "ScriptServer",
-    "TransportError",
     "fake_clock",
     "read_request",
     "reply",

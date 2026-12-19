@@ -598,6 +598,7 @@ class Client(Service):
     def _settings(
         self, options: Mapping[str, Any], owner: Optional[Service], idempotent: bool
     ) -> SendSettings:
+        """Gather what the sender needs for one call, by precedence."""
         resend = options.get("resend_body_to", self.resend_body_to)
         return SendSettings(
             home=origin_of(self.base_url),

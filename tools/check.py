@@ -50,7 +50,7 @@ def main() -> int:
             ("lint", [*python, "ruff", "check", "."], {}),
             ("format", [*python, "ruff", "format", "--check", "src", "tools"], {}),
             ("mypy", [*python, "mypy"], {}),
-            ("pyright", [*python, "pyright"], {}),
+            ("pyright", [*python, "pyright", "--pythonpath", sys.executable], {}),
             ("tests", tests, {}),
         ]
         if (ROOT / "docs" / "conf.py").exists():

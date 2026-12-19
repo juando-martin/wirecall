@@ -118,7 +118,7 @@ class StructureError(ValueError):
 
 
 class _ExactFloat(float):
-    """A float that remembers how it was written, to read a `Decimal` from."""
+    """A float that remembers how it was written, to read a ``Decimal`` from."""
 
     text: str
 
@@ -197,6 +197,7 @@ class BaseConverter:
         )
 
     def _one_param(self, item: Any) -> str:
+        """Turn one item of a list into text."""
         text = self.to_param(item)
         if not isinstance(text, str):
             raise TypeError("a list parameter cannot contain None or another list")
@@ -213,7 +214,7 @@ class BaseConverter:
         ).encode("utf-8")
 
     def load_json(self, raw: bytes, tp: Any) -> Any:
-        """Decode JSON, keeping the digits of numbers read as `Decimal`."""
+        """Decode JSON, keeping the digits of numbers read as ``Decimal``."""
         wanted = self._decimals.get(tp)
         if wanted is None:
             wanted = self._decimals[tp] = _mentions_decimal(tp, set())
@@ -223,7 +224,7 @@ class BaseConverter:
 
 
 def _mentions_decimal(tp: Any, seen: set[int]) -> bool:
-    """Tell whether a type has a `Decimal` somewhere inside."""
+    """Tell whether a type has a ``Decimal`` somewhere inside."""
     tp = strip(tp)
     if tp is decimal.Decimal:
         return True
@@ -266,8 +267,8 @@ _STRING_FORMS: tuple[type, ...] = (
 class Converter(BaseConverter):
     """The default converter.
 
-    It supports dataclasses, classes with annotated attributes, `TypedDict`,
-    pydantic v2 models, enums, literals, dates and times, `Decimal`, `UUID`,
+    It supports dataclasses, classes with annotated attributes, ``TypedDict``,
+    pydantic v2 models, enums, literals, dates and times, ``Decimal``, ``UUID``,
     bytes as base64, the standard containers, unions and `JsonObject`.
 
     Args:
@@ -278,7 +279,7 @@ class Converter(BaseConverter):
         unknown: ``"ignore"`` or ``"error"``: what to do with JSON keys that a
             model does not declare.
         coerce: Whether to read numbers and booleans that are sent as strings.
-        decimal_as_number: Whether to send a `Decimal` as a JSON number, which
+        decimal_as_number: Whether to send a ``Decimal`` as a JSON number, which
             can lose digits, instead of a string.
     """
 
@@ -398,12 +399,14 @@ class Converter(BaseConverter):
         return self._dump_model(obj, partial)
 
     def _key(self, key: Any) -> str:
+        """Turn a mapping key into the text that JSON requires."""
         text = self.to_param(key)
         if not isinstance(text, str):
             raise TypeError(f"cannot use {key!r} as a JSON key")
         return text
 
     def _dump_model(self, obj: Any, partial: bool) -> dict[str, Any]:
+        """Turn an object into a JSON object, field by field."""
         data = {}
         for field in self._model(type(obj)).fields:
             try:
@@ -424,6 +427,7 @@ class Converter(BaseConverter):
         return self.omit_none and none_is_default and not unset
 
     def _dump_pydantic(self, obj: Any, partial: bool) -> Any:
+        """Let a pydantic model dump itself, with this converter's rule for None."""
         options: dict[str, Any] = {"mode": "json", "by_alias": True}
         if partial:
             return obj.model_dump(exclude_unset=True, **options)
@@ -442,12 +446,14 @@ class Converter(BaseConverter):
         return self._read(data, tp, self.coerce)
 
     def _model(self, tp: Any) -> Model:
+        """Return the fields of a class, worked out only once."""
         model = self._models.get(tp)
         if model is None:
             model = self._models[tp] = build_model(tp, self.wire_name)
         return model
 
     def _read(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build a value of a type. Hooks come first, then the built-in rules."""
         hook = _is_hook_for(typing.get_origin(tp) or tp, self._structure_hooks)
         if hook is not None:
             try:
@@ -508,6 +514,7 @@ class Converter(BaseConverter):
         return self._read_model(data, tp, coerce)
 
     def _read_sequence(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build a list, set or tuple from a JSON array."""
         if not isinstance(data, list):
             raise _mismatch("array", data)
         origin = typing.get_origin(tp) or tp
@@ -535,6 +542,7 @@ class Converter(BaseConverter):
         return items
 
     def _read_mapping(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build a dict from a JSON object."""
         if not isinstance(data, dict):
             raise _mismatch("object", data)
         args = typing.get_args(tp) or (Any, Any)
@@ -549,6 +557,7 @@ class Converter(BaseConverter):
         return result
 
     def _read_typeddict(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build a ``TypedDict``, and check its required keys."""
         if not isinstance(data, dict):
             raise _mismatch("object", data)
         required, types = model_keys(typing.get_origin(tp) or tp, self.wire_name)
@@ -567,10 +576,12 @@ class Converter(BaseConverter):
         return result
 
     def _reject_unknown(self, key: str) -> None:
+        """Raise an error for an unknown key, if the converter is set to."""
         if self.unknown == "error":
             raise StructureError("unknown key", f".{key}")
 
     def _read_model(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build an object by calling its class with the fields."""
         model = self._model(tp)
         if not isinstance(data, dict):
             raise _mismatch(model.cls.__name__, data)
@@ -605,6 +616,7 @@ class Converter(BaseConverter):
     # -- unions ---------------------------------------------------------------
 
     def _read_union(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build the member of a union that fits the data."""
         options = [m for m in members(tp) if strip(m) is not Unset]
         if data is None and any(strip(m) in (None, NoneType) for m in options):
             return None
@@ -633,6 +645,7 @@ class Converter(BaseConverter):
         raise StructureError(f"expected one of {names}, got {_show(data)}")
 
     def _read_tagged(self, data: Any, tp: Any, key: str, coerce: bool) -> Any:
+        """Build the member of a union that the discriminator field names."""
         if data is None and any(strip(m) in (None, NoneType) for m in members(tp)):
             return None
         if not isinstance(data, dict):
@@ -732,6 +745,7 @@ class Converter(BaseConverter):
         self._check(tp, set(), reading=False)
 
     def _check(self, tp: Any, seen: set[Any], *, reading: bool) -> None:
+        """Look for unsupported types in a type, at any depth."""
         hooks: Mapping[Any, Any] = (
             self._structure_hooks if reading else self._unstructure_hooks
         )
@@ -887,6 +901,7 @@ def _none_defaults(obj: Any) -> Any:
 
 
 def _read_pydantic(data: Any, tp: Any) -> Any:
+    """Let a pydantic model read itself, with errors of this library."""
     import pydantic
 
     try:
@@ -923,6 +938,7 @@ def _show(data: Any) -> str:
 
 
 def _mismatch(wanted: str, data: Any) -> StructureError:
+    """Make the error for JSON data of the wrong kind."""
     return StructureError(f"expected {wanted}, got {_show(data)}")
 
 

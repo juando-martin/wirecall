@@ -94,6 +94,7 @@ class MultipartContent(Content):
 
     @staticmethod
     def _window(content: Any) -> Optional[FileWindow]:
+        """Remember where an open file starts; paths and bytes need no window."""
         if isinstance(content, (bytes, bytearray, Path)):
             return None
         if not is_file(content):
@@ -101,6 +102,7 @@ class MultipartContent(Content):
         return FileWindow(content)
 
     def _encode(self, opened: list[IO[bytes]]) -> tuple[Optional[int], Iterator[bytes]]:
+        """Return the length, if known, and the encoded bytes."""
         files = []
         for name, part, window in self._files:
             source: Any = window
@@ -116,6 +118,7 @@ class MultipartContent(Content):
         return multipart_stream(self._fields, files, self.boundary)
 
     def _open(self) -> Iterator[bytes]:
+        """Encode the parts, and close the files that were opened for it."""
         opened: list[IO[bytes]] = []
         try:
             yield from self._encode(opened)[1]
@@ -176,6 +179,7 @@ class RequestBuilder:
             self._secret_headers.add(name.lower())
 
     def _claim(self, kind: str) -> None:
+        """Reserve the body for one kind of content."""
         if self._kind and (self._kind != kind or kind in ("json", "raw")):
             raise TypeError("a request cannot have more than one body")
         self._kind = kind
@@ -442,6 +446,7 @@ class BodyParam(ParamMarker):
 
     @staticmethod
     def _omits_none(request: RequestBuilder) -> bool:
+        """Tell whether None leaves this parameter out of the body."""
         from ._types import allows_unset
 
         param = request.param

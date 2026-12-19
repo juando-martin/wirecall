@@ -370,6 +370,7 @@ class NdjsonReader(StreamReader):
         return Stream(response, self._items(response, context))
 
     def _items(self, response: Response, context: ReadContext) -> Iterator[Any]:
+        """Convert each line when it is asked for, and skip blank ones."""
         for number, line in enumerate(response.iter_lines(), 1):
             if line.strip():
                 where = f"line {number}: "

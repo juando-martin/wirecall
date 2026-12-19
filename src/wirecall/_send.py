@@ -149,11 +149,17 @@ class Sender:
             return response
 
     def _allowed(self, policy: Retry) -> bool:
+        """Tell whether a request that may have arrived can be repeated."""
         return self.settings.idempotent or policy.unsafe
 
     def _may_repeat(
         self, policy: Retry, error: Optional[TransportError], attempt: _Attempt
     ) -> bool:
+        """Tell whether to try again after a failure.
+
+        A connection that could not be opened is safe to repeat, unless an
+        earlier request of the same attempt was sent.
+        """
         if isinstance(error, (PoolTimeout, DeadlineExceeded)):
             return False
         if isinstance(error, ConnectError) and not attempt.sent:
@@ -194,6 +200,7 @@ class Sender:
             return response
 
     def _read(self, response: Response) -> None:
+        """Read the body, unless the result is a stream."""
         response._limits = self.settings.limits
         if self.stream:
             return
@@ -352,14 +359,17 @@ class Sender:
 
 
 def _least(timeout: Optional[float], left: float) -> float:
+    """Shorten a timeout to the time left."""
     return left if timeout is None else min(timeout, left)
 
 
 def _name(request: Request) -> str:
+    """Name the endpoint of a request for the log."""
     return request.endpoint.name if request.endpoint else "undeclared"
 
 
 def _query_names(url: str) -> set[tuple[str, str]]:
+    """Return the names and raw values in the query of a URL."""
     pairs = (item.partition("=") for item in urlsplit(url).query.split("&") if item)
     return {(unquote_plus(name), value) for name, _, value in pairs}
 

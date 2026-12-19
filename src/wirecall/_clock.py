@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """The clock used for retries, ``Retry-After`` and deadlines.
 
-Everything that waits or measures time in the library goes through `clock`, so
+Everything that waits or measures time in the library goes through `get_clock`, so
 that `wirecall.testing.fake_clock` can replace it.
 """
 

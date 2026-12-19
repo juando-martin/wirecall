@@ -94,6 +94,7 @@ def json_name(tp: Any) -> Optional[str]:
 
 
 def _hints(cls: type) -> dict[str, Any]:
+    """Return the annotations of a class, with their markers."""
     return typing.get_type_hints(cls, include_extras=True)
 
 

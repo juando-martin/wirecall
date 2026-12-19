@@ -1,0 +1,73 @@
+Results and streams
+===================
+
+The return type decides how the response is read:
+
+=============================================  =====================================
+Type                                           Result
+=============================================  =====================================
+``None``                                       Nothing; the body is ignored
+A model, ``List[Pet]``, ``Dict[str, int]``     JSON, converted
+``bytes``, ``str``                             The body
+`JsonObject <wirecall.JsonObject>`             JSON with attribute access
+`Response <wirecall.Response>`                 The response itself
+`Headers <wirecall.Headers>`                   The header fields
+`WithResponse <wirecall.WithResponse>`         A result with its status and headers
+`Lines <wirecall.Lines>`                       A stream of text lines
+`Stream <wirecall.Stream>`                     A stream of bytes, text or JSON lines
+``ByteStream``, ``TextStream``                 A file object
+=============================================  =====================================
+
+.. setup
+   from dataclasses import dataclass
+   from typing import Optional
+   from wirecall import *
+   mock.on("GET", "/pets/1", json={"id": 1}).on("GET", "/pets/2", status=404)
+   mock.on("GET", "/log", content=b"one\ntwo\n")
+   mock.on("GET", "/events", content=b'{"id": 1}\n{"id": 2}\n')
+
+Missing objects
+---------------
+
+``none_on`` turns a status into ``None``:
+
+.. code-block:: python
+
+   @dataclass
+   class Pet:
+       id: int
+
+   class Pets(Client):
+       @GET("/pets/{pet_id}", none_on=404)
+       def get(self, pet_id: int) -> Optional[Pet]: ...
+
+   api = Pets("https://api.example.com")
+   assert api.get(1) == Pet(1)
+   assert api.get(2) is None
+
+It is never on by default, because a wrong base URL answers 404 too.
+
+Streams
+-------
+
+A stream holds its connection until it is exhausted or closed, so use it in a
+``with`` block. Each line is available as soon as it has arrived:
+
+.. code-block:: python
+
+   class Logs(Client):
+       @GET("/log", timeout=(5, None))  # may stay silent for long
+       def tail(self) -> Lines: ...
+
+       @GET("/events")
+       def events(self) -> Stream[Pet]: ...  # one JSON object per line
+
+   api = Logs("https://api.example.com")
+   with api.tail() as lines:
+       for line in lines:
+           print(line)
+   with api.events() as pets:
+       assert [pet.id for pet in pets] == [1, 2]
+
+If the connection breaks, the stream raises `wirecall.TransportError`. It never
+looks like a normal end.

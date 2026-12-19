@@ -1,0 +1,273 @@
+Public API
+==========
+
+Everything here is imported from ``wirecall``, except where another module is
+shown. The library has not reached 1.0, so names may still change; the changelog
+lists each change. Modules that start with an underscore are internal.
+
+Clients and services
+--------------------
+
+.. autoclass:: wirecall.Client
+   :members:
+
+.. autoclass:: wirecall.Service
+   :members:
+
+.. autoclass:: wirecall.service
+   :members:
+
+.. autofunction:: wirecall.build_request
+
+Endpoints
+---------
+
+.. autofunction:: wirecall.GET
+
+.. autofunction:: wirecall.POST
+
+.. autofunction:: wirecall.PUT
+
+.. autofunction:: wirecall.PATCH
+
+.. autofunction:: wirecall.DELETE
+
+.. autofunction:: wirecall.HEAD
+
+.. autofunction:: wirecall.OPTIONS
+
+.. autofunction:: wirecall.HTTP
+
+.. autofunction:: wirecall.verb
+
+.. autoclass:: wirecall.Verb
+   :members:
+
+.. autoclass:: wirecall.EndpointOptions
+   :members:
+
+.. autoclass:: wirecall.EndpointDecorator
+   :members:
+   :special-members: __call__
+
+.. autoclass:: wirecall.Endpoint
+   :members:
+
+.. autofunction:: wirecall.endpoint_of
+
+Parameters
+----------
+
+.. autodata:: wirecall.Query
+   :no-value:
+
+.. autodata:: wirecall.Header
+   :no-value:
+
+.. autodata:: wirecall.Body
+   :no-value:
+
+.. autodata:: wirecall.Form
+   :no-value:
+
+.. autodata:: wirecall.File
+   :no-value:
+
+.. autoclass:: wirecall.QueryParam
+   :members:
+
+.. autoclass:: wirecall.HeaderParam
+   :members:
+
+.. autoclass:: wirecall.PathParam
+   :members:
+
+.. autoclass:: wirecall.BodyParam
+   :members:
+
+.. autoclass:: wirecall.FormParam
+   :members:
+
+.. autoclass:: wirecall.FileParam
+   :members:
+
+.. autoclass:: wirecall.FilePart
+   :members:
+
+.. autodata:: wirecall.INJECTED
+   :no-value:
+
+Messages
+--------
+
+.. autoclass:: wirecall.Request
+   :members:
+
+.. autoclass:: wirecall.Response
+   :members:
+
+.. autoclass:: wirecall.Headers
+   :members:
+
+.. autodata:: wirecall.Timeout
+   :no-value:
+
+Results
+-------
+
+.. autoclass:: wirecall.WithResponse
+   :members:
+
+.. autoclass:: wirecall.JsonObject
+   :members:
+
+.. autoclass:: wirecall.Stream
+   :members:
+
+.. autoclass:: wirecall.Lines
+   :members:
+
+.. autodata:: wirecall.ByteStream
+   :no-value:
+
+.. autodata:: wirecall.TextStream
+   :no-value:
+
+Conversion
+----------
+
+.. autoclass:: wirecall.Converter
+   :members:
+   :show-inheritance:
+
+.. autoclass:: wirecall.BaseConverter
+   :members:
+   :show-inheritance:
+
+.. autoclass:: wirecall.ConverterProtocol
+   :members:
+
+.. autoclass:: wirecall.StructureError
+   :members:
+
+.. autofunction:: wirecall.camel_case
+
+.. autoclass:: wirecall.JsonName
+   :members:
+
+.. autoclass:: wirecall.Discriminator
+   :members:
+
+.. autoclass:: wirecall.Unset
+   :members:
+
+.. autodata:: wirecall.UNSET
+   :no-value:
+
+.. autoclass:: wirecall.pydantic.PydanticConverter
+   :members:
+   :show-inheritance:
+
+.. autoclass:: wirecall.cattrs.CattrsConverter
+   :members:
+   :show-inheritance:
+
+Authentication
+--------------
+
+.. autoclass:: wirecall.Auth
+   :members:
+
+.. autoclass:: wirecall.BearerAuth
+   :members:
+
+.. autoclass:: wirecall.ApiKeyAuth
+   :members:
+
+.. autoclass:: wirecall.BasicAuth
+   :members:
+
+.. autoclass:: wirecall.RefreshingAuth
+   :members:
+
+Retries
+-------
+
+.. autoclass:: wirecall.Retry
+   :members:
+
+Transport
+---------
+
+.. autoclass:: wirecall.Transport
+   :members:
+
+.. autoclass:: wirecall.HttpxTransport
+   :members:
+
+Errors
+------
+
+.. autoclass:: wirecall.WirecallError
+   :members:
+
+.. autoclass:: wirecall.TransportError
+   :members:
+
+.. autoclass:: wirecall.ConnectError
+   :members:
+
+.. autoclass:: wirecall.RequestTimeout
+   :members:
+
+.. autoclass:: wirecall.ConnectTimeout
+   :members:
+
+.. autoclass:: wirecall.PoolTimeout
+   :members:
+
+.. autoclass:: wirecall.DeadlineExceeded
+   :members:
+
+.. autoclass:: wirecall.HTTPError
+   :members:
+
+.. autoclass:: wirecall.ClientError
+   :members:
+
+.. autoclass:: wirecall.BadRequest
+   :members:
+
+.. autoclass:: wirecall.Unauthorized
+   :members:
+
+.. autoclass:: wirecall.Forbidden
+   :members:
+
+.. autoclass:: wirecall.NotFound
+   :members:
+
+.. autoclass:: wirecall.Conflict
+   :members:
+
+.. autoclass:: wirecall.UnprocessableEntity
+   :members:
+
+.. autoclass:: wirecall.TooManyRequests
+   :members:
+
+.. autoclass:: wirecall.ServerError
+   :members:
+
+.. autoclass:: wirecall.DecodeError
+   :members:
+
+.. autoclass:: wirecall.RedirectError
+   :members:
+
+.. autoclass:: wirecall.ResponseTooLarge
+   :members:
+
+.. autoclass:: wirecall.BodyNotReplayable
+   :members:
+

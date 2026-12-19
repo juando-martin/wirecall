@@ -94,6 +94,7 @@ class _Part:
         self._position = 0
 
     def read(self, size: int = -1) -> bytes:
+        """Read from the part and keep track of the position."""
         data = self._window.read(size)
         self._position += len(data)
         return data
@@ -103,6 +104,7 @@ class _SeekablePart(_Part):
     """A part whose size is known; offset 0 is the start of the window."""
 
     def seek(self, offset: int, whence: int = 0) -> int:
+        """Move within the part. httpx2 uses only its start and end."""
         if whence == 2:
             self._position = (self._length or 0) + offset
         else:
@@ -111,6 +113,7 @@ class _SeekablePart(_Part):
         return self._position
 
     def tell(self) -> int:
+        """Return the position within the part."""
         return self._position
 
 

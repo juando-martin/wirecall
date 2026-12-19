@@ -80,9 +80,11 @@ class _Body(io.RawIOBase):
         self._rest = b""
 
     def readable(self) -> bool:
+        """Tell ``io`` that this file can be read."""
         return True
 
     def readinto(self, buffer: Any) -> int:
+        """Fill a buffer with what has arrived, without waiting for more."""
         while not self._rest:
             try:
                 self._rest = next(self._pieces)
@@ -94,6 +96,7 @@ class _Body(io.RawIOBase):
         return size
 
     def close(self) -> None:
+        """Close the response too."""
         if not self.closed:
             self._response.close()
         super().close()

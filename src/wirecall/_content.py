@@ -45,6 +45,7 @@ class Content:
         return self._open()
 
     def _open(self) -> Iterator[bytes]:
+        """Start a new pass over the bytes."""
         raise NotImplementedError
 
 
@@ -56,6 +57,7 @@ class PathContent(Content):
         self.length = path.stat().st_size
 
     def _open(self) -> Iterator[bytes]:
+        """Open the file again and read it in pieces."""
         with self.path.open("rb") as file:
             while piece := file.read(CHUNK):
                 yield piece
@@ -107,6 +109,7 @@ class FileContent(Content):
         self.length = self.window.length()
 
     def _open(self) -> Iterator[bytes]:
+        """Return to the starting offset and read in pieces."""
         self.window.rewind()
         while piece := self.window.read(CHUNK):
             yield piece
@@ -120,6 +123,7 @@ class IterableContent(Content):
         self.replayable = not isinstance(source, Iterator)
 
     def _open(self) -> Iterator[bytes]:
+        """Use the author's iterable, which may work only once."""
         return iter(self.source)
 
 

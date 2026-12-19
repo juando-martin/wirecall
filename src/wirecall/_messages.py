@@ -126,7 +126,7 @@ class Request:
 
     @property
     def content(self) -> BodyContent:
-        """The body: ``bytes``, ``None``, or an object that yields ``bytes``.
+        """The body, as ``bytes``, ``None``, or an object that yields ``bytes``.
 
         Any raw body can be assigned; see the class arguments.
         """

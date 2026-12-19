@@ -1,0 +1,8 @@
+include CHANGES.md DESIGN.md uv.lock
+recursive-include design *.md
+recursive-include docs *.rst *.py *.css *.inv
+recursive-include examples *.py
+recursive-include tests *.py
+recursive-include tools *.py
+prune docs/_build
+global-exclude __pycache__ *.py[cod]
