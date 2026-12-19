@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 19, 2026 · @Juando · revision 15
+Dec 20, 2026 · @Juando · revision 16
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.

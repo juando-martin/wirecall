@@ -757,9 +757,7 @@ class Endpoints:
             if not needed and shape.required:
                 what = "optional body, which its fields make necessary"
                 self.notes.add(what, operation.place)
-            if shape.variants:
-                for variant in shape.variants:
-                    shape.add(replace(variant, variants=[]), optional=True)
+            shape = shape.flat()
             found = [
                 self._field(wire, prop, wire in shape.required, files, encoding, base,
                             operation, taken)

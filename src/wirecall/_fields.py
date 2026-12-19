@@ -16,6 +16,7 @@ from ._types import (
     allows_unset,
     members,
     metadata,
+    original_bases,
     strip,
     substitute,
     typevar_values,
@@ -215,9 +216,12 @@ def literal_tags(tp: Any, wire_name: Any) -> dict[str, frozenset[Any]]:
     return _tags(tp, wire_name, only=False)
 
 
-def tag_of(value: Any) -> tuple[type, Any]:
-    """Return a value that differs for ``1`` and ``True``, which are equal."""
-    return type(value), value
+def tag_of(value: Any) -> tuple[bool, Any]:
+    """Return a value that differs for ``1`` and ``True``, which are equal.
+
+    It stays the same for ``1`` and ``1.0``, which JSON does not tell apart.
+    """
+    return isinstance(value, bool), value
 
 
 def closed_tags(tp: Any, wire_name: Any) -> frozenset[str]:
@@ -276,6 +280,54 @@ def pydantic_keys(name: str, field: Any) -> list[str]:
     return [choice for choice in choices if isinstance(choice, str)] or [name]
 
 
+def _variables(tp: Any) -> set[Any]:
+    """Return the type variables in a type."""
+    return {tp} if isinstance(tp, typing.TypeVar) else {*_parameters(tp)}
+
+
+def _parameters(tp: Any) -> tuple[Any, ...]:
+    """Return the open parameters of a class or an alias."""
+    return tuple(getattr(tp, "__parameters__", ()))
+
+
+def _typeddict_hints(tp: Any) -> dict[str, Any]:
+    """Return the types of the keys of a ``TypedDict``, without type variables.
+
+    It has the keys of its bases too, but each base has type variables of its own.
+
+    Python does not tell whether a key is inherited or declared again with the same
+    type variable. It is inherited, because a class cannot change the type of a key.
+    Type checkers accept a change only if the type was ``Any`` or ``object``.
+
+    Raises:
+        TypeError: It could be such a change.
+    """
+    cls = typing.get_origin(tp) or tp
+    values = typevar_values(tp, cls)
+    variables = set(_parameters(cls))
+    raw = typing.get_type_hints(cls, include_extras=True)
+    hints = {key: substitute(hint, values) for key, hint in raw.items()}
+    for base in original_bases(cls):
+        origin = typing.get_origin(base) or base
+        if typing.is_typeddict(origin):
+            theirs = typing.get_type_hints(origin, include_extras=True)
+            filled = typevar_values(base, origin)
+            for key, hint in _typeddict_hints(substitute(base, values)).items():
+                if raw[key] != theirs[key]:
+                    continue  # declared again
+                if hints[key] != hint and any(
+                    filled.get(variable) in (Any, object)
+                    for variable in variables & _variables(raw[key])
+                ):
+                    raise TypeError(
+                        f"{cls.__name__}.{key} may come from {origin.__name__} or be "
+                        f"declared again; give {cls.__name__} a type variable with "
+                        f"another name"
+                    )
+                hints[key] = hint
+    return hints
+
+
 def model_keys(tp: Any, wire_name: Any) -> tuple[frozenset[str], dict[str, Any]]:
     """Return the required JSON keys of a model, and the types of all its keys."""
     if is_pydantic(tp):
@@ -284,11 +336,7 @@ def model_keys(tp: Any, wire_name: Any) -> tuple[frozenset[str], dict[str, Any]]
         return frozenset(required), {key: f.annotation for key, f in keys.items()}
     base = typing.get_origin(tp) or tp
     if typing.is_typeddict(base):
-        values = typevar_values(tp, base)
-        hints = {
-            key: substitute(hint, values)
-            for key, hint in typing.get_type_hints(base, include_extras=True).items()
-        }
+        hints = _typeddict_hints(tp)
         required = {k for k, hint in hints.items() if _is_required(base, k, hint)}
         return frozenset(required), hints
     model = build_model(tp, wire_name)

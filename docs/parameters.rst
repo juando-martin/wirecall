@@ -120,7 +120,7 @@ Models
 ------
 
 Dataclasses need nothing else. `wirecall.Converter` also reads classes with
-annotated attributes, ``TypedDict`` and pydantic models. Every public annotated
+annotated attributes, ``TypedDict``, also a generic one, and pydantic models. Every public annotated
 attribute is sent, including one such as ``password``. Register a hook for a type
 that is a single value in JSON:
 

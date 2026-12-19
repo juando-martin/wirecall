@@ -599,7 +599,7 @@ def _analyse(
     if not generator and any(info.type is _request_type() for info, _ in parameters):
         raise TypeError("a stub cannot have a Request parameter; use a generator")
     _check_placeholders(open_names, parameters, path)
-    parameters = _check_bodies(declaration.method, parameters, unmarked_bodies)
+    parameters = _check_bodies(declaration.method, parameters, unmarked_bodies, whole)
 
     result = hints.get("return", NO_ANNOTATION)
     if "return" in hints and result is None:
@@ -703,8 +703,12 @@ def _check_bodies(
     method: str,
     parameters: list[tuple[ParamInfo, ParamMarker]],
     unmarked: list[str],
+    whole: bool,
 ) -> list[tuple[ParamInfo, ParamMarker]]:
-    """Check that the parameters make at most one body."""
+    """Check that the parameters make at most one body.
+
+    Only a ``whole`` client knows the keys, because its converter names them.
+    """
     from ._markers import FileParam, FormParam
 
     bodies = [marker for _, marker in parameters if isinstance(marker, BodyParam)]
@@ -729,7 +733,8 @@ def _check_bodies(
             for info, marker in parameters
             if isinstance(marker, BodyParam)
         ]
-        _check_once(keys, "have the key")
+        if whole:
+            _check_once(keys, "have the key")
         return [
             (i, replace(m, embed=True)) if isinstance(m, BodyParam) else (i, m)
             for i, m in parameters

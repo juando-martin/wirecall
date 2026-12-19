@@ -103,7 +103,7 @@ class PetStore(Client):
 | --- | --- |
 | Object with properties | `@dataclass(kw_only=True)`, with the fields in their order |
 | `allOf` | One class with all the properties. No inheritance, because later parts may change earlier ones |
-| `oneOf`, `anyOf` | `Union`, by name if it is a component. Next to properties, `oneOf` gives one class per variant, and the fields of `anyOf` are optional |
+| `oneOf`, `anyOf` | `Union`, by name if it is a component. Next to properties, `oneOf` gives one class per variant, and the fields of `anyOf` are optional. A field accepts the values of all the alternatives, within those of the object itself |
 | Enum, or a union of constants | `Literal` in what is sent, and `Union[Literal[...], str]` in what is received, so that a new value is not an error. Numbers get `int` in place of `str` |
 | One constant | `Literal["card"]`; in models that are sent it is also the default |
 | Optional | `Optional[T] = None` |
@@ -123,6 +123,10 @@ says `Optional`.
 - A model used both ways keeps optional `readOnly` and `writeOnly` fields, because a second
   class for each of them costs more than it helps.
 - An unknown tag in a union is an error, because no class fits it.
+- If only some alternatives of `anyOf` have a field, and the object itself does not, its type
+  has the values that they name. Strictly, any value would be allowed.
+- An optional body with required fields cannot be left out, because the signature would then
+  no longer say which fields are needed. The command mentions it.
 - `None` cannot send `null` in an optional query parameter, and an optional inline body without
   any argument is sent as `{}`.
 
@@ -205,7 +209,7 @@ models of Stripe, 84,000 lines, too complex.
 | Twilio | 197 | 150 | 1 s | 270 of 286 |
 
 The examples that fail contradict their own definition, mostly because a required field is
-missing. Of 3147 JSON bodies that the clients send, 3112 fit their schema. Nearly all the others
+missing. Of 3155 JSON bodies that the clients send, 3120 fit their schema. Nearly all the others
 break rules between fields, such as “at least one of these”, which a signature cannot express.
 A client generated from the definition of the Petstore server also works against that
 server. There, two answers contradict the definition too.

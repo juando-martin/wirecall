@@ -26,7 +26,7 @@
 - Reading a body gets only what is left of the deadline after the headers, not all of it again.
 - Two parameters for one placeholder or one key of the body are an error when the class is
   created, and so is a media type for an embedded body. Before, one of them was ignored.
-- `Converter` reads generic `TypedDict` classes, tells `Literal[1]` from `Literal[True]`,
+- `Converter` reads generic `TypedDict` classes and those that inherit from one, tells `Literal[1]` from `Literal[True]`,
   and tries the other members of a union, such as a `dict`, if the model of the tag does not fit.
 - If the data does not have the tag of a union, a required field that only one model has
   decides. Before, the data was rejected.

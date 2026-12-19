@@ -16,12 +16,12 @@ class ConverterProtocol(Protocol):
 
 ## Built-in converter
 
-`Converter(field_name=None, omit_none=True, unknown="ignore", coerce=False, decimal_as_number=False)` is the default implementation of the protocol. It supports:
+`Converter(field_name=None, omit_none=True, unknown="ignore", coerce=False, decimal_as_number=False, unions="strict")` is the default implementation of the protocol. It supports:
 
 - dataclasses, with `field_name` mapping Python names to JSON keys (`camel_case` provided) and `Annotated[str, JsonName("...")]` overriding one field
 - generic dataclasses such as `Page[Pet]`
 - other classes with annotated attributes (see [Annotated classes](#annotated-classes))
-- `TypedDict`, checked on receipt, with its keys kept as written in both directions
+- `TypedDict`, checked on receipt, with its keys kept as written in both directions. Generic ones such as `Box[int]` work too. Python does not tell whether a subclass inherits a key or declares it again with the same type variable. It counts as inherited, but it is an error if the base was filled with `Any` or `object`, because type checkers let a subclass narrow those
 - pydantic v2 models, through `model_dump(mode="json", by_alias=True)` and `model_validate`
 - `Enum`, `Literal`, `NewType`, `datetime`, `date`, `time`, `Decimal`, `UUID`, and `bytes` as base64
 - `List`, `Set`, `Tuple`, `Dict`, `Optional`, `Union`, `X | Y`, `Annotated`
@@ -93,7 +93,9 @@ Order is not enough for models, since ignoring unknown keys lets a `Dog` fit `Ca
 - `Annotated[Union[Cat, Dog], Discriminator("petType")]`
 - a required field in each model that the others do not have
 
-`Union[Literal["cat"], str]` counts as a `Literal` here, so that enums which accept new values still work as tags.
+`Union[Literal["cat"], str]` counts as a `Literal` here, so that enums which accept new values still work as tags. `1` and `True` are different tags, but `1` and `1.0` are the same, because JSON does not tell them apart.
+
+If the data does not have the `Literal` field, a required field that only one model has decides. A value that no model has is an error. If the model of the tag does not fit, the members that are not models, such as a `dict`, are still tried.
 
 `Converter(unions="best")` accepts any union of models. It tries them all, those that declare most of the keys in the data first, and takes the first that fits. This is for generated clients, whose definitions contain unions that nobody can tell apart by design. It is not the default, because an author can do better.
 
@@ -101,7 +103,7 @@ Order is not enough for models, since ignoring unknown keys lets a `Dog` fit `Ca
 
 With `omit_none=True`, a model field that is `None` is left out of request bodies if `None` is also its default. Otherwise it is sent as `null`, because leaving it out would change its meaning: with `limit: Optional[int] = 10`, the receiver would read a missing field as `10`, and a required field would be missing.
 
-In a `dict`, keys and `None` values are kept as they are: neither `field_name` nor `omit_none` applies. Its values are still converted, so it may contain dates or models. Keys that are not strings are encoded like query values.
+In a `dict`, keys and `None` values are kept as they are: neither `field_name` nor `omit_none` applies. Its values are still converted, so it may contain dates or models. Keys that are not strings are encoded like query values. Two keys that become the same, such as `1` and `"1"`, are an error in both directions, because one value would be lost.
 
 Leaving out `None` is wrong for PATCH, where `null` clears a field and absence leaves it alone. A field whose type includes `Unset` keeps the two apart:
 

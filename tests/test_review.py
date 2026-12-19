@@ -2,6 +2,8 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """Bugs that a review of the whole library found, one or more tests for each."""
 
+import itertools
+import json
 import os
 import socket
 import threading
@@ -15,6 +17,7 @@ from typing import (
     Dict,
     Generic,
     Iterator,
+    List,
     Literal,
     TypedDict,
     TypeVar,
@@ -54,11 +57,13 @@ from wirecall import (
     PathParam,
     Service,
     StructureError,
+    camel_case,
     service,
 )
 from wirecall._lines import LineSplitter, LineTooLong
 from wirecall._messages import Response
 from wirecall.openapi import generate
+from wirecall.openapi._models import Shape
 from wirecall.testing import MockTransport, assert_same_api, read_request
 
 T = TypeVar("T")
@@ -367,9 +372,177 @@ def test_both_parts_limit_the_values(make):  # noqa: F811
     assert "'b'" in text.replace('"', "'") and "'c'" not in text.replace('"', "'")
 
 
+def test_a_later_part_can_describe_the_values(make):  # noqa: F811
+    parts = [
+        obj(e={**STR, "enum": ["a", "b"], "description": "Before."}),
+        obj(e={**STR, "description": "After."}),
+    ]
+    sent(make, ref("M"), {"M": {"allOf": parts}})
+    text = make.result.files["models.py"]
+    assert "After." in text and "Before." not in text and '"a"' in text
+
+
 def test_every_pattern_counts(make):  # noqa: F811
     schema = {"type": "object", "patternProperties": {"^s": STR, "^n": INT}, "additionalProperties": False}
     api = result_of(make, schema)
     assert signature(make, "get").endswith("-> Dict[str, Union[int, str]]")
     make.mock.on("GET", "/x", json={"s": "a", "n": 1})
     assert api.x.get() == {"s": "a", "n": 1}
+
+
+# -- found in the review of the fixes above -----------------------------------
+
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+
+class Child(Box[int]):
+    more: str
+
+
+class Swap(Box[K], Generic[V, K]):
+    other: V
+
+
+class Deep(Swap[V, int], Generic[V]):
+    pass
+
+
+class Inherits(Box[K], Generic[T, K]):
+    other: T
+
+
+class Wrapped(Box[List[T]], Generic[T]):
+    more: int
+
+
+class Narrow(Box[Any], Generic[T]):
+    value: T
+
+
+def test_typeddict_that_inherits_from_a_generic_one():
+    converter = Converter()
+    for tp, good, bad in (
+        (Child, {"value": 1, "more": "x"}, {"value": "x", "more": "x"}),
+        (Swap[int, str], {"value": "x", "other": 1}, {"value": 1, "other": 1}),
+        (Inherits[int, str], {"value": "x", "other": 1}, {"value": 1, "other": 1}),
+        (Wrapped[int], {"value": [1], "more": 1}, {"value": 1, "more": 1}),
+        (Deep[str], {"value": 1, "other": "x"}, {"value": "x", "other": "x"}),
+    ):
+        converter.check(tp)
+        assert converter.structure(good, tp) == good
+        with pytest.raises(StructureError, match=r"\.value: expected"):
+            converter.structure(bad, tp)
+
+
+def test_typeddict_key_that_may_be_declared_again():
+    # Python has the same annotations for both, but their types are not the same.
+    # Type checkers accept this one, because the type of the base was Any.
+    with pytest.raises(TypeError, match=r"Narrow\.value may come from Box or be declared again"):
+        Converter().check(Narrow[int])
+    Converter().check(Narrow[Any])
+
+
+def test_a_tag_that_arrives_as_a_float():
+    @dataclass
+    class A:
+        kind: Union[Literal[1], int, float]
+
+    @dataclass
+    class B:
+        kind: Union[Literal[2], int, float]
+
+    for tp in (Union[A, B], Annotated[Union[A, B], Discriminator("kind")]):
+        assert Converter().structure({"kind": 2.0}, tp) == B(2.0)
+    assert Converter(unions="best").structure({"kind": 2.0}, Union[A, B]) == B(2.0)
+
+
+def test_names_that_differ_only_with_the_converter():
+    class Api(Client):
+        converter = Converter(field_name=camel_case)
+
+        @POST("/")
+        def put(self, photo_url: Body[str], other: Annotated[str, BodyParam("photo_url")]) -> None: ...
+
+    mock = MockTransport()
+    mock.on("POST", "/", status=204)
+    Api("https://api.example.com", transport=mock).put("a", "b")
+    assert json.loads(mock.requests[-1].content) == {"photoUrl": "a", "photo_url": "b"}
+
+    with pytest.raises(TypeError, match="several parameters have the key 'photoUrl'"):
+
+        class Wrong(Client):
+            converter = Converter(field_name=camel_case)
+
+            @POST("/")
+            def put(self, photo_url: Body[str], other: Annotated[str, BodyParam("photoUrl")]) -> None: ...
+
+
+def test_alternatives_allow_the_values_of_each(make):  # noqa: F811
+    parts = [obj(kind={"enum": ["a", "b"]}), obj(kind={"enum": ["b", "c"]})]
+    for word in ("anyOf", "oneOf"):
+        sent(make, ref("M"), {"M": {**obj(id=STR), word: parts}})
+        text = make.result.files["models.py"] + make.result.files["client.py"]
+        assert all(f'"{value}"' in text for value in "abc"), word
+
+
+def test_alternatives_stay_within_the_own_values(make):  # noqa: F811
+    def values(*parts, word="anyOf"):
+        own = obj(["kind"], kind={**STR, "enum": ["a", "b"]})
+        sent(make, {**own, word: list(parts)})
+        code = make.result.files["client.py"] + make.result.files.get("models.py", "")
+        return {value for value in "abc" if f'"{value}"' in code}
+
+    b, bc, ca = (obj(kind={**STR, "enum": list(v)}) for v in ("b", "bc", "ca"))
+    assert values(bc) == values(bc, word="oneOf") == {"b"}
+    assert values(bc, ca) == {"a", "b"}
+    assert values(b, obj(other=STR)) == {"a", "b"}
+    for free in ({"description": "x"}, {}, True, STR):
+        assert values(b, obj(kind=free, other=STR)) == {"a", "b"}
+        assert values(obj(kind=free, other=STR), b) == {"a", "b"}
+
+
+def test_every_small_combination_of_alternatives():
+    """Compare the result with the values that the definition really allows."""
+    every = frozenset("abcz")
+    lists = [({**STR, "enum": list(v)}, frozenset(v)) for v in ("a", "ab", "bc")]
+    lists.append(({"enum": ["b"]}, frozenset("b")))
+    free = [(schema, every) for schema in (STR, {}, {"description": "x"}, True, None)]
+
+    def shape(schema):
+        return Shape({} if schema is None else {"k": schema})
+
+    for own, *parts in itertools.product(lists + free, repeat=4):
+        if own[0] is None and any(part[0] is None for part in parts):
+            continue  # On purpose, the values that the others name are kept.
+        right = own[1] & frozenset().union(*(part[1] for part in parts))
+        first, *others = (shape(part[0]) for part in parts)
+        for alternatives in ([first, *others], [first, Shape(variants=others)]):
+            result = shape(own[0])
+            result.add_alternatives(alternatives)
+            schema = result.properties.get("k")
+            found = schema.get("enum", every) if isinstance(schema, dict) else every
+            assert not right or frozenset(found) == right, (own, parts, schema)
+
+
+def test_an_alternative_that_takes_any_text(make):  # noqa: F811
+    parts = [obj(kind={**STR, "enum": ["b"]}), obj(kind=STR)]
+    for order in (parts, parts[::-1]):
+        sent(make, ref("M"), {"M": {**obj(id=STR), "anyOf": order}})
+        assert fields(make, "M")["kind"].startswith(("str", "Optional[str]", "Union[str"))
+
+
+def test_nested_alternatives_of_a_form(make):  # noqa: F811
+    schemas = {"L0": obj(a=STR)}
+    for level in range(1, 41):
+        schemas[f"L{level}"] = {"oneOf": [ref(f"L{level - 1}")] * 2}
+    form = {"operationId": "put", "requestBody": body(ref("L40"), "multipart/form-data"), "responses": ok()}
+    make(spec({"/x": {"post": form}}, schemas))
+    assert "a:" in signature(make, "put")
+
+
+def test_a_pattern_that_allows_anything(make):  # noqa: F811
+    patterns = {"^x-": True, "^n": INT, "^no": False}
+    result_of(make, {"type": "object", "patternProperties": patterns, "additionalProperties": False})
+    assert signature(make, "get").endswith("-> Dict[str, Any]")

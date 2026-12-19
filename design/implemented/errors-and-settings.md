@@ -55,7 +55,7 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 
 - Each attempt’s timeouts are shortened to the time left. When none is left, `DeadlineExceeded` is raised.
 - For a streaming result the deadline ends when the stream is returned.
-- The core reads bodies in pieces and checks the deadline between them, so a server that sends a byte at a time cannot extend the call.
+- The core reads bodies in pieces and checks the deadline between them, so a server that sends a byte at a time cannot extend the call. Reading the body starts with the time that the headers left.
 - It is checked between blocking operations, so a call can overrun by one of them: a DNS lookup, a single read, or a `time.sleep()` in a generator. `response.wait()` respects the deadline.
 
 ## Precedence

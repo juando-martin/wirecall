@@ -145,6 +145,9 @@ A client for an API with an OpenAPI definition; see the
 wirecall generate petstore.json --output src/petstore
 ```
 
+This writes the models (`models.py`), a sync client (`client.py`) and an async one
+(`async_client.py`).
+
 Tests without a network:
 
 ```python
@@ -175,7 +178,7 @@ The site follows the `main` branch, so it can be ahead of the latest release.
 
 This is an early version, and its interfaces may change before 1.0.
 [CHANGES.md](https://github.com/juando-martin/wirecall/blob/main/CHANGES.md) lists
-the changes. Async clients are its newest part. Pagination is planned for later.
+the changes. The OpenAPI generator is its newest part. Pagination is planned for later.
 
 ## Development
 

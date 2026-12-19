@@ -42,6 +42,9 @@ File                 Contents
    sys.path.remove(str(folder))
    mock.on("GET", "/pets/1", json={"id": 1, "name": "Rex", "status": "lost"})
 
+The sync client
+---------------
+
 .. code-block:: python
 
    from pets_api.client import Petstore
@@ -50,6 +53,43 @@ File                 Contents
    with Petstore() as api:
        pet = api.pets.get(1)
        assert pet == Pet(id=1, name="Rex", status="lost")
+
+The async client
+----------------
+
+The same command writes it. Its classes start with ``Async``, the methods have the same
+names and parameters, and both clients share the models:
+
+.. setup
+   import asyncio
+   from wirecall.testing import AsyncMockTransport
+   sys.path.insert(0, str(folder))
+   import pets_api.async_client
+   sys.path.remove(str(folder))
+   mock = AsyncMockTransport()
+   mock.on("GET", "/pets/1", json={"id": 1, "name": "Rex"})
+   mock.on("GET", "/pets/2", json={"id": 2, "name": "Max"})
+   class Offline(pets_api.async_client.AsyncPetstore):
+       def __init__(self):
+           super().__init__(transport=mock)
+   pets_api.async_client.AsyncPetstore = Offline
+
+.. code-block:: python
+
+   from pets_api.async_client import AsyncPetstore
+
+   async def main():
+       async with AsyncPetstore() as api:
+           return await asyncio.gather(api.pets.get(1), api.pets.get(2))
+
+   first, second = asyncio.run(main())
+   assert first.name == "Rex" and second.name == "Max"
+
+Streams are opened with ``async with``; see :doc:`async`. If you need only one of the
+clients, write ``forms = ["sync"]`` or ``forms = ["async"]`` in the settings below.
+
+Updating
+--------
 
 Do not edit these files. Put your own methods into a subclass, and run the command again
 when the definition changes. The same definition always gives the same files, and the
@@ -82,7 +122,7 @@ What to expect
 - The docstring of the client shows how to pass the credentials.
 
 The command lists everything that it could not express, such as callbacks, parameters in
-cookies and XML. Add ``--verbose`` to see every place. Server-sent events are read as
+cookies, XML, and an optional body that cannot be left out because it has required fields. Add ``--verbose`` to see every place. Server-sent events are read as
 `Lines <wirecall.Lines>` for now.
 
 Settings

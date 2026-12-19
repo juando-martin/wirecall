@@ -9,6 +9,7 @@ time counts.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections import defaultdict
 from collections.abc import Iterator
@@ -138,6 +139,8 @@ class Shape:
         label: A name for it, if it is a variant.
         extra: Whether it describes other keys too.
         open: Whether it says that other keys are allowed, but not what they are.
+        loose: The properties that one of the alternatives does not mention. The
+            values that the others list are not all that is allowed.
     """
 
     properties: dict[str, Any] = field(default_factory=dict)
@@ -146,23 +149,75 @@ class Shape:
     label: str = ""
     extra: bool = False
     open: bool = False
+    loose: set[str] = field(default_factory=set)
 
-    def add(self, other: Shape, *, optional: bool = False) -> None:
+    def add(self, other: Shape) -> None:
         """Add the properties of another shape, which may refine the own ones."""
         for name, schema in other.properties.items():
-            if name in self.properties:
-                schema = _refine(self.properties[name], schema)
-            self.properties[name] = schema
+            self._combine(name, schema, name in other.loose)
         self.extra = self.extra or other.extra
         self.open = self.open or other.open
-        if not optional:
-            self.required.update(other.required)
-        if other.variants:
-            if self.variants or optional:
-                for variant in other.variants:
-                    self.add(variant, optional=True)
-            else:
-                self.variants = other.variants
+        self.required.update(other.required)
+        if self.variants:
+            self.add_alternatives(other.variants)
+        else:
+            self.variants = other.variants
+
+    def _combine(self, name: str, schema: Any, loose: bool) -> None:
+        """Add a property, which has to fit the own one too."""
+        if name not in self.properties:
+            self.properties[name] = schema
+            if loose:
+                self.loose.add(name)
+            return
+        own = self.properties[name]
+        if loose and _has_enum(schema):
+            return
+        if name in self.loose and _has_enum(own):
+            self.properties[name] = schema
+        elif _has_enum(own) and _allows_all(schema, own):
+            # The values stay, but the later description wins.
+            more = schema if isinstance(schema, dict) else {}
+            self.properties[name] = {**own, **more}
+        else:
+            self.properties[name] = _refine(own, schema)
+        self.loose.discard(name)
+
+    def add_alternatives(
+        self, others: list[Shape], known: Optional[dict[int, Shape]] = None
+    ) -> None:
+        """Add the properties of shapes of which only one has to fit.
+
+        A property may have the values of each, within the limits of the own one.
+
+        Args:
+            others: The shapes.
+            known: The flat forms that are worked out already, by identity.
+        """
+        known = {} if known is None else known
+        flat = [other.flat(known) for other in others]
+        for name in dict.fromkeys(name for other in flat for name in other.properties):
+            found = [o.properties[name] for o in flat if name in o.properties]
+            schema = functools.reduce(_widen, found)
+            loose = len(found) < len(flat) or any(name in o.loose for o in flat)
+            self._combine(name, schema, loose)
+        self.extra = self.extra or any(other.extra for other in flat)
+        self.open = self.open or any(other.open for other in flat)
+
+    def flat(self, known: Optional[dict[int, Shape]] = None) -> Shape:
+        """Return a copy with the properties of the variants as its own."""
+        known = {} if known is None else known
+        if id(self) not in known:
+            copy = replace(
+                self,
+                properties=dict(self.properties),
+                required=dict(self.required),
+                variants=[],
+                loose=set(self.loose),
+            )
+            copy.add_alternatives(self.variants, known)
+            known[id(self)] = copy
+        return known[id(self)]
 
 
 class _Tag(dict[str, Any]):
@@ -191,6 +246,43 @@ def _refine(first: Any, second: Any) -> Any:
     }:
         return {"allOf": [first, second]}
     return second
+
+
+def _has_enum(schema: Any) -> bool:
+    """Tell whether a schema lists its values, and not as a discriminator."""
+    listed = isinstance(schema, dict) and isinstance(schema.get("enum"), list)
+    return listed and not isinstance(schema, _Tag)
+
+
+def _kind(listed: Json) -> Any:
+    """Return the type of a schema that lists its values, also if it is left out."""
+    kind = listed.get("type")
+    if kind is None and all(isinstance(value, str) for value in listed["enum"]):
+        return "string"
+    return kind
+
+
+def _allows_all(schema: Any, listed: Json) -> bool:
+    """Tell whether a schema allows every value that another one lists."""
+    if not isinstance(schema, dict):
+        return schema is True
+    kind = _kind(listed)
+    plain = schema.keys() & _SHAPE <= {"type", "format"}
+    return plain and schema.get("type", kind) == kind
+
+
+def _widen(first: Any, second: Any) -> Any:
+    """Combine the schemas that two alternatives have for one property."""
+    if _has_enum(first) and _has_enum(second):
+        if _kind(first) != _kind(second):
+            return second
+        more = [value for value in first["enum"] if value not in second["enum"]]
+        return {**second, "enum": [*second["enum"], *more]} if more else second
+    if _has_enum(first) and _allows_all(second, first):
+        return second
+    if _has_enum(second) and _allows_all(first, second):
+        return first
+    return _refine(first, second)
 
 
 def _has_model(tp: Type) -> bool:
@@ -514,7 +606,7 @@ class Models:
             patterns = schema.get("patternProperties")
             several: list[Any] = []
             if isinstance(patterns, dict):
-                several += [p for p in patterns.values() if isinstance(p, dict)]
+                several += [p for p in patterns.values() if p is not False]
             if extra or not several:
                 several.append(extra)
             if len(several) > 1:
@@ -817,6 +909,7 @@ class Models:
                 shape.label,
                 shape.extra,
                 shape.open,
+                set(shape.loose),
             )
             if tagged:
                 self._tag(shape, last or ref)
@@ -840,8 +933,7 @@ class Models:
                 else {},
             )
         )
-        for part in _list(schema, "anyOf"):
-            shape.add(self.shape(part, seen), optional=True)
+        shape.add_alternatives([self.shape(p, seen) for p in _list(schema, "anyOf")])
         members = _list(schema, "oneOf")
         refs = [p["$ref"] for p in members if isinstance(p, dict) and (
             isinstance(p.get("$ref"), str)
@@ -853,12 +945,11 @@ class Models:
             if isinstance(part, dict) and part.get("$ref") in refs:
                 # The property may belong to the object around the variants.
                 self._tag(variant, self._last(part["$ref"]), shape.properties)
-        variants = [v for v in variants if v.properties or v.variants]
-        if len(variants) > 1 and not shape.variants:
-            shape.variants = variants
+        full = [v for v in variants if v.properties or v.variants]
+        if len(full) > 1 and not shape.variants:
+            shape.variants = full
         else:
-            for variant in variants:
-                shape.add(variant, optional=True)
+            shape.add_alternatives(variants)
         return shape
 
     def _tag(self, shape: Shape, ref: str, around: Optional[Json] = None) -> None:
