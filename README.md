@@ -123,13 +123,9 @@ Petstore.
 
 ## Documentation
 
-Start with [Getting started](https://github.com/juando-martin/wirecall/blob/main/docs/getting-started.rst). To read all the guides and
-the API reference in a browser, use [uv](https://docs.astral.sh/uv/):
-
-```shell
-uv sync --all-extras
-uv run python tools/docs.py serve   # http://127.0.0.1:8000
-```
+The guides and the API reference are at <https://juando-martin.github.io/wirecall/>.
+Start with [Getting started](https://juando-martin.github.io/wirecall/getting-started.html).
+The site follows the `main` branch, so it can be ahead of the latest release.
 
 [DESIGN.md](https://github.com/juando-martin/wirecall/blob/main/DESIGN.md) explains how the library works and why.
 
@@ -142,7 +138,8 @@ the changes. The library is synchronous; async clients and pagination are planne
 ## Development
 
 ```shell
-uv sync --all-extras
+uv sync --all-extras                          # needs uv, https://docs.astral.sh/uv/
+uv run python tools/docs.py serve             # read the documentation locally
 uv run python tools/check.py                  # lint, types, tests and docs
 uv run python tools/check.py --all-pythons    # also test on Python 3.11 to 3.14
 uv run python tools/check.py --petstore       # also test against a real server
