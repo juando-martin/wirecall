@@ -1,5 +1,13 @@
 # Changes
 
+## 0.2.1 (2026-12-19)
+
+- A synchronous stream that has failed keeps raising `TransportError` if you go on
+  reading. Before, the first error was raised, but the next read looked like the normal
+  end of the data, also after the `DecodeError` of a bad item. This concerns `Stream`,
+  `Lines`, `ByteStream`, `TextStream`, `iter_bytes()` and `iter_lines()`. Async streams
+  already worked this way.
+
 ## 0.2.0 (2026-12-19)
 
 - `AsyncClient` and `AsyncService`, for endpoints written with `async def`. Retries,

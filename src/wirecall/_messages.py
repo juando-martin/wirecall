@@ -12,6 +12,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Generator,
     Iterable,
     Iterator,
 )
@@ -371,6 +372,13 @@ class BaseResponse(BodyReader):
         """The URL that answered, after any redirects."""
         return self.request.url
 
+    def _interrupted(self) -> TransportError:
+        """Return the error for reading on after a stream has failed."""
+        return TransportError(
+            f"{self.describe()}: the stream was interrupted before its end, so it "
+            f"cannot go on"
+        )
+
     def describe(self) -> str:
         """Return the method and the URL, with secrets hidden."""
         return self.request.describe()
@@ -587,7 +595,11 @@ class Response(BaseResponse):
             yield piece
 
     def _decoded(self, decoder: Decoder[T]) -> Iterator[T]:
-        """Yield the items that a decoder makes of the rest of the body."""
+        """Return the items that a decoder makes of the rest of the body."""
+        return Items(self, self._decode(decoder))
+
+    def _decode(self, decoder: Decoder[T]) -> Generator[T, None, None]:
+        """Yield the items for `_decoded`."""
         try:
             for piece in self._pieces():
                 yield from decoder.feed(piece)
@@ -764,6 +776,39 @@ class AsyncResponse(BaseResponse):
         await self.close()
 
 
+class Items(Iterator[T]):
+    """The items of a body, as they arrive, for synchronous clients.
+
+    A generator alone is not enough. After an error it only stops, and a body that
+    was cut off would look complete.
+
+    Args:
+        response: The response that the items come from.
+        items: Makes the items.
+    """
+
+    def __init__(self, response: Response, items: Generator[T, None, None]) -> None:
+        self._response = response
+        self._items = items
+        self._failed = False
+
+    def __next__(self) -> T:
+        if self._failed:
+            raise self._response._interrupted()
+        try:
+            return next(self._items)
+        except StopIteration:
+            raise
+        except BaseException:
+            self._failed = True
+            raise
+
+    def close(self) -> None:
+        """Stop, so that further iteration ends at once."""
+        self._failed = False
+        self._items.close()
+
+
 class AsyncItems(AsyncIterator[T]):
     """The items that a decoder makes of a body, as they arrive.
 
@@ -785,11 +830,7 @@ class AsyncItems(AsyncIterator[T]):
 
     async def __anext__(self) -> T:
         if self._failed:
-            # It must not look like the end of the body.
-            raise TransportError(
-                f"{self._response.describe()}: the stream was interrupted before its "
-                f"end, so it cannot go on"
-            )
+            raise self._response._interrupted()
         try:
             while True:
                 for item in self._ready:

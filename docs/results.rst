@@ -75,5 +75,5 @@ A stream holds its connection until it is exhausted or closed, so use it in a
 
 ``response`` has the status and the headers of a stream.
 
-If the connection breaks, the stream raises `wirecall.TransportError`. It never
-looks like a normal end.
+If the connection breaks, the stream raises `wirecall.TransportError`, and raises it again
+if you go on reading. It never looks like a normal end.

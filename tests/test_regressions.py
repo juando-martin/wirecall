@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Juan Domingo Martín
-"""Bugs that a code review found in version 0.1.1, one or more tests for each."""
+"""Bugs of published versions, one or more tests for each.
+
+Most were found in a code review of 0.1.1.
+"""
 
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ from wirecall import (
     BearerAuth,
     Body,
     BodyParam,
+    ByteStream,
     Client,
     Converter,
     DeadlineExceeded,
@@ -49,6 +53,7 @@ from wirecall import (
     Header,
     Headers,
     JsonObject,
+    Lines,
     NotFound,
     PathParam,
     RedirectError,
@@ -66,7 +71,7 @@ from wirecall import (
     service,
 )
 from wirecall.pydantic import PydanticConverter
-from wirecall.testing import MockResponse, ScriptServer
+from wirecall.testing import MockResponse, MockTransport, ScriptServer
 
 BASE = "https://api.example.com"
 BOTH = pytest.mark.parametrize("converter", [Converter(), PydanticConverter()], ids=["builtin", "pydantic"])
@@ -545,3 +550,101 @@ def test_required_initvar_is_reported_early():
     assert converter.unstructure(NeedsMore(1, 2)) == {"a": 1}
     converter.check(HasDefault)
     assert converter.structure({"a": 1}, HasDefault) == HasDefault(1)
+
+
+# -- 0.2.1: a broken stream looked finished after its first error -----------------
+
+
+class Streams(Client):
+    @GET("/x")
+    def lines(self) -> Lines: ...
+
+    @GET("/x")
+    def data(self) -> Stream[bytes]: ...
+
+    @GET("/x")
+    def text(self) -> Stream[str]: ...
+
+    @GET("/x")
+    def numbers(self) -> Stream[int]: ...
+
+    @GET("/x")
+    def byte_file(self) -> ByteStream: ...
+
+    @GET("/x")
+    def text_file(self) -> TextStream: ...
+
+    @GET("/x", stream=True)
+    def response(self) -> Response: ...
+
+
+def broken_streams(*pieces):
+    mock = MockTransport()
+    mock.on("GET", "/x", content=[*pieces])
+    return Streams("https://api.example.com", transport=mock)
+
+
+BROKEN_READS = {
+    "lines": lambda api: api.lines().__next__,
+    "data": lambda api: api.data().__next__,
+    "text": lambda api: api.text().__next__,
+    "numbers": lambda api: api.numbers().__next__,
+    "iter_bytes": lambda api: api.response().iter_bytes().__next__,
+    "iter_lines": lambda api: api.response().iter_lines().__next__,
+    "byte_file.read": lambda api: api.byte_file().read,
+    "byte_file.readline": lambda api: api.byte_file().readline,
+    "text_file.read": lambda api: api.text_file().read,
+    "text_file.readline": lambda api: api.text_file().readline,
+}
+
+
+@pytest.mark.parametrize("name", BROKEN_READS)
+def test_broken_stream_never_looks_finished(name):
+    read = BROKEN_READS[name](broken_streams(b"1\n", TransportError("cut off")))
+    if not name.endswith(".read"):
+        assert read() in ("1", b"1\n", "1\n", 1)
+    with pytest.raises(TransportError, match="cut off"):
+        read()
+    for _ in range(3):
+        with pytest.raises(TransportError):
+            read()
+
+
+def test_bad_item_does_not_look_like_the_end():
+    numbers = broken_streams(b"1\nx\n3\n").numbers()
+    assert next(numbers) == 1
+    with pytest.raises(DecodeError):
+        next(numbers)
+    for _ in range(2):
+        with pytest.raises(TransportError, match="interrupted before its end"):
+            next(numbers)
+
+
+def test_real_or_explicit_end_of_a_stream_is_not_an_error():
+    for name in ("lines", "data", "text", "numbers"):
+        whole = getattr(broken_streams(b"1\n", b"2\n"), name)()
+        assert len(list(whole)) == 2
+        assert list(whole) == list(whole) == []
+        with getattr(broken_streams(b"1\n", b"2\n"), name)() as closed:
+            next(closed)
+        assert list(closed) == []
+        with getattr(broken_streams(b"1\n", TransportError("cut off")), name)() as broken:
+            next(broken)
+            with pytest.raises(TransportError):
+                next(broken)
+        assert list(broken) == []
+    pieces = broken_streams(b"1\n").response().iter_bytes()
+    assert list(pieces) == [b"1\n"] and list(pieces) == []
+
+
+def test_stream_made_by_a_custom_reader_remembers_its_error():
+    def items():
+        yield 1
+        raise ValueError("bad")
+
+    stream = Stream(Response(200), items())
+    assert next(stream) == 1
+    with pytest.raises(ValueError, match="bad"):
+        next(stream)
+    with pytest.raises(TransportError, match="interrupted"):
+        next(stream)

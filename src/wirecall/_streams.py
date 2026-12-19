@@ -25,6 +25,10 @@ class Stream(Iterator[T], Generic[T]):
         items: The items made from the body of the response.
     """
 
+    # Set here too, for subclasses that do not call __init__().
+    _closed = False
+    _failed = False
+
     def __init__(self, response: Response, items: Iterator[T]) -> None:
         self._response = response
         self._items = items
@@ -38,14 +42,26 @@ class Stream(Iterator[T], Generic[T]):
         return self
 
     def __next__(self) -> T:
+        if self._failed:
+            # It must not look like the end of the body.
+            raise self._response._interrupted()
+        if self._closed:
+            raise StopIteration
         try:
             return next(self._items)
-        except BaseException:
+        except StopIteration:
             self.close()
+            raise
+        except BaseException:
+            try:
+                self.close()
+            finally:
+                self._failed = True
             raise
 
     def close(self) -> None:
         """Close the connection. Further iteration stops at once."""
+        self._closed, self._failed = True, False
         close = getattr(self._items, "close", None)
         if close is not None:
             close()

@@ -51,8 +51,8 @@ with api.logs.tail() as lines:
 - **Prompt delivery.** `Lines` and `Stream[Model]` yield each line as soon as it has arrived in full. They never wait for a buffer to fill, which live logs depend on.
 - **`chunk_size` is a maximum.** `Stream[bytes]` and `Stream[str]` yield whatever has arrived, up to that size, and never an empty chunk. `Stream[str]` never splits a character between chunks.
 - **Line endings.** `Lines` and `Stream[Model]` split on `\n` and `\r\n` only, and strip them, even when `\r\n` arrives in two pieces. `str.splitlines()` is not used, because it also splits on characters such as U+2028, which may appear inside JSON strings. A last line without a line ending is still yielded. `TextStream` also does not split on a lone `\r`, but it keeps line endings, as files do.
-- **Broken connections.** A stream cut off before the end of the body raises `TransportError`; it never looks like a normal end. Lines completed before the break are yielded first, and a partial last line is discarded.
-- **Bad items.** A line that is not valid JSON or does not fit the model raises `DecodeError` at that item, with its line number, and closes the stream.
+- **Broken connections.** A stream cut off before the end of the body raises `TransportError`; it never looks like a normal end. Lines completed before the break are yielded first, and a partial last line is discarded. Reading on after any error raises `TransportError` again, also in `ByteStream` and `TextStream`, so that code which catches the first one cannot mistake lost data for the end. Only a real end or `close()` ends a stream normally.
+- **Bad items.** A line that is not valid JSON or does not fit the model raises `DecodeError` at that item, with its line number, and closes the stream. The items after it are lost, so reading on raises `TransportError`.
 - **Transfer encoding is invisible.** `Transfer-Encoding: chunked` is decoded by the transport, and its chunk boundaries are not exposed, because proxies may change them.
 
 The read timeout also applies between pieces of a stream. An endpoint that can stay silent for long needs `timeout=(5, None)`.

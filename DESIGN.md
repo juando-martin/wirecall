@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. The final goal is to generate readab
 
 ## Implemented
 
-This is how version 0.2.0 works, and why.
+This is how version 0.2.1 works, and why.
 
 | Document | What it covers |
 | --- | --- |
