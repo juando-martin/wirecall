@@ -372,11 +372,15 @@ class BaseResponse(BodyReader):
         """The URL that answered, after any redirects."""
         return self.request.url
 
-    def _interrupted(self) -> TransportError:
-        """Return the error for reading on after a stream has failed."""
-        return TransportError(
-            f"{self.describe()}: the stream was interrupted before its end, so it "
-            f"cannot go on"
+    def _interrupted(self) -> RuntimeError:
+        """Return the error for reading on after a stream has failed.
+
+        It is not a `TransportError`, or a loop that catches those and reads on would
+        never end.
+        """
+        return RuntimeError(
+            f"{self.describe()}: the stream failed before its end and cannot go on; "
+            f"open a new one"
         )
 
     def describe(self) -> str:

@@ -243,7 +243,7 @@ def test_ndjson(mock):
     assert [next(pets), next(pets)] == [Pet(1), Pet(2)]
     with pytest.raises(DecodeError, match=r"Api\.get: line 4: Pet\.id"):
         next(pets)
-    with pytest.raises(TransportError, match="interrupted"):
+    with pytest.raises(RuntimeError, match="open a new one"):
         next(pets)  # the last pet is lost, so this is not the end
 
 

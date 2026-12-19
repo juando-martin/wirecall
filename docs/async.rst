@@ -101,7 +101,7 @@ Declare a stream with a plain ``def`` that returns an `wirecall.AsyncStream` or
 - ``none_on`` and `wirecall.WithResponse` do not work with streams. Catch
   `wirecall.NotFound`, and use ``events.response``.
 - A stream cannot go on after an error, as in synchronous clients, or after a timeout inside
-  it. The next item then raises `wirecall.TransportError`. To notice a silent server, use the read timeout.
+  it. Asking for the next item then raises a `RuntimeError`, so open a new stream. To notice a silent server, use the read timeout.
 - A deadline covers the time from entering the block until the response starts.
 - ``async with api.stream("GET", "/log", returns=AsyncLines) as log`` opens a stream
   without declaring an endpoint.

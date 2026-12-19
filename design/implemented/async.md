@@ -91,8 +91,8 @@ That is why async clients have no generator endpoints.
   unopened `AsyncResponse` raises one for every attribute, and becomes the real response
   when it is entered.
 - **An interrupted stream cannot go on.** After an error, a timeout or a cancellation inside
-  `anext()`, the next one raises `TransportError`, so that lost data does not look like the
-  end.
+  `anext()`, the next one raises a `RuntimeError`, as in [sync streams](results.md#streaming-rules),
+  so that lost data does not look like the end.
 - `await api.send(request, stream=True)` is the low-level way. It returns an open response,
   which the caller must close.
 - **No async generators.** `AsyncItems` is a class with `__anext__`, because Python finishes

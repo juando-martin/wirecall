@@ -606,8 +606,22 @@ def test_broken_stream_never_looks_finished(name):
     with pytest.raises(TransportError, match="cut off"):
         read()
     for _ in range(3):
-        with pytest.raises(TransportError):
+        with pytest.raises(RuntimeError, match="open a new one"):
             read()
+
+
+@pytest.mark.parametrize("name", BROKEN_READS)
+def test_loop_that_catches_stream_errors_ends(name):
+    """It must neither run forever nor take lost data for complete data."""
+    read = BROKEN_READS[name](broken_streams(b"1\n", TransportError("cut off")))
+    errors = 0
+    with pytest.raises(RuntimeError, match="open a new one"):
+        while errors < 100:
+            try:
+                read()
+            except TransportError:
+                errors += 1
+    assert errors == 1
 
 
 def test_bad_item_does_not_look_like_the_end():
@@ -616,7 +630,7 @@ def test_bad_item_does_not_look_like_the_end():
     with pytest.raises(DecodeError):
         next(numbers)
     for _ in range(2):
-        with pytest.raises(TransportError, match="interrupted before its end"):
+        with pytest.raises(RuntimeError, match="open a new one"):
             next(numbers)
 
 
@@ -646,5 +660,5 @@ def test_stream_made_by_a_custom_reader_remembers_its_error():
     assert next(stream) == 1
     with pytest.raises(ValueError, match="bad"):
         next(stream)
-    with pytest.raises(TransportError, match="interrupted"):
+    with pytest.raises(RuntimeError, match="open a new one"):
         next(stream)

@@ -1205,11 +1205,40 @@ def test_interrupted_stream_does_not_look_finished():
                                 while True:
                                     await anext(items)
                         for _ in range(2):
-                            with pytest.raises(TransportError):
+                            with pytest.raises(RuntimeError, match="open a new one"):
                                 await anext(items)
                     release.set()
                 # An explicit end is not an error.
                 assert [line async for line in lines] == []
+
+    go(main)
+
+
+@pytest.mark.parametrize("kind", ["events", "lines", "iter_bytes", "iter_lines"])
+def test_loop_that_catches_stream_errors_ends(mock, kind):
+    class Broken(AsyncClient):
+        @GET("/x")
+        def events(self) -> AsyncStream[int]: ...
+
+        @GET("/x")
+        def lines(self) -> AsyncLines: ...
+
+        @GET("/x", stream=True)
+        def raw(self) -> AsyncResponse: ...
+
+    mock.on("GET", "/x", content=[b"1\n", TransportError("cut off")])
+
+    async def main():
+        api, errors = Broken(BASE, transport=mock), 0
+        async with getattr(api, kind, api.raw)() as opened:
+            items = getattr(opened, kind)() if kind.startswith("iter") else opened
+            with pytest.raises(RuntimeError, match="open a new one"):
+                while errors < 100:
+                    try:
+                        await anext(items)
+                    except TransportError:
+                        errors += 1
+        assert errors == 1
 
     go(main)
 
