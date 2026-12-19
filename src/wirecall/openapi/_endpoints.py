@@ -493,9 +493,10 @@ class Endpoints:
 
     def _note_login(self, operation: Operation) -> None:
         """Note an operation that takes other credentials than the rest."""
-        usual = {n for s in _list(self.definition.root, "security") for n in s}
+        usual = [set(need) for need in _list(self.definition.root, "security")]
         own = [list(need) for need in _list(operation.data, "security")]
-        if usual and own and not any(set(need) <= usual for need in own):
+        fits = any(set(need) <= login for need in own for login in usual)
+        if any(usual) and own and not fits:
             names = " or ".join(" and ".join(need) for need in own)
             self.notes.add(
                 "endpoint with other credentials", f"{operation.place}: {names}"
@@ -638,6 +639,8 @@ class Endpoints:
         where = f"{operation.place} {wire}"
         hint = pascal(ref.rpartition("/")[2] if ref else wire)
         tp = as_text(self.models.type(data.get("schema"), hint, SENT, where=where))
+        if data.get("style", "simple") != "simple":
+            self.notes.add("path parameter in a special style, now plain", where)
         if not tp.simple:
             if data and tp.kind != "any":
                 self.notes.add("path parameter that is not a single value", where)
@@ -750,6 +753,10 @@ class Endpoints:
             files = bare.startswith("multipart")
             shape = self.models.shape(schema)
             self.models.note_unknown(shape, operation.place)
+            self.models.note_extra(shape, operation.place)
+            if not needed and shape.required:
+                what = "optional body, which its fields make necessary"
+                self.notes.add(what, operation.place)
             if shape.variants:
                 for variant in shape.variants:
                     shape.add(replace(variant, variants=[]), optional=True)
@@ -808,6 +815,10 @@ class Endpoints:
         if isinstance(schema, dict) and not options and _is_inline(schema):
             shape = self.models.shape(schema)
             self.models.note_unknown(shape, operation.place)
+            self.models.note_extra(shape, operation.place)
+            if not needed and shape.required:
+                what = "optional body, which its fields make necessary"
+                self.notes.add(what, operation.place)
             found = [
                 self._key(wire, prop, wire in shape.required, base, taken)
                 for wire, prop in shape.properties.items()

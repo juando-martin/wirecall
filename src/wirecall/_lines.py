@@ -38,6 +38,8 @@ class BytePieces:
     """
 
     def __init__(self, size: Optional[int]) -> None:
+        if size is not None and size < 0:
+            raise ValueError("the chunk size cannot be negative")
         self._size = size
 
     def feed(self, piece: bytes) -> Iterator[bytes]:
@@ -115,15 +117,18 @@ class LineSplitter:
         first, *others = piece.split(b"\n")
         self._pending.append(first)
         self._size += len(first)
-        self._check(self._size)
-        if others:
-            yield self._text(b"".join(self._pending).removesuffix(b"\r"))
-            for line in others[:-1]:
-                self._check(len(line))
-                yield self._text(line.removesuffix(b"\r"))
-            self._pending = [others[-1]]
-            self._size = len(others[-1])
-            self._check(self._size)
+        if not others:
+            # The \r may belong to the ending, which does not count.
+            self._check(self._size - first.endswith(b"\r"))
+            return
+        for line in (b"".join(self._pending), *others[:-1]):
+            line = line.removesuffix(b"\r")
+            self._check(len(line))
+            yield self._text(line)
+        last = others[-1]
+        self._pending = [last]
+        self._size = len(last)
+        self._check(self._size - last.endswith(b"\r"))
 
     def _check(self, length: int) -> None:
         """Raise if a line is too long."""
@@ -132,4 +137,8 @@ class LineSplitter:
 
     def _text(self, line: bytes) -> str:
         """Decode a whole line."""
-        return line.decode(self._charset, errors="replace")
+        text = line.decode(self._charset, errors="replace")
+        if self._charset == "utf-8-sig":
+            # Only the start of the body can have a byte order mark.
+            self._charset = "utf-8"
+        return text

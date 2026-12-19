@@ -8,7 +8,7 @@ load it.
 
 from __future__ import annotations
 
-import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Union
@@ -160,9 +160,11 @@ def _write(result: Generated, folder: Path) -> None:
         folder.mkdir(parents=True, exist_ok=True)
         for name in result.changed:
             # Replaced in one step, so that a failure leaves no half file.
-            temporary = folder / f".{name}.{os.getpid()}.tmp"
+            temporary = folder / f".{name}.{secrets.token_hex(8)}.tmp"
             try:
-                temporary.write_text(result.files[name], "utf-8", newline="\n")
+                # Only a new file, so that a link put there leads nowhere.
+                with temporary.open("x", encoding="utf-8", newline="\n") as file:
+                    file.write(result.files[name])
                 temporary.replace(folder / name)
             finally:
                 temporary.unlink(missing_ok=True)

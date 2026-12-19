@@ -215,6 +215,11 @@ def literal_tags(tp: Any, wire_name: Any) -> dict[str, frozenset[Any]]:
     return _tags(tp, wire_name, only=False)
 
 
+def tag_of(value: Any) -> tuple[type, Any]:
+    """Return a value that differs for ``1`` and ``True``, which are equal."""
+    return type(value), value
+
+
 def closed_tags(tp: Any, wire_name: Any) -> frozenset[str]:
     """Return the keys of a model that accept nothing but their literals."""
     return frozenset(_tags(tp, wire_name, only=True))
@@ -227,7 +232,7 @@ def _tags(tp: Any, wire_name: Any, only: bool) -> dict[str, frozenset[Any]]:
         if only and typing.get_origin(strip(bare_key_type(hint))) is not typing.Literal:
             continue
         values = [
-            value.value if isinstance(value, enum.Enum) else value
+            tag_of(value.value if isinstance(value, enum.Enum) else value)
             for member in members(bare_key_type(hint))
             if typing.get_origin(strip(member)) is typing.Literal
             for value in typing.get_args(strip(member))
@@ -277,9 +282,15 @@ def model_keys(tp: Any, wire_name: Any) -> tuple[frozenset[str], dict[str, Any]]
         keys = {pydantic_keys(n, f)[0]: f for n, f in tp.model_fields.items()}
         required = {key for key, f in keys.items() if f.is_required()}
         return frozenset(required), {key: f.annotation for key, f in keys.items()}
-    if typing.is_typeddict(tp):
-        hints = typing.get_type_hints(tp, include_extras=True)
-        return frozenset(k for k, h in hints.items() if _is_required(tp, k, h)), hints
+    base = typing.get_origin(tp) or tp
+    if typing.is_typeddict(base):
+        values = typevar_values(tp, base)
+        hints = {
+            key: substitute(hint, values)
+            for key, hint in typing.get_type_hints(base, include_extras=True).items()
+        }
+        required = {k for k, hint in hints.items() if _is_required(base, k, hint)}
+        return frozenset(required), hints
     model = build_model(tp, wire_name)
     return (
         frozenset(f.key for f in model.fields if f.required),

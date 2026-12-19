@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any, Optional
 from urllib.parse import unquote
@@ -70,8 +71,12 @@ def read_data(path: Path) -> Any:
     except (OSError, UnicodeDecodeError) as error:
         raise GenerateError(f"cannot read {path}: {error}") from None
     try:
-        if path.suffix.lower() == ".json" or text.lstrip().startswith("{"):
+        if path.suffix.lower() == ".json":
             return json.loads(text)
+        if text.lstrip().startswith("{"):
+            # JSON under another name, or YAML that looks like it.
+            with suppress(ValueError):
+                return json.loads(text)
         import yaml
 
         return yaml.load(text, _yaml_loader())
@@ -159,6 +164,7 @@ class Definition:
         self._folder = self._main.parent
         self._files: dict[str, Any] = {"": self._read(path, "")}
         self._targets: dict[str, Any] = {}
+        self._merged: dict[int, Json] = {}
         self.root = self._files[""]
         self._check()
 
@@ -273,6 +279,20 @@ class Definition:
         self._files[name] = self._read(path, name)
         return self._files[name]
 
+    def _whole(self, node: Any) -> Any:
+        """Turn a reference with a schema next to it into ``allOf``.
+
+        Following the reference alone would lose the rest.
+        """
+        if not isinstance(node, dict) or not isinstance(node.get("$ref"), str):
+            return node
+        if not node.keys() & {"properties", "allOf", "oneOf", "anyOf"}:
+            return node
+        if id(node) not in self._merged:
+            rest = {key: value for key, value in node.items() if key != "$ref"}
+            self._merged[id(node)] = {"allOf": [{"$ref": node["$ref"]}, rest]}
+        return self._merged[id(node)]
+
     def follow(self, node: Any, where: str = "") -> tuple[Json, Optional[str]]:
         """Follow references up to an object.
 
@@ -288,7 +308,7 @@ class Definition:
                 node = None
                 break
             seen.add(ref)
-            node = self.target(ref)
+            node = self._whole(self.target(ref))
         if not isinstance(node, dict):
             if last is not None:
                 self.notes.add("reference that leads nowhere", f"{where} {last}")

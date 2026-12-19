@@ -39,8 +39,13 @@ REDIRECTS = frozenset({301, 302, 303, 307, 308})
 ResendTo = Union[Collection[str], Callable[[str], bool]]
 """Origins that may receive a body again, or a function that judges a URL."""
 
-_SAFE_HEADERS = frozenset({"accept", "range", "if-range", "user-agent"})
-_SAFE_PREFIXES = ("accept-", "content-")
+# By name, because an API may call its key Content-Api-Key.
+_SAFE_HEADERS = frozenset(
+    "accept accept-charset accept-datetime accept-encoding accept-language range "
+    "if-range user-agent content-digest content-disposition content-encoding "
+    "content-language content-length content-location content-md5 content-range "
+    "content-type".split()
+)
 
 
 @dataclass(frozen=True)
@@ -66,8 +71,7 @@ class _Attempt:
 
 def is_safe_header(name: str) -> bool:
     """Tell whether a header may go to an origin that is not the API's."""
-    name = name.lower()
-    return name in _SAFE_HEADERS or name.startswith(_SAFE_PREFIXES)
+    return name.lower() in _SAFE_HEADERS
 
 
 def check_origin(origin: str) -> str:

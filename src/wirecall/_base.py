@@ -145,9 +145,9 @@ class service(Generic[ServiceT]):
         attached._prefix = join_path(instance._prefix, self.cls._path)
         attached.client = instance.client
         attached.__init__()  # type: ignore[misc]
-        # The instance attribute hides this descriptor from now on.
-        instance.__dict__[self._name] = attached
-        return attached
+        # The instance attribute hides this descriptor from now on. If another thread
+        # was faster, its service counts.
+        return instance.__dict__.setdefault(self._name, attached)
 
 
 class BaseService:

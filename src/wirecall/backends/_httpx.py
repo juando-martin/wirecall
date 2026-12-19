@@ -241,6 +241,20 @@ def _lift(
     return lambda: timeouts.update(read=later)
 
 
+def _shorten(timeouts: dict[str, Optional[float]]) -> Callable[[float], None]:
+    """Return a function that limits the wait for the body to the time left.
+
+    The time that the headers took is gone then. Like the function of `_lift`, it
+    works until the body is first read.
+    """
+
+    def shorten(left: float) -> None:
+        read = timeouts["read"]
+        timeouts["read"] = left if read is None else min(read, left)
+
+    return shorten
+
+
 def _client_settings(
     verify: Union[bool, ssl.SSLContext],
     proxy: Optional[str],
@@ -319,6 +333,7 @@ class HttpxTransport:
             close=lambda: self._release(answer),
         )
         response._lift_timeout = _lift(request, timeouts)
+        response._shorten_timeout = _shorten(timeouts)
         return response
 
     def _body(self, answer: httpx2.Response, request: Request) -> Iterator[bytes]:
@@ -455,6 +470,7 @@ class AsyncHttpxTransport:
             close=lambda: self._release(answer),
         )
         response._lift_timeout = _lift(request, timeouts)
+        response._shorten_timeout = _shorten(timeouts)
         return response
 
     async def _body(

@@ -385,15 +385,16 @@ def read_request(connection: socket.socket) -> bytes:
             return data
         data += piece
     head, _, body = data.partition(b"\r\n\r\n")
-    fields = head.lower()
-    if b"transfer-encoding: chunked" in fields:
+    lines = [line.partition(b":") for line in head.lower().split(b"\r\n")[1:]]
+    fields = {name.strip(): value.strip() for name, _, value in lines}
+    if fields.get(b"transfer-encoding") == b"chunked":
         while not body.endswith(b"0\r\n\r\n"):
             piece = connection.recv(65536)
             if not piece:
                 break
             body += piece
-    elif b"content-length:" in fields:
-        size = int(fields.split(b"content-length:")[1].split(b"\r\n")[0])
+    elif b"content-length" in fields:
+        size = int(fields[b"content-length"])
         while len(body) < size:
             piece = connection.recv(65536)
             if not piece:

@@ -595,6 +595,11 @@ class JsonBody(BodyParam):
 
     def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
         """Check that the type can be sent."""
+        if self.embed and self.content_type:
+            raise TypeError(
+                f"the body parameter {param.name!r} is embedded, so it cannot have a "
+                f"media type of its own"
+            )
         check = getattr(converter, "check_send", None)
         if check is not None:
             check(param.type)

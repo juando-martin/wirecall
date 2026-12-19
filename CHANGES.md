@@ -20,6 +20,23 @@
 - `Json[str]` and `Json[bytes]` send and read JSON, where the plain types are raw. `JsonBody`
   is their marker.
 - `Upload` is the type of what a file parameter accepts.
+- After a redirect to another origin, only the known `Content-*` and `Accept-*` headers are
+  kept. Before, a header such as `Content-Api-Key` went to the other server too.
+- Unions inside unions are read quickly. The time doubled with each level.
+- Reading a body gets only what is left of the deadline after the headers, not all of it again.
+- Two parameters for one placeholder or one key of the body are an error when the class is
+  created, and so is a media type for an embedded body. Before, one of them was ignored.
+- `Converter` reads generic `TypedDict` classes, tells `Literal[1]` from `Literal[True]`,
+  and tries the other members of a union, such as a `dict`, if the model of the tag does not fit.
+- If the data does not have the tag of a union, a required field that only one model has
+  decides. Before, the data was rejected.
+- Two keys of a `dict` that become the same, such as `"1"` and `"01"` as `int`, are an error.
+  Before, the last one won.
+- All the digits of a `Decimal` that pydantic reads through an `AliasPath` are kept.
+- Threads that use a service for the first time at once get the same object.
+- A line as long as `max_line_length` may end with `\r\n`, and a negative chunk size is an error.
+- `assert_same_api` compares what iterators yield, and `read_request` does not take
+  `X-Content-Length` for `Content-Length`.
 
 ## 0.2.1 (2026-12-19)
 

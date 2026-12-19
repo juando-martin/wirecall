@@ -52,6 +52,12 @@ _FORMATS = {
 }
 _CODE = {"datetime": "dt.datetime", "date": "dt.date", "time": "dt.time"}
 
+#: The types of JSON for the values of Python.
+_KINDS = {
+    "str": "string", "bool": "boolean", "int": "integer", "float": "number",
+    "list": "array", "dict": "object",
+}  # fmt: skip
+
 _MANY_VALUES = 6
 
 #: Many times more than the largest real definitions need.
@@ -131,6 +137,7 @@ class Shape:
         variants: The shapes of a ``oneOf`` next to the properties.
         label: A name for it, if it is a variant.
         extra: Whether it describes other keys too.
+        open: Whether it says that other keys are allowed, but not what they are.
     """
 
     properties: dict[str, Any] = field(default_factory=dict)
@@ -138,6 +145,7 @@ class Shape:
     variants: list[Shape] = field(default_factory=list)
     label: str = ""
     extra: bool = False
+    open: bool = False
 
     def add(self, other: Shape, *, optional: bool = False) -> None:
         """Add the properties of another shape, which may refine the own ones."""
@@ -146,6 +154,7 @@ class Shape:
                 schema = _refine(self.properties[name], schema)
             self.properties[name] = schema
         self.extra = self.extra or other.extra
+        self.open = self.open or other.open
         if not optional:
             self.required.update(other.required)
         if other.variants:
@@ -170,6 +179,11 @@ def _refine(first: Any, second: Any) -> Any:
         return first if second is True else second
     if not second.keys() & _SHAPE:
         return {**first, **second}
+    ours, theirs = first.get("enum"), second.get("enum")
+    if isinstance(ours, list) and isinstance(theirs, list):
+        both = [value for value in theirs if value in ours]
+        if both and both != theirs:
+            return type(second)({**second, "enum": both})
     if second.keys() & {"properties", "allOf"} and first.keys() & {
         "properties",
         "allOf",
@@ -261,6 +275,8 @@ class Models:
         self._owner: Optional[str] = None
         self._place = (10**9, 0)
         self._steps = 0
+        self._circles = 0
+        self._shapes: dict[str, Shape] = {}
         self._name_components()
         self.camel = self._is_camel()
 
@@ -496,9 +512,15 @@ class Models:
         if kind == "object":
             extra = schema.get("additionalProperties")
             patterns = schema.get("patternProperties")
-            if not extra and isinstance(patterns, dict):
-                extra = next(iter(patterns.values()), None)
-            value = self.type(extra, f"{hint}Value", way, where=where)
+            several: list[Any] = []
+            if isinstance(patterns, dict):
+                several += [p for p in patterns.values() if isinstance(p, dict)]
+            if extra or not several:
+                several.append(extra)
+            if len(several) > 1:
+                value = self._union(several, f"{hint}Value", way, False, False, where)
+            else:
+                value = self.type(several[0], f"{hint}Value", way, where=where)
             return Type(f"Dict[str, {value.optional}]", "dict", item=value)
         if kind == "string":
             return self._string(schema, files)
@@ -537,12 +559,14 @@ class Models:
                 value = int(value)
             if not isinstance(value, (str, int)):
                 # Literal knows no floats, lists or objects.
-                kind = {"float": "number", "list": "array", "dict": "object"}.get(
-                    type(value).__name__
-                )
-                return replace(
-                    self._plain({}, kind, hint, way, False, where), null=null
-                )
+                kinds = {_KINDS.get(type(v).__name__) for v in values if v is not None}
+                if "number" in kinds:
+                    kinds.discard("integer")
+                parts = [
+                    self._plain({}, name, hint, way, False, where)
+                    for name in sorted(kinds, key=str)
+                ]
+                return replace(self._join(parts, hint, way), null=null)
             kept.setdefault((type(value), value), value)
         if not kept:
             return ANY
@@ -774,9 +798,17 @@ class Models:
             ref = schema["$ref"]
             if ref in seen:
                 self.notes.add("model that contains itself with allOf", ref)
+                self._circles += 1
                 return shape
             target, last = self.definition.follow(schema, ref)
-            shape = self.shape(target, (*seen, ref))
+            known = self._shapes.get(ref)
+            if known is None:
+                circles = self._circles
+                known = self.shape(target, (*seen, ref))
+                if circles == self._circles:
+                    # Inside a circle, it depends on the way that led here.
+                    self._shapes[ref] = known
+            shape = known
             shape.label = pascal((last or ref).rpartition("/")[2])
             shape = Shape(
                 dict(shape.properties),
@@ -784,6 +816,7 @@ class Models:
                 list(shape.variants),
                 shape.label,
                 shape.extra,
+                shape.open,
             )
             if tagged:
                 self._tag(shape, last or ref)
@@ -798,6 +831,7 @@ class Models:
         others = [schema.get("additionalProperties")]
         others += patterns.values() if isinstance(patterns, dict) else []
         shape.extra = shape.extra or any(map(_says_something, others))
+        shape.open = shape.open or any(other is True or other == {} for other in others)
         shape.add(
             Shape(
                 dict(own) if isinstance(own, dict) else {},
@@ -950,6 +984,11 @@ class Models:
         doc = docstring(summary, 4, entries=entries, title="Attributes")
         fields = "\n" + "\n".join(lines) + "\n" if lines else ""
         return f"@dataclass(kw_only=True)\nclass {item.name}:\n{doc}{fields}"
+
+    def note_extra(self, shape: Shape, where: str) -> None:
+        """Note that a body may have other keys, which cannot be sent."""
+        if shape.extra or shape.open:
+            self.notes.add("keys that the model does not name, left out", where)
 
     def note_unknown(self, shape: Shape, where: str) -> None:
         """Note the fields that have to be sent, but that nothing describes."""

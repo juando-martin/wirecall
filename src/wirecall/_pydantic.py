@@ -80,6 +80,28 @@ def _to_json(data: Any, types: Iterable[Any]) -> str:
     return json.dumps(data)
 
 
+@dataclasses.dataclass(frozen=True)
+class _Path:
+    """The rest of the way to a value that pydantic reads through an ``AliasPath``."""
+
+    steps: tuple[Any, ...]
+    tp: Any
+
+    def after(self, *steps: Any) -> list[Any]:
+        """Return what is behind a step that may be written in several ways."""
+        if self.steps[0] not in steps:
+            return []
+        return [_Path(self.steps[1:], self.tp)] if self.steps[1:] else [self.tp]
+
+
+def _paths(field: Any) -> Iterator[_Path]:
+    """Yield the paths of a field that lead into nested data."""
+    alias = field.validation_alias
+    for choice in getattr(alias, "choices", [alias]):
+        if steps := getattr(choice, "path", None):
+            yield _Path(tuple(steps), field.annotation)
+
+
 def _flat(types: Iterable[Any]) -> Iterator[Any]:
     """Yield the plain types behind aliases, unions, markers and root models."""
     for tp in types:
@@ -98,6 +120,9 @@ def _item_types(types: list[Any], index: int, size: int) -> list[Any]:
     """Return what the item of an array can be."""
     found: list[Any] = []
     for tp in types:
+        if isinstance(tp, _Path):
+            found += tp.after(index, index - size)
+            continue
         args = typing.get_args(tp)
         if typing.get_origin(tp) not in SEQUENCES or not args:
             continue
@@ -114,12 +139,16 @@ def _value_types(types: list[Any], key: str) -> list[Any]:
     found: list[Any] = []
     for tp in types:
         origin, args = typing.get_origin(tp) or tp, typing.get_args(tp)
-        if origin in MAPPINGS:
+        if isinstance(tp, _Path):
+            found += tp.after(key)
+        elif origin in MAPPINGS:
             found += args[1:]
         elif is_pydantic(tp):
             for name, item in tp.model_fields.items():
                 if key == name or key in pydantic_keys(name, item):
                     found.append(item.annotation)
+                for path in _paths(item):
+                    found += path.after(key)
         elif hasattr(origin, "__required_keys__") or dataclasses.is_dataclass(origin):
             # typing.is_typeddict() does not know those of typing_extensions.
             hint = typing.get_type_hints(origin, include_extras=True).get(key)

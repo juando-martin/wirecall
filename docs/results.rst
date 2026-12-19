@@ -35,7 +35,8 @@ Unions of models
 
 `wirecall.Converter` chooses a member of a union by a field with different ``Literal``
 values, or by a required field that only one model has. A union without either is an
-error when the class is created. With ``Converter(unions="best")``, all the models are
+error when the class is created. If the data does not have the ``Literal`` field, the
+required field decides. With ``Converter(unions="best")``, all the models are
 tried, and the one that declares most of the keys in the data wins.
 
 Missing objects

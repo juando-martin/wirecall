@@ -649,7 +649,8 @@ def _check_opening(opens: bool, result: Any, options: EndpointOptions) -> None:
         raise TypeError(
             "an endpoint that returns AsyncResponse needs `async def`, or stream=True"
         )
-    if opens and options.get("none_on", ()) != ():
+    none_on = options.get("none_on", ())
+    if opens and (isinstance(none_on, int) or len(none_on)):
         raise TypeError(
             "none_on cannot be used with `async with`; catch NotFound around the block"
         )
@@ -677,17 +678,25 @@ def _check_placeholders(
     names: list[str], parameters: list[tuple[ParamInfo, ParamMarker]], path: str
 ) -> None:
     """Check that the path and the path parameters agree."""
-    filled = {
+    filled = [
         marker.name or info.name
         for info, marker in parameters
         if isinstance(marker, PathParam)
-    }
+    ]
+    _check_once(filled, "fill the placeholder")
     missing = [name for name in names if name not in filled]
     if missing:
         raise TypeError(
             f"the path {path!r} needs a parameter for "
             f"{', '.join('{' + name + '}' for name in missing)}"
         )
+
+
+def _check_once(names: list[str], what: str) -> None:
+    """Raise if two parameters have the same name in the request."""
+    for name in names:
+        if names.count(name) > 1:
+            raise TypeError(f"several parameters {what} {name!r}")
 
 
 def _check_bodies(
@@ -715,6 +724,12 @@ def _check_bodies(
     if len(bodies) > 1:
         if any(body.content_type for body in bodies):
             raise TypeError("a raw body cannot be combined with another body")
+        keys = [
+            marker.name or info.wire_name
+            for info, marker in parameters
+            if isinstance(marker, BodyParam)
+        ]
+        _check_once(keys, "have the key")
         return [
             (i, replace(m, embed=True)) if isinstance(m, BodyParam) else (i, m)
             for i, m in parameters

@@ -29,6 +29,7 @@ from ._fields import (
     is_pydantic,
     literal_tags,
     model_keys,
+    tag_of,
 )
 from ._jsonobject import JsonObject
 from ._sentinels import UNSET, Unset
@@ -254,7 +255,10 @@ class BaseConverter:
 
     def load_json(self, raw: bytes, tp: Any) -> Any:
         """Decode JSON, keeping the digits of numbers read as ``Decimal``."""
-        wanted = self._decimals.get(tp)
+        try:
+            wanted = self._decimals.get(tp)
+        except TypeError:  # Annotated with something that has no hash
+            wanted = _mentions_decimal(tp, set())
         if wanted is None:
             wanted = self._decimals[tp] = _mentions_decimal(tp, set())
         if wanted:
@@ -449,11 +453,15 @@ class Converter(BaseConverter):
         if isinstance(obj, JsonObject):
             return self.unstructure(dict(obj), partial=partial)
         if isinstance(obj, Mapping):
-            return {
-                self._key(key): self.unstructure(value, partial=partial)
-                for key, value in obj.items()
-                if value is not UNSET
-            }
+            data = {}
+            for key, value in obj.items():
+                if value is UNSET:
+                    continue
+                name = self._key(key)
+                if name in data:
+                    raise TypeError(f"two keys of a dict are sent as {name!r}")
+                data[name] = self.unstructure(value, partial=partial)
+            return data
         if isinstance(obj, (list, tuple, cabc.Set)):
             if hasattr(obj, "_fields"):
                 raise TypeError(
@@ -624,6 +632,8 @@ class Converter(BaseConverter):
             try:
                 # JSON keys are always text, so numbers are read from it.
                 name = key if args[0] in (str, Any) else self._read(key, args[0], True)
+                if name in result:
+                    raise StructureError("another key has the same value")
                 result[name] = self._read(value, args[1], coerce)
             except StructureError as error:
                 raise error.inside(f"[{key!r}]") from error.__cause__
@@ -633,7 +643,7 @@ class Converter(BaseConverter):
         """Build a ``TypedDict``, and check its required keys."""
         if not isinstance(data, dict):
             raise _mismatch("object", data)
-        required, types = model_keys(typing.get_origin(tp) or tp, self.wire_name)
+        required, types = model_keys(tp, self.wire_name)
         result = {}
         for key, value in data.items():
             if key not in types:
@@ -747,9 +757,10 @@ class Converter(BaseConverter):
             if chosen is not None:
                 try:
                     return self._attempt(data, chosen, coerce)
-                except StructureError:
-                    if wrong is None:
+                except StructureError as error:
+                    if len(options) == len(models) and wrong is None:
                         raise
+                    wrong = wrong or error
             options = [m for m in options if m not in models]
             if self.unions == "best":
                 try:
@@ -804,7 +815,7 @@ class Converter(BaseConverter):
             if strip(option) in (None, NoneType, Unset):
                 continue
             tags = self._literal_tags(option)
-            if _hashable(data[key]) and data[key] in tags.get(key, ()):
+            if _hashable(data[key]) and tag_of(data[key]) in tags.get(key, ()):
                 return self._read(data, option, coerce)
         raise StructureError(f"no model for {data[key]!r}", f".{key}")
 
@@ -836,12 +847,12 @@ class Converter(BaseConverter):
         for key in shared:
             if key in data and _hashable(data[key]):
                 for model in models:
-                    if data[key] in self._literal_tags(model)[key]:
+                    if tag_of(data[key]) in self._literal_tags(model)[key]:
                         if self._all_closed(key, models):
                             return None, model
                         hint = hint or model
-        # A tag that may be missing or have other values proves nothing then.
-        if shared and self._all_closed(shared[0], models):
+        # A tag that is missing or may have other values proves nothing.
+        if any(key in data and self._all_closed(key, models) for key in shared):
             return hint, None
         for model, only in zip(models, self._own_keys(models), strict=True):
             if only and only.issubset(data):
@@ -994,7 +1005,7 @@ class Converter(BaseConverter):
         seen.add(tp)
         name = origin.__name__
         if typing.is_typeddict(origin):
-            keys = model_keys(origin, None)[1]
+            keys = model_keys(tp, None)[1]
             types = {key: bare_key_type(hint) for key, hint in keys.items()}
         elif hasattr(origin, "_fields") and issubclass(origin, tuple):
             raise TypeError(f"{name} is a NamedTuple; register a hook for it")

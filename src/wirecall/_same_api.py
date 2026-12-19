@@ -340,9 +340,13 @@ def _same_parameter(left: Any, right: Any) -> bool:
         return False
     origins = []
     for tp in (left, right):
-        parts = members(strip(without_none(tp)))
-        found = {typing.get_origin(strip(part)) or strip(part) for part in parts}
-        origins.append({_ASYNC_ORIGINS.get(origin, origin) for origin in found})
+        found = set()
+        for part in map(strip, members(strip(without_none(tp)))):
+            origin = typing.get_origin(part) or part
+            # A generator has more arguments, but only the first is the item.
+            items = typing.get_args(part)[:1]
+            found.add((_ASYNC_ORIGINS.get(origin, origin), items))
+        origins.append(found)
     return origins[0] == origins[1] and allows_none(left) == allows_none(right)
 
 

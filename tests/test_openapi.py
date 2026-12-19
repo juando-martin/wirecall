@@ -1159,9 +1159,10 @@ def test_aliases_that_grow(tmp_path):
 
 def test_models_that_grow(make, monkeypatch):
     monkeypatch.setattr("wirecall.openapi._models._MOST_STEPS", 20_000)
-    schemas = {f"A{i}": {"allOf": [ref(f"A{i + 1}"), ref(f"A{i + 1}")]} for i in range(40)}
+    # Everything contains everything else, so each way through it is different.
+    schemas = {f"A{i}": {"allOf": [ref(f"A{j}") for j in range(12) if j != i]} for i in range(12)}
     with pytest.raises(GenerateError, match="entangled"):
-        result_of(make, ref("A0"), {**schemas, "A40": obj(a=INT)})
+        result_of(make, ref("A0"), schemas)
 
 
 def test_none_on_without_a_type(make):

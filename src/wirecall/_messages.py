@@ -231,6 +231,7 @@ class BodyReader:
     _finished: bool
     _deadline: Optional[Deadline]
     _limits: Limits
+    _shorten_timeout: Optional[Callable[[float], None]]
 
     def describe(self) -> str:
         """Return the method and the URL, with secrets hidden."""
@@ -263,6 +264,8 @@ class BodyReader:
                         f"{self.describe()}: the deadline of "
                         f"{self._deadline.seconds:g} s passed while reading the body"
                     )
+                if self._deadline is not None and self._shorten_timeout is not None:
+                    self._shorten_timeout(self._deadline.remaining())
                 try:
                     piece = await self._next_raw()
                 except RequestTimeout as error:
@@ -368,6 +371,7 @@ class BaseResponse(BodyReader):
         self._error_model: Callable[[int], Any] = lambda status: None
         # Set by a transport that had to shorten the read timeout.
         self._lift_timeout: Optional[Callable[[], None]] = None
+        self._shorten_timeout = None
 
     @property
     def url(self) -> str:
