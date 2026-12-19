@@ -1,6 +1,6 @@
 # Changes
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-19)
 
 - `AsyncClient` and `AsyncService`, for endpoints written with `async def`. Retries,
   redirects, authentication and deadlines follow the same rules as in `Client`.
