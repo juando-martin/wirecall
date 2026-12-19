@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Juan Domingo Martín
-"""Three cases written as generators and as plain methods; see design/generators.md."""
+"""Three cases written as generators and as plain methods; see design/implemented/generators.md."""
 
 from dataclasses import dataclass
 from typing import Dict, Generator

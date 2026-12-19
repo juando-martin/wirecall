@@ -1,0 +1,76 @@
+# Decisions and milestones
+
+## Decisions
+
+| Question | Decision | Reason |
+| --- | --- | --- |
+| Package name | `wirecall` | Typed HTTP calls in general, not only REST or stubs. Unregistered on PyPI on Dec 19, 2026. |
+| Class names | No prefix, except `WirecallError` | The module name already qualifies them |
+| Headers sent to another origin | A short list of safe ones | A key can be in a header with any name |
+| Redirects that resend a body to another origin | Error, unless listed in `resend_body_to` | The server chooses the destination, so the author must approve it |
+| Tests that need a server | A scripted local server; no internet | Repeatable, and able to misbehave on purpose |
+| Cookies | Off by default | The jar is shared by all copies of a client |
+| Minimum Python | 3.11 | Required by httpx2 |
+| First backend | `httpx2`, hidden behind `Transport` | Actively released, thread-safe, sync and async; hidden because the httpx project has split and may change again |
+| When checks run | At service class creation, then at client class creation | Whole classes are checked, with type variables and hooks known |
+| New parameter kinds and return types | `ParamMarker` and `Reader` | The core stays small |
+| List query style | Repeated keys, with `QueryParam(style="csv")` | Both are common; the choice belongs to the parameter |
+| What goes into the body | Decided by type, not by HTTP method | One rule for every verb |
+| POST with only simple parameters | Query string | Predictable; `Form[...]` is explicit |
+| Markers | `Form[str]`, with `FormParam(...)` for options | Short in the common case |
+| Body modes | Stub and generator; no hooks | Plain methods and generators cover them, and stray bodies become errors |
+| Extra query parameters through `**kwargs` | No | They would hide misspelt arguments |
+| Classes that are not dataclasses | Converted through their annotated attributes, if `__init__` matches | Existing classes work without hooks, and nothing is guessed |
+| `Decimal` in JSON | String; `decimal_as_number=True` | Exact by default |
+| Type coercion | Off; `coerce=True` | Keeps unions predictable |
+| Per-call overrides | `with_options()`, no `_timeout` | Keeps signatures clean |
+| HEAD default | `Headers` | `None` would discard the only useful content |
+| `Lines` type | Concrete subclass of `Stream[str]` | Works at run time and for type checkers |
+| NDJSON media type | Not checked | Servers mislabel it |
+| Other HTTP methods | `HTTP()` and `verb()` in version 1; WebDAV as a separate package | Cheap in the core, while XML and multi-status handling are not |
+| Repeated CRUD endpoints | Generic services | Declared once per API |
+| 404 for a missing object | `HTTPError`, or `None` with `none_on=404` | The common case needs no generator, but nothing is hidden by default |
+| Retrying a POST | `idempotency_key=True`; `unsafe=True` as a last resort | A key lets the server discard duplicates |
+| Limit on a whole call | `deadline`, off by default | Timeouts alone do not bound retries |
+| Retries | Off by default | Opting in is one argument; hidden retries surprise |
+| Retrying a failed connection | Any method, if nothing was sent in that attempt | A redirect can fail after a POST has taken effect |
+| `retry=None` on an endpoint | Wins over `with_options()` | The author knows that the endpoint must not be repeated |
+| Body in error messages | Left out; `error_body_chars` adds it | Messages end up in logs |
+| `None` in a model field or an embedded body parameter | Omitted only if it is the default | Otherwise leaving it out changes the meaning |
+| `.` and `..` in path values | Always an error, even when encoded | Some servers decode before they normalize |
+| Size limits | `max_line_length` of 10 MiB; no default `max_response_size` | A cap on whole bodies would break legitimate large downloads |
+| One unmarked and one marked body | Import-time error | Adding a parameter must not silently change the body’s shape |
+| 3xx in a generator | `parse()` rejects it | An unhandled redirect is not a result |
+| Documentation | Sphinx, from Google-style docstrings; strict and offline builds | One source for code and reference; broken links are caught |
+| Types in the documentation | In the signature, linked, not repeated in the text | The type hints are the single source of truth |
+| Type of `Service.client` | `Any`, narrowed by the author | The only tested form that lets authors narrow it with an annotation under strict pyright |
+| Yields per generator | Unlimited | Polling, fallback and resending need it |
+| Async API | `AsyncClient` next to `Client`, with the same method names; no module `wirecall.aio` | Names that say what they are, and only `await` differs |
+| Sync endpoints when async arrived | Unchanged, generators included | Existing clients keep working |
+| Sharing code between sync and async | One `async` core, which sync clients run without an event loop | Each rule exists once. Generated sync code (`unasync`) needs a build step, and a core of generators loses the types |
+| Async streams | A plain `def`, opened with `async with` | `async def` would need `async with await`, and the garbage collector cannot clean up async objects reliably |
+| `HTTPError.response` | Annotated as `BaseResponse` | Type checkers would otherwise accept `error.response.wait()` without `await` |
+| Wait for a free connection in async clients | `pool_timeout` of 60 s | Many calls at once are normal there |
+| Token fetch of an interrupted async call | Goes on, and its token is kept | A login service may accept a refresh token only once |
+| Event loops | asyncio supported, trio only tested | Both run through anyio, but few users need trio |
+
+## Milestones
+
+Version 1 was planned in steps, with the riskiest assumptions first. All of them are done:
+
+1. **Typing and pipeline prototype.** Own message types, `HttpxTransport`, the plan with its markers and readers, `MockTransport`, `ScriptServer`, the first transport tests, one stub, one generator with two yields, one generic service and one `Stream`. mypy and pyright in strict mode run in CI, and so do the docstring checks and the strict documentation build, so that docstrings are written with the code. Three real cases (polling, a fallback and an edited request) are written both as generators and as plain methods. If `parse()` fails type checking, or the generators are no clearer, generator mode is redesigned before anything else is built.
+2. **Release 0.1: mapping.** Parameters, forms, custom verbs, service path parameters, return types, the built-in converter with its hooks, import-time checks, errors, redaction, same-origin rules, bearer, API key and basic auth, and `client.request()`.
+3. **Release 0.2: production features.** Retries with idempotency keys, `RefreshingAuth`, deadlines and size limits, file uploads, connection settings and logging.
+4. **Release 1.0.** Pydantic and cattrs adapters, the complete guides, and the complete Petstore client as an example and integration test.
+
+CI runs every layer except the real API on each supported Python version.
+
+## Differences found while implementing
+
+All four milestones are implemented. Version 0.1.0 contains them, and 0.1.1 is the first one on PyPI. GitHub Actions runs the checks on every push and the Petstore tests every night. A version tag runs them all, publishes to PyPI and then creates the GitHub release page from `CHANGES.md`. Read the Docs publishes the documentation of `main`. `tools/check.py` runs the same checks locally.
+
+- **Generator mode is kept.** The comparison and its reasons are in [generators.md](generators.md). Only sync clients have generators; see [async clients](async.md#the-two-forms).
+- **Plans** are kept per client class, under the declaration, the service class and the full path prefix, because one service can be attached in two places.
+- **A generator endpoint without a `request` parameter** is rejected at import time, because it could not yield anything.
+- **The Petstore example** follows version 3 of the API, the one in the container. It differs from the version 2 API in [Target usage](endpoints.md#target-usage): renaming sends a query instead of a form, and an image is uploaded as a raw body. The server also answers `createWithList` with a list, although its specification promises one user.
+- **Still provisional:** `ParamMarker` and `Reader`, until an add-on outside the library uses them.

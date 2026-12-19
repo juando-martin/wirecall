@@ -3,7 +3,17 @@
 """Mistakes that mypy and pyright must report, one on each marked line."""
 # pyright: strict
 
-from wirecall import GET, Client, Service, build_request, service
+from wirecall import (
+    GET,
+    AsyncClient,
+    AsyncLines,
+    AsyncService,
+    Client,
+    HttpxTransport,
+    Service,
+    build_request,
+    service,
+)
 
 
 class Pets(Service, path="/pet"):
@@ -30,3 +40,24 @@ def use(api: PetStore) -> None:
     api.with_options(timeuot=3)  # error
     build_request(api.pets.get, "one")  # error
     print(number)
+
+
+class AsyncPets(AsyncService, path="/pet"):
+    @GET("/{pet_id}")
+    async def get(self, pet_id: int) -> str: ...
+
+    @GET("/log")
+    def log(self) -> AsyncLines: ...
+
+
+class AsyncPetStore(AsyncClient):
+    pets = service(AsyncPets)
+
+
+async def use_async(api: AsyncPetStore) -> None:
+    await api.pets.get("one")  # error
+    text: str = api.pets.get(1)  # error
+    AsyncPetStore("", transport=HttpxTransport())  # error
+    with api.pets.log():  # error
+        print(text)
+    await api.pets.log()  # error

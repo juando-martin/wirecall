@@ -48,12 +48,26 @@ def generator(self):
     yield 1
 
 
-async def coroutine(self): ...
 async def async_generator(self):
     yield 1
+async def async_dots(self): ...
+async def async_doc(self):
+    """Doc."""
+async def async_doc_dots(self):
+    """Doc."""
+    ...
+async def async_doc_nie(self):
+    """Doc."""
+    raise NotImplementedError
+async def async_nie(self): raise NotImplementedError
+async def async_defaults(self, a=1, *, b="x"): ...
+async def async_five(self): return 5
+async def async_calls(self): await self.run()
 
 
-STUBS = [dots, empty, doc, doc_dots, doc_nie, nie, nothing, defaults]
+ASYNC_STUBS = [async_dots, async_doc, async_doc_dots, async_doc_nie, async_nie, async_defaults]
+ASYNC_BODIES = [async_five, async_calls, async_generator]
+STUBS = [dots, empty, doc, doc_dots, doc_nie, nie, nothing, defaults, *ASYNC_STUBS]
 BODIES = [five, text, true, other_error, message, calls, super_call, branch, doc_five, doc_text]
 
 
@@ -73,9 +87,9 @@ def test_generator():
     assert body_mode(generator, False) == "generator"
 
 
-@pytest.mark.parametrize("function", [coroutine, async_generator])
-def test_async_is_rejected(function):
-    with pytest.raises(TypeError, match="not supported yet"):
+@pytest.mark.parametrize("function", ASYNC_BODIES, ids=lambda f: f.__name__)
+def test_async_body_is_an_error(function):
+    with pytest.raises(TypeError, match="plain `async def` method"):
         body_mode(function, False)
 
 
@@ -85,7 +99,7 @@ def test_optimized_python(flag):
         "import sys; sys.path.insert(0, sys.argv[1])\n"
         "import test_stubs as t\n"
         "bad = [f.__name__ for f in t.STUBS if t.body_mode(f, False) != 'stub']\n"
-        "for f in t.BODIES:\n"
+        "for f in t.BODIES + t.ASYNC_BODIES:\n"
         "    try: t.body_mode(f, False)\n"
         "    except TypeError: continue\n"
         "    bad.append(f.__name__)\n"

@@ -408,8 +408,8 @@ class HeaderParam(ParamMarker):
 class BodyParam(ParamMarker):
     """Sends a parameter as the body.
 
-    Bytes, files, paths and iterators of bytes are sent as they are. Anything
-    else is sent as JSON.
+    Bytes, files, paths and iterators of bytes are sent as they are, and so are async
+    iterables in an `AsyncClient`. Anything else is sent as JSON.
 
     Attributes:
         name: The key in the JSON object, if the parameter is embedded.
@@ -509,7 +509,13 @@ class FileParam(ParamMarker):
             request.add_file(self.name or request.param.wire_name, part)
 
 
-_RAW_ORIGINS = (cabc.Iterator, cabc.Generator)
+_RAW_ORIGINS = (
+    cabc.Iterator,
+    cabc.Generator,
+    cabc.AsyncIterable,
+    cabc.AsyncIterator,
+    cabc.AsyncGenerator,
+)
 _RAW_TYPES = (bytes, bytearray, memoryview, Path, io.IOBase, Content)
 
 

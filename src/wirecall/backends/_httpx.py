@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import ssl
-from collections.abc import Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Optional, Union
@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx2
 
-from .._content import Content, FileWindow
+from .._content import AsyncContent, Content, FileWindow
 from .._errors import (
     ConnectError,
     ConnectTimeout,
@@ -27,7 +27,7 @@ from .._errors import (
 from .._sentinels import Unset
 
 if TYPE_CHECKING:
-    from .._messages import Request, Response
+    from .._messages import AsyncResponse, Request, Response
 
 _quiet: ContextVar[bool] = ContextVar("wirecall_quiet", default=False)
 
@@ -169,8 +169,89 @@ def _translate(error: Exception, request: Request) -> WirecallError:
     target = matches[0] if matches else TransportError
     reason = str(error) or type(error).__name__
     if target is PoolTimeout:
-        reason = "no free connection in the pool; are there streams left open?"
+        reason = (
+            "no free connection in the pool; there are streams left open, or more "
+            "calls at once than connections"
+        )
     return target(f"{request.describe()}: {reason}")
+
+
+def _plain_content(content: Content) -> Any:
+    """Return what `httpx2.Client` can send."""
+    return iter(content)
+
+
+def _convert(
+    client: Union[httpx2.Client, httpx2.AsyncClient],
+    request: Request,
+    pool: Optional[float],
+    cookies: bool,
+    wrap: Callable[[Content], Any],
+) -> tuple[httpx2.Request, dict[str, Optional[float]]]:
+    """Return the request of httpx2, and its timeouts, which can be changed.
+
+    Args:
+        client: The client that will send it.
+        request: The request of this library.
+        pool: Seconds to wait for a free connection.
+        cookies: Whether to add the cookies of the client.
+        wrap: Makes an iterable for a body that is not plain bytes.
+    """
+    from .._messages import split_timeout
+
+    connect, read = split_timeout(request.timeout)
+    timeouts = {"connect": connect, "read": read, "write": read, "pool": pool}
+    headers = request.headers.copy()
+    if "Accept-Encoding" not in headers:
+        accepted = client.headers.get("accept-encoding", "gzip, deflate")
+        headers["Accept-Encoding"] = accepted
+    content: Any = request.content
+    if isinstance(content, Content):
+        if content.length is not None:
+            headers["Content-Length"] = str(content.length)
+        content = wrap(content)
+    raw = httpx2.Request(
+        request.method,
+        request.url,
+        headers=headers.pairs(),
+        content=content,
+        extensions={"timeout": timeouts},
+    )
+    # Request() upper-cases the method; HTTP methods are case-sensitive.
+    raw.method = request.method
+    if cookies:
+        client.cookies.set_cookie_header(raw)
+    return raw, timeouts
+
+
+def _lift(
+    request: Request, timeouts: dict[str, Optional[float]]
+) -> Optional[Callable[[], None]]:
+    """Return a function that gives a stream its own read timeout back.
+
+    The deadline had shortened it, but a stream may outlive the deadline.
+    httpcore2 reads the value again when the body is first read.
+    """
+    later = request._stream_read_timeout
+    if isinstance(later, Unset):
+        return None
+    return lambda: timeouts.update(read=later)
+
+
+def _client_settings(
+    verify: Union[bool, ssl.SSLContext],
+    proxy: Optional[str],
+    limits: Any,
+    http2: bool,
+    client: Any,
+) -> dict[str, Any]:
+    """Return the arguments for a new httpx2 client."""
+    if client is not None:
+        if verify is not True or proxy or limits or http2:
+            raise TypeError("client= cannot be combined with connection settings")
+        return {}
+    settings = {"limits": limits} if limits is not None else {}
+    return {"verify": verify, "proxy": proxy, "http2": http2, **settings}
 
 
 class HttpxTransport:
@@ -202,17 +283,10 @@ class HttpxTransport:
         cookies: bool = False,
         client: Any = None,
     ) -> None:
+        settings = _client_settings(verify, proxy, limits, http2, client)
         self._owns_client = client is None
         self._cookies = cookies
-        if client is not None:
-            if verify is not True or proxy or limits or http2:
-                raise TypeError("client= cannot be combined with connection settings")
-            self._client: httpx2.Client = client
-            return
-        settings: dict[str, Any] = {"limits": limits} if limits is not None else {}
-        self._client = httpx2.Client(
-            verify=verify, proxy=proxy, http2=http2, **settings
-        )
+        self._client: httpx2.Client = client or httpx2.Client(**settings)
 
     def send(self, request: Request) -> Response:
         """Send a request and return the response with its body unread.
@@ -223,30 +297,12 @@ class HttpxTransport:
         """
         from .._messages import Response, split_timeout
 
-        connect, read = split_timeout(request.timeout)
-        timeouts = {"connect": connect, "read": read, "write": read, "pool": connect}
-        headers = request.headers.copy()
-        if "Accept-Encoding" not in headers:
-            accepted = self._client.headers.get("accept-encoding", "gzip, deflate")
-            headers["Accept-Encoding"] = accepted
-        content: Any = request.content
-        if isinstance(content, Content):
-            if content.length is not None:
-                headers["Content-Length"] = str(content.length)
-            content = iter(content)
+        connect, _ = split_timeout(request.timeout)
         with _silence():
             try:
-                raw = httpx2.Request(
-                    request.method,
-                    request.url,
-                    headers=headers.pairs(),
-                    content=content,
-                    extensions={"timeout": timeouts},
+                raw, timeouts = _convert(
+                    self._client, request, connect, self._cookies, _plain_content
                 )
-                # Request() upper-cases the method; HTTP methods are case-sensitive.
-                raw.method = request.method
-                if self._cookies:
-                    self._client.cookies.set_cookie_header(raw)
                 answer = self._client.send(
                     raw, stream=True, auth=None, follow_redirects=False
                 )
@@ -259,11 +315,7 @@ class HttpxTransport:
             request=request,
             close=lambda: self._release(answer),
         )
-        later = request._stream_read_timeout
-        if not isinstance(later, Unset):
-            # httpcore2 reads this value again when the body is first read. A
-            # stream that outlives the deadline gets its own timeout back.
-            response._lift_timeout = lambda: timeouts.update(read=later)
+        response._lift_timeout = _lift(request, timeouts)
         return response
 
     def _body(self, answer: httpx2.Response, request: Request) -> Iterator[bytes]:
@@ -298,6 +350,149 @@ class HttpxTransport:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+class _Upload:
+    """Reads a body in a worker thread, because files block.
+
+    It is not a generator, so nothing is left to close if sending stops early.
+    """
+
+    def __init__(self, content: Content) -> None:
+        self._pieces = iter(content)
+
+    def __aiter__(self) -> _Upload:
+        return self
+
+    async def __anext__(self) -> bytes:
+        import anyio.to_thread
+
+        # StopIteration cannot leave a worker thread, so None marks the end.
+        # After a cancellation nobody needs the piece, so do not wait for it.
+        piece = await anyio.to_thread.run_sync(
+            next, self._pieces, None, abandon_on_cancel=True
+        )
+        if piece is None:
+            raise StopAsyncIteration
+        return piece
+
+
+def _async_content(content: Content) -> Any:
+    """Return what `httpx2.AsyncClient` can send."""
+    return aiter(content) if isinstance(content, AsyncContent) else _Upload(content)
+
+
+class AsyncHttpxTransport:
+    """The default transport of asynchronous clients, built on httpx2.
+
+    It can be shared between clients and tasks of one event loop. It is an
+    asynchronous context manager that closes its connections. It honours the proxy
+    settings of the environment but does not read ``.netrc``.
+
+    Args:
+        verify: Whether to check server certificates, or an `ssl.SSLContext` to
+            set a private certificate authority or a client certificate.
+        proxy: The URL of a proxy to use for every request.
+        limits: The sizes of the connection pool, as ``httpx2.Limits``. By default
+            it has 100 connections.
+        http2: Whether to offer HTTP/2, which needs the ``h2`` package.
+        cookies: Whether to keep cookies and send them back. The cookies belong
+            to the transport, so do not share it between users.
+        pool_timeout: Seconds to wait for a free connection when all are in use.
+            The deadline of a call can shorten it. ``None`` sets no other limit.
+        client: An ``httpx2.AsyncClient`` to use instead. You close it, and the
+            connection settings must not be given.
+    """
+
+    def __init__(
+        self,
+        *,
+        verify: Union[bool, ssl.SSLContext] = True,
+        proxy: Optional[str] = None,
+        limits: Any = None,
+        http2: bool = False,
+        cookies: bool = False,
+        pool_timeout: Optional[float] = 60.0,
+        client: Any = None,
+    ) -> None:
+        settings = _client_settings(verify, proxy, limits, http2, client)
+        self._owns_client = client is None
+        self._cookies = cookies
+        self._pool_timeout = pool_timeout
+        self._client: httpx2.AsyncClient = client or httpx2.AsyncClient(**settings)
+
+    async def send(self, request: Request) -> AsyncResponse:
+        """Send a request and return the response with its body unread.
+
+        Raises:
+            ConnectError: Nothing was sent.
+            TransportError: No response arrived.
+        """
+        from .._messages import AsyncResponse
+
+        pool, deadline = self._pool_timeout, request._deadline
+        if deadline is not None:
+            left = deadline.remaining()
+            pool = left if pool is None else min(pool, left)
+        with _silence():
+            try:
+                raw, timeouts = _convert(
+                    self._client, request, pool, self._cookies, _async_content
+                )
+                answer = await self._client.send(
+                    raw, stream=True, auth=None, follow_redirects=False
+                )
+            except (httpx2.HTTPError, httpx2.InvalidURL) as error:
+                raise _translate(error, request) from error
+        response = AsyncResponse(
+            answer.status_code,
+            answer.headers.multi_items(),
+            self._body(answer, request),
+            request=request,
+            close=lambda: self._release(answer),
+        )
+        response._lift_timeout = _lift(request, timeouts)
+        return response
+
+    async def _body(
+        self, answer: httpx2.Response, request: Request
+    ) -> AsyncIterator[bytes]:
+        """Yield the decompressed body as it arrives."""
+        pieces: Any = answer.aiter_bytes()
+        try:
+            while True:
+                # The logs must not stay silenced while this waits at `yield`.
+                with _silence():
+                    try:
+                        piece = await anext(pieces, None)
+                    except httpx2.HTTPError as error:
+                        raise _translate(error, request) from error
+                if piece is None:
+                    return
+                yield piece
+        finally:
+            with _silence():
+                await pieces.aclose()
+
+    async def _release(self, answer: httpx2.Response) -> None:
+        """Close a response without letting an error of the socket escape."""
+        with _silence():
+            try:
+                await answer.aclose()
+            except httpx2.HTTPError:
+                pass
+
+    async def close(self) -> None:
+        """Close all connections, unless the httpx2 client is yours."""
+        if self._owns_client:
+            with _silence():
+                await self._client.aclose()
+
+    async def __aenter__(self) -> AsyncHttpxTransport:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
 
 
 def has_userinfo(url: str) -> bool:

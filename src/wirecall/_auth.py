@@ -5,12 +5,23 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import threading
-from collections.abc import Callable, Generator
-from typing import Literal, Optional, Protocol, Union
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Generator,
+    Iterator,
+)
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
+from typing import Any, Literal, Optional, Protocol, TypeVar, Union
 
 from ._errors import DeadlineExceeded, WirecallError
-from ._messages import Request, Response
+from ._messages import BaseResponse, Request, Response
+
+T = TypeVar("T")
 
 
 class Auth(Protocol):
@@ -32,19 +43,175 @@ class Auth(Protocol):
         ...
 
 
+class AsyncAuth(Protocol):
+    """Adds credentials to the requests of an asynchronous client.
+
+    It is like `Auth`, but the flow cannot wait for anything. The client therefore
+    reads the body of an error response before the flow gets it. The body of any
+    other response has not been read, and neither has that of an error which the
+    caller streams, with ``stream=True`` and ``raise_for_status=False``. The
+    classes of the library work in both kinds of client.
+
+    A class that has to wait can add a method ``async_flow(request)``, an async
+    generator that yields requests. It gets an `AsyncResponse` for each, and can read
+    its body with ``await response.read()``. Asynchronous clients use it instead of
+    ``flow()``, except in a subclass that overrides only ``flow()``.
+    """
+
+    def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
+        """Yield the request with credentials.
+
+        Args:
+            request: A copy that may be changed.
+        """
+        ...
+
+
+class AuthSteps:
+    """Runs the flow of an auth object, whether it can wait or not.
+
+    Args:
+        auth: The auth object.
+        request: The request, which the flow may change.
+        waits: Whether to prefer ``async_flow()``.
+    """
+
+    def __init__(
+        self, auth: Union[Auth, AsyncAuth], request: Request, waits: bool
+    ) -> None:
+        make = _async_flow(auth) if waits else None
+        self._waits = make is not None
+        self._flow: Any = auth.flow(request) if make is None else make(request)
+
+    async def advance(self, response: Optional[BaseResponse]) -> Optional[Request]:
+        """Hand over a response, and return the next request or ``None``."""
+        try:
+            request: Optional[Request] = (
+                await self._flow.asend(response)
+                if self._waits
+                else self._flow.send(response)
+            )
+        except (StopIteration, StopAsyncIteration):
+            return None
+        return request
+
+    async def close(self) -> None:
+        """Finish the flow."""
+        if self._waits:
+            await self._flow.aclose()
+        else:
+            self._flow.close()
+
+
+def _async_flow(auth: Any) -> Any:
+    """Return the method ``async_flow`` of an auth object, if it should be used.
+
+    A subclass that overrides only ``flow()`` means that one.
+
+    Raises:
+        TypeError: Its ``flow()`` would have to wait for a token.
+    """
+    for cls in type(auth).__mro__:
+        if "async_flow" in vars(cls):
+            break
+        if "flow" in vars(cls):
+            source = getattr(auth, "_source", None)
+            if source is not None and not isinstance(source, str):
+                raise TypeError(
+                    f"{type(auth).__name__} overrides flow(), which cannot wait for "
+                    f"a token in an AsyncClient; override async_flow() too"
+                )
+            return None
+    return getattr(auth, "async_flow", None)
+
+
+TokenFunction = Union[Callable[[], str], Callable[[], Awaitable[str]]]
+
+_NEEDS_ASYNC = (
+    "the function that returns the token is async, so it needs an AsyncClient"
+)
+
+
+def _is_async(function: Any) -> bool:
+    """Tell whether calling something certainly gives a coroutine."""
+    return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(
+        getattr(function, "__call__", None)  # noqa: B004
+    )
+
+
+def check_sync_auth(auth: Any) -> None:
+    """Reject credentials that only an asynchronous client can get.
+
+    Raises:
+        TypeError: The token comes from an ``async`` function.
+    """
+    if isinstance(auth, (BearerAuth, RefreshingAuth)):
+        # A subclass may not have called our __init__().
+        if _is_async(getattr(auth, "_source", None)):
+            raise TypeError(_NEEDS_ASYNC)
+
+
+def _check_token(token: Any) -> str:
+    """Return a token, or explain why it is not one."""
+    if inspect.isawaitable(token):
+        if inspect.iscoroutine(token):
+            token.close()
+        raise TypeError(_NEEDS_ASYNC)
+    if not isinstance(token, str):
+        raise TypeError(f"the token must be a string, not {type(token).__name__}")
+    return token
+
+
+async def _within(request: Request, work: Callable[[], Awaitable[T]]) -> T:
+    """Wait for a token, but not longer than the deadline of the call."""
+    deadline = request._deadline
+    if deadline is None:
+        return await work()
+    import anyio
+
+    with anyio.move_on_after(deadline.remaining()):
+        return await work()
+    raise DeadlineExceeded(
+        f"{request.describe()}: the deadline of {deadline.seconds:g} s passed while "
+        f"fetching a token"
+    )
+
+
 class BearerAuth:
     """Sends ``Authorization: Bearer ...``.
 
     Args:
-        token: The token, or a function that returns it for each request.
+        token: The token, or a function that returns it for each request. In an
+            `AsyncClient` the function can be async. A function that is not must
+            return at once, because it runs on the event loop.
     """
 
-    def __init__(self, token: Union[str, Callable[[], str]]) -> None:
-        self._token = token
+    def __init__(self, token: Union[str, TokenFunction]) -> None:
+        self._source = token
 
-    def flow(self, request: Request) -> Generator[Request, Response, None]:
+    def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
         """Yield the request with the token."""
-        token = self._token if isinstance(self._token, str) else self._token()
+        token: Any = self._source
+        if not isinstance(token, str):
+            token = _check_token(token())
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
+
+    async def async_flow(
+        self, request: Request
+    ) -> AsyncGenerator[Request, BaseResponse]:
+        """Yield the request with the token, after waiting for it."""
+        token: Any = self._source
+        if not isinstance(token, str):
+            token = token()
+            if inspect.isawaitable(token):
+                waiting = token
+
+                async def work() -> Any:
+                    return await waiting
+
+                token = await _within(request, work)
+            token = _check_token(token)
         request.headers["Authorization"] = f"Bearer {token}"
         yield request
 
@@ -67,7 +234,7 @@ class ApiKeyAuth:
         self._value = value
         self._location = location
 
-    def flow(self, request: Request) -> Generator[Request, Response, None]:
+    def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
         """Yield the request with the key."""
         if self._location == "header":
             request.headers[self._name] = self._value
@@ -92,30 +259,94 @@ class BasicAuth:
         credentials = f"{user}:{password}".encode()
         self._header = f"Basic {base64.b64encode(credentials).decode('ascii')}"
 
-    def flow(self, request: Request) -> Generator[Request, Response, None]:
+    def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
         """Yield the request with the credentials."""
         request.headers["Authorization"] = self._header
         yield request
+
+
+class _Fetch:
+    """One run of the function that gets a token."""
+
+    def __init__(self, auth: RefreshingAuth) -> None:
+        self.auth = auth
+        self.active = True
+
+
+_fetches: ContextVar[tuple[_Fetch, ...]] = ContextVar("wirecall_fetches", default=())
+
+
+class _SharedFetch:
+    """A fetch in a task of its own, and the calls that wait for it."""
+
+    def __init__(self) -> None:
+        import anyio
+
+        self.done = anyio.Event()
+        self.token: Optional[str] = None
+        self.error: Optional[Exception] = None
+
+    async def wait(self) -> str:
+        """Return the token, or raise what went wrong."""
+        await self.done.wait()
+        if self.error is not None:
+            raise self.error
+        assert self.token is not None
+        return self.token
+
+
+# An event loop keeps only weak references to its tasks.
+_tasks: set[Any] = set()
+
+
+def _start_task(function: Callable[[Any], Awaitable[None]], argument: Any) -> None:
+    """Run something in a task that lasts as long as it needs.
+
+    anyio has only tasks that belong to a block, so each library needs its own way.
+    """
+    import asyncio
+
+    try:
+        on_asyncio = asyncio.current_task() is not None
+    except RuntimeError:
+        on_asyncio = False
+    if on_asyncio:
+
+        async def work() -> None:
+            await function(argument)
+
+        task = asyncio.create_task(work())
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+    else:
+        import trio
+
+        trio.lowlevel.spawn_system_task(function, argument, context=copy_context())
 
 
 class RefreshingAuth:
     """Sends a bearer token that is fetched when needed and kept.
 
     After a 401 the token is fetched again and the request is sent once more.
-    Only one thread fetches at a time; the others wait and use its token.
+    Only one thread, or one task of an event loop, fetches at a time; the others
+    wait and use its token.
 
     Args:
         get_token: Returns a new token. If it calls an endpoint of the same
-            client, that endpoint needs ``auth=None``.
+            client, that endpoint needs ``auth=None``. In an `AsyncClient` it can
+            be async; a function that is not runs in a worker thread. There, a
+            deadline or a cancellation ends the wait of a call, but the fetch goes
+            on and its token is kept. Give the function a timeout of its own.
     """
 
-    def __init__(self, get_token: Callable[[], str]) -> None:
-        self._get_token = get_token
+    def __init__(self, get_token: TokenFunction) -> None:
+        self._source = get_token
         self._token: Optional[str] = None
         self._lock = threading.Lock()
-        self._refreshing: Optional[int] = None
+        # Holds a variable with the running fetch of each loop, once it is needed.
+        self._loops: dict[str, Any] = {}
 
-    def flow(self, request: Request) -> Generator[Request, Response, None]:
+    def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
         """Yield the request, and again with a new token after a 401."""
         token = self._token
         if token is None:
@@ -127,14 +358,23 @@ class RefreshingAuth:
             request.headers["Authorization"] = f"Bearer {token}"
             yield request
 
+    async def async_flow(
+        self, request: Request
+    ) -> AsyncGenerator[Request, BaseResponse]:
+        """Yield the same as `flow`, but let other tasks run during a fetch."""
+        token = self._token
+        if token is None:
+            token = await self._async_refresh(None, request)
+        request.headers["Authorization"] = f"Bearer {token}"
+        response = yield request
+        if response.status_code == 401:
+            token = await self._async_refresh(token, request)
+            request.headers["Authorization"] = f"Bearer {token}"
+            yield request
+
     def _refresh(self, old: Optional[str], request: Request) -> str:
         """Return a token that is not the old one."""
-        me = threading.get_ident()
-        if self._refreshing == me:
-            raise WirecallError(
-                "fetching a token needs a token: declare the endpoint that "
-                "get_token calls with auth=None"
-            )
+        self._check_recursion()
         deadline = request._deadline
         wait = -1 if deadline is None else deadline.remaining()
         if not self._lock.acquire(timeout=wait):
@@ -144,9 +384,86 @@ class RefreshingAuth:
             )
         try:
             if self._token is None or self._token == old:
-                self._refreshing = me
-                self._token = self._get_token()
+                with self._fetching():
+                    self._token = _check_token(self._source())
             return self._token
         finally:
-            self._refreshing = None
             self._lock.release()
+
+    async def _async_refresh(self, old: Optional[str], request: Request) -> str:
+        """Return a token that is not the old one, without blocking the loop.
+
+        The fetch has a task of its own. A deadline or a cancellation ends the wait
+        of one call, but not the fetch, because a login service may accept the
+        request for a new token only once.
+        """
+        self._check_recursion()
+        if self._token is None or self._token == old:
+            running = self._running()
+            shared: Optional[_SharedFetch] = running.get(None)
+            if shared is None:
+                shared = _SharedFetch()
+                running.set(shared)
+                _start_task(self._fetch_for_all, shared)
+            return await _within(request, shared.wait)
+        return self._token
+
+    async def _fetch_for_all(self, shared: _SharedFetch) -> None:
+        """Fetch a token, keep it, and wake the calls that wait for it."""
+        try:
+            with self._fetching():
+                self._token = shared.token = await self._fetch()
+        except Exception as error:
+            # It belongs to the calls that wait. The next one tries again.
+            shared.error = error
+        except BaseException:
+            shared.error = WirecallError("fetching a token was cancelled")
+            raise
+        finally:
+            self._running().set(None)
+            shared.done.set()
+
+    async def _fetch(self) -> str:
+        """Call the function, in a worker thread if it may block."""
+        token: Any
+        if _is_async(self._source):
+            token = self._source()
+        else:
+            import anyio.to_thread
+
+            # Only the end of the event loop cancels this. Do not delay it.
+            token = await anyio.to_thread.run_sync(self._source, abandon_on_cancel=True)
+        return _check_token(await token if inspect.isawaitable(token) else token)
+
+    def _running(self) -> Any:
+        """Return the variable with the running fetch of each event loop."""
+        from anyio.lowlevel import RunVar
+
+        variable = self._loops.get("fetch")
+        if variable is None:
+            variable = self._loops.setdefault("fetch", RunVar("wirecall_fetch"))
+        return variable
+
+    def _check_recursion(self) -> None:
+        """Raise if the token is needed by the function that gets it.
+
+        The context follows a call into its tasks and worker threads, while other
+        tasks of the same thread have their own.
+        """
+        if any(fetch.auth is self and fetch.active for fetch in _fetches.get()):
+            raise WirecallError(
+                "fetching a token needs a token: declare the endpoint that "
+                "get_token calls with auth=None"
+            )
+
+    @contextmanager
+    def _fetching(self) -> Iterator[None]:
+        """Mark the context while the function runs."""
+        fetch = _Fetch(self)
+        before = _fetches.set((*_fetches.get(), fetch))
+        try:
+            yield
+        finally:
+            # A task that outlives the fetch keeps a copy of the context.
+            fetch.active = False
+            _fetches.reset(before)

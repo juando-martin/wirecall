@@ -32,7 +32,9 @@ method, or from `wirecall.ReadWith`:
    assert Api("https://api.example.com").shout("abc") == "HELLO"
 
 A reader with ``stream = True`` gets a response whose body is unread, and its
-result has to close it.
+result has to close it. Such readers work only in synchronous clients. Other readers work
+in both kinds. In an asynchronous client they get a `wirecall.AsyncResponse` whose body has
+been read, so ``content``, ``text`` and ``json()`` need no ``await``.
 
 Reference
 ---------

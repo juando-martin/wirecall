@@ -8,6 +8,7 @@ import collections.abc as cabc
 import datetime
 import decimal
 import enum
+import re
 import sys
 import types
 import typing
@@ -188,4 +189,5 @@ def type_name(tp: Any) -> str:
         return "None"
     if isinstance(tp, type) and not typing.get_args(tp):
         return tp.__name__
-    return str(tp).replace("typing.", "")
+    # Where a class of this library or of typing lives does not matter to readers.
+    return re.sub(r"\b(typing|wirecall(\.\w+)*)\.(?=\w)", "", str(tp))

@@ -26,6 +26,13 @@ class Clock:
         """Wait for a number of seconds."""
         time.sleep(seconds)
 
+    async def async_sleep(self, seconds: float) -> None:
+        """Wait for a number of seconds without blocking the event loop."""
+        # Only asynchronous clients pay for this import.
+        import anyio
+
+        await anyio.sleep(seconds)
+
 
 _current: Clock = Clock()
 

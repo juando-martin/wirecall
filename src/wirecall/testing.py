@@ -9,15 +9,16 @@ import json as jsonlib
 import socket
 import ssl
 import threading
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Any, Optional, Self, Union
 from urllib.parse import urlsplit
 
 from ._clock import Clock, set_clock
-from ._content import Content
+from ._content import AsyncContent, BodyContent, Content
 from ._headers import Headers, HeaderSource
-from ._messages import Request, Response
+from ._messages import AsyncResponse, Request, Response
+from ._same_api import assert_same_api
 
 Piece = Union[bytes, Exception]
 
@@ -43,16 +44,8 @@ class MockResponse:
 Answer = Union[MockResponse, Exception, Callable[[Request], MockResponse]]
 
 
-class MockTransport:
-    """A transport that replays canned responses and records the requests.
-
-    A request that matches no route fails the test with an `AssertionError`.
-
-    Attributes:
-        requests: The requests so far, after authentication. Their content has
-            been read into ``bytes``.
-        closed: Whether the transport was closed.
-    """
+class BaseMockTransport:
+    """What `MockTransport` and `AsyncMockTransport` share."""
 
     def __init__(self) -> None:
         self.requests: list[Request] = []
@@ -70,7 +63,7 @@ class MockTransport:
         json: Any = None,
         content: Union[bytes, str, Sequence[Piece]] = b"",
         headers: Optional[HeaderSource] = None,
-    ) -> MockTransport:
+    ) -> Self:
         """Set the response for a method and a URL.
 
         A later call for the same route replaces the earlier one.
@@ -99,11 +92,10 @@ class MockTransport:
         self._routes.append((method, url, answers))
         return self
 
-    def send(self, request: Request) -> Response:
-        """Return the canned response for a request."""
+    def _answer(self, request: Request, body: BodyContent) -> MockResponse:
+        """Record a request, and return its answer or raise it."""
         recorded = request.copy()
-        if isinstance(request.content, Content):
-            recorded.content = b"".join(request.content)
+        recorded.content = b"".join(body) if isinstance(body, Content) else body
         with self._lock:
             self.requests.append(recorded)
             answer = self._find(request)
@@ -111,7 +103,7 @@ class MockTransport:
             answer = answer(recorded)
         if isinstance(answer, Exception):
             raise answer
-        return _make_response(answer, request)
+        return answer
 
     def _find(self, request: Request) -> Answer:
         """Return the next answer of the route that fits a request."""
@@ -120,6 +112,25 @@ class MockTransport:
                 return answers.pop(0) if len(answers) > 1 else answers[0]
         routes = "\n".join(f"  {m} {u}" for m, u, _ in self._routes) or "  (none)"
         raise AssertionError(f"no route for {request.describe()}; routes:\n{routes}")
+
+
+class MockTransport(BaseMockTransport):
+    """A transport that replays canned responses and records the requests.
+
+    A request that matches no route fails the test with an `AssertionError`.
+
+    Attributes:
+        requests: The requests so far, after authentication. Their content has
+            been read into ``bytes``.
+        closed: Whether the transport was closed.
+    """
+
+    def send(self, request: Request) -> Response:
+        """Return the canned response for a request."""
+        status, headers, pieces = _parts(
+            self._answer(request, request.content), request
+        )
+        return Response(status, headers, _play(pieces), request=request)
 
     def close(self) -> None:
         """Remember that the transport was closed."""
@@ -132,6 +143,38 @@ class MockTransport:
         self.close()
 
 
+class AsyncMockTransport(BaseMockTransport):
+    """A transport for asynchronous clients that replays canned responses.
+
+    It works like `MockTransport`. Each call lets other tasks run once, as a real
+    connection would.
+
+    Attributes:
+        requests: The requests so far, after authentication. Their content has
+            been read into ``bytes``.
+        closed: Whether the transport was closed.
+    """
+
+    async def send(self, request: Request) -> AsyncResponse:
+        """Return the canned response for a request."""
+        await _take_turns()
+        body = request.content
+        if isinstance(body, AsyncContent):
+            body = b"".join([piece async for piece in body])
+        status, headers, pieces = _parts(self._answer(request, body), request)
+        return AsyncResponse(status, headers, _async_play(pieces), request=request)
+
+    async def close(self) -> None:
+        """Remember that the transport was closed."""
+        self.closed = True
+
+    async def __aenter__(self) -> AsyncMockTransport:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+
 def _matches(pattern: str, url: str) -> bool:
     """Tell whether a route fits a URL."""
     wanted, given = urlsplit(pattern), urlsplit(url)
@@ -142,8 +185,8 @@ def _matches(pattern: str, url: str) -> bool:
     return (wanted.path or "/") == (given.path or "/")
 
 
-def _make_response(answer: MockResponse, request: Request) -> Response:
-    """Build the response for a canned answer."""
+def _parts(answer: MockResponse, request: Request) -> tuple[int, Headers, list[Piece]]:
+    """Return the status, the headers and the body of a canned answer."""
     headers = Headers(answer.headers)
     content = answer.content
     if answer.json is not None:
@@ -151,10 +194,10 @@ def _make_response(answer: MockResponse, request: Request) -> Response:
         headers.setdefault("Content-Type", "application/json")
     if isinstance(content, str):
         content = content.encode()
-    pieces = [content] if isinstance(content, bytes) else list(content)
+    pieces: list[Piece] = [content] if isinstance(content, bytes) else list(content)
     if request.method == "HEAD":
         pieces = []
-    return Response(answer.status, headers, _play(pieces), request=request)
+    return answer.status, headers, pieces
 
 
 def _play(pieces: Iterable[Piece]) -> Iterator[bytes]:
@@ -163,6 +206,20 @@ def _play(pieces: Iterable[Piece]) -> Iterator[bytes]:
         if isinstance(piece, Exception):
             raise piece
         yield piece
+
+
+async def _async_play(pieces: Iterable[Piece]) -> AsyncIterator[bytes]:
+    """Hand over the pieces one by one, and let other tasks run in between."""
+    for piece in _play(pieces):
+        await _take_turns()
+        yield piece
+
+
+async def _take_turns() -> None:
+    """Let other tasks run once."""
+    import anyio
+
+    await anyio.sleep(0)
 
 
 class FakeClock(Clock):
@@ -188,6 +245,11 @@ class FakeClock(Clock):
         """Record a wait and move the time."""
         self.sleeps.append(seconds)
         self._now += seconds
+
+    async def async_sleep(self, seconds: float) -> None:
+        """Record a wait, move the time, and let other tasks run once."""
+        self.sleep(seconds)
+        await _take_turns()
 
     def advance(self, seconds: float) -> None:
         """Move the time without recording a wait."""
@@ -365,6 +427,7 @@ def reply(
 
 
 __all__ = [
+    "AsyncMockTransport",
     "FakeClock",
     "MockResponse",
     "MockTransport",
@@ -372,4 +435,5 @@ __all__ = [
     "fake_clock",
     "read_request",
     "reply",
+    "assert_same_api",
 ]

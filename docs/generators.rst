@@ -9,6 +9,9 @@ Plain methods and generators
    mock.on("GET", "/inventory", json={"sold": 3})
    mock.on("GET", "/report", [MockResponse(202), MockResponse(json={"id": 1})])
 
+In an :doc:`asynchronous client <async>`, only the part on plain methods applies, because
+generators exist only in synchronous clients.
+
 Start with a plain method. A method without a decorator is ordinary Python. It can
 check arguments, cache, compute a value, or combine endpoints:
 

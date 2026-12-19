@@ -4,8 +4,9 @@ Dec 19, 2026 · outcome of milestone 1
 
 The design asked for three real cases written both ways before building more,
 and for generator mode to be redesigned if it was no clearer. The code is in
-`tests/test_comparison.py`, and both versions pass the same tests. Nobody but
-the implementer has judged it yet, so treat the decision as open to review.
+`tests/test_comparison.py`, and both versions pass the same tests. It was
+confirmed while designing [async clients](async.md): generators stay in
+sync clients.
 
 | Case | Generator | Plain method | Better |
 | --- | --- | --- | --- |

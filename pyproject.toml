@@ -4,16 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wirecall"
-version = "0.1.2"
+version = "0.2.0"
 description = "Typed, declarative HTTP clients"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Juan Domingo Martín" }]
 requires-python = ">=3.11"
-keywords = ["http", "client", "rest", "api", "typed", "declarative"]
+keywords = ["http", "client", "rest", "api", "typed", "declarative", "async"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
@@ -23,7 +24,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP",
     "Typing :: Typed",
 ]
-dependencies = ["httpx2>=2.18"]
+dependencies = ["anyio>=4.10", "httpx2>=2.18"]
 
 [project.urls]
 Documentation = "https://wirecall.readthedocs.io/en/latest/"
@@ -45,6 +46,7 @@ dev = [
     "pytest-xdist>=3.6",
     "ruff>=0.14",
     "sphinx>=8,<9",
+    "trio>=0.34",
     "trustme>=1.2",
 ]
 

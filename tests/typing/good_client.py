@@ -4,18 +4,39 @@
 # pyright: strict
 
 from dataclasses import dataclass
-from typing import Any, Dict, Generator, Generic, List, Optional, TypeVar, assert_type
+from typing import (
+    Any,
+    AsyncIterator,
+    Coroutine,
+    Dict,
+    Generator,
+    Generic,
+    List,
+    Optional,
+    TypeVar,
+    assert_type,
+)
 
 from wirecall import (
     GET,
     HTTP,
     INJECTED,
     POST,
+    AsyncClient,
+    AsyncHttpxTransport,
+    AsyncLines,
+    AsyncResponse,
+    AsyncService,
+    AsyncStream,
+    BaseResponse,
+    BearerAuth,
     Body,
     Client,
     Form,
     Header,
+    HTTPError,
     Lines,
+    RefreshingAuth,
     Request,
     Response,
     Retry,
@@ -116,3 +137,85 @@ def use(api: PetStore) -> None:
     untyped: Any = api.request("GET", "/pet/1")
     assert_type(build_request(api.pets.get, 1), Request)
     print(untyped)
+
+
+class AsyncCrud(AsyncService, Generic[T]):
+    @GET("/{id}", none_on=404)
+    async def get(self, id: int) -> Optional[T]:
+        """Return an item."""
+        ...
+
+
+class AsyncPets(AsyncCrud[Pet], path="/pet"):
+    client: "AsyncPetStore"
+
+    @GET("/findByStatus")
+    async def find_by_status(self, status: List[str]) -> List[Pet]: ...
+
+    @GET("/events")
+    def events(self) -> AsyncStream[Pet]:
+        """Follow the changes of all pets."""
+        ...
+
+    @GET("/log")
+    def log(self) -> AsyncLines: ...
+
+    @GET("/photo", stream=True)
+    def photo(self) -> AsyncResponse: ...
+
+    @POST("/photo")
+    async def send_photo(self, photo: Body[AsyncIterator[bytes]]) -> None: ...
+
+    async def both(self) -> Optional[Pet]:
+        return await self.get(1) or await self.get(2)
+
+
+class AsyncPetStore(AsyncClient):
+    pets = service(AsyncPets)
+
+    async def send(self, request: Request, *, stream: bool) -> AsyncResponse:
+        return await super().send(request, stream=stream)
+
+    def error_for_response(self, response: BaseResponse) -> HTTPError:
+        return super().error_for_response(response)
+
+
+async def use_async() -> None:
+    transport = AsyncHttpxTransport(pool_timeout=None)
+    async with AsyncPetStore("", transport=transport, auth=BearerAuth("t")) as api:
+        assert_type(api, AsyncPetStore)
+        call: Coroutine[Any, Any, Optional[Pet]] = api.pets.get(1)
+        await call
+        assert_type(await api.pets.get(1), Optional[Pet])
+        assert_type(await api.pets.find_by_status(["sold"]), List[Pet])
+        assert_type(await api.with_options(timeout=3).pets.both(), Optional[Pet])
+        assert_type(await api.request("GET", "/pet/1", returns=Pet), Pet)
+        request = build_request(api.pets.get, 1)
+        async with await api.send(request, stream=True) as response:
+            async for line in response.iter_lines():
+                assert_type(line, str)
+            assert_type(await response.read(), bytes)
+
+
+async def get_token() -> str:
+    return "t"
+
+
+async def use_streams(api: AsyncPetStore) -> None:
+    async with api.pets.events() as events:
+        assert_type(events, AsyncStream[Pet])
+        assert_type(events.response.status_code, int)
+        async for pet in events:
+            assert_type(pet, Pet)
+    async with api.pets.log() as log:
+        assert_type(log, AsyncLines)
+        assert_type([line async for line in log], List[str])
+    async with api.pets.photo() as response:
+        await api.pets.send_photo(response.iter_bytes())
+    async with api.stream("GET", "/x", returns=AsyncStream[Pet]) as pets:
+        assert_type(pets, AsyncStream[Pet])
+    async with api.stream("GET", "/x") as raw:
+        assert_type(raw, AsyncResponse)
+    AsyncPetStore("", auth=RefreshingAuth(get_token))
+    AsyncPetStore("", auth=BearerAuth(get_token))
+    RefreshingAuth(lambda: "t")

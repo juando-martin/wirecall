@@ -6,8 +6,10 @@ Declare the methods of an API as stubs, and the library turns their signatures
 into HTTP calls and the responses into typed results.
 """
 
-from ._auth import ApiKeyAuth, Auth, BasicAuth, BearerAuth, RefreshingAuth
-from ._client import Client, Service, build_request, service
+from ._async_client import AsyncClient, AsyncService
+from ._auth import ApiKeyAuth, AsyncAuth, Auth, BasicAuth, BearerAuth, RefreshingAuth
+from ._base import build_request, service
+from ._client import Client, Service
 from ._converter import (
     BaseConverter,
     Converter,
@@ -74,14 +76,14 @@ from ._markers import (
     QueryParam,
     RequestBuilder,
 )
-from ._messages import Request, Response, Timeout
+from ._messages import AsyncResponse, BaseResponse, Request, Response, Timeout
 from ._readers import ReadContext, Reader, ReadWith, WithResponse
 from ._retry import Retry
 from ._sentinels import INJECTED, UNSET, Unset
-from ._streams import ByteStream, Lines, Stream, TextStream
-from ._transport import Transport
+from ._streams import AsyncLines, AsyncStream, ByteStream, Lines, Stream, TextStream
+from ._transport import AsyncTransport, Transport
 from ._version import __version__
-from .backends import HttpxTransport
+from .backends import AsyncHttpxTransport, HttpxTransport
 
 __all__ = [
     "DELETE",
@@ -95,9 +97,18 @@ __all__ = [
     "PUT",
     "UNSET",
     "ApiKeyAuth",
+    "AsyncAuth",
+    "AsyncClient",
+    "AsyncHttpxTransport",
+    "AsyncLines",
+    "AsyncResponse",
+    "AsyncService",
+    "AsyncStream",
+    "AsyncTransport",
     "Auth",
     "BadRequest",
     "BaseConverter",
+    "BaseResponse",
     "BasicAuth",
     "BearerAuth",
     "Body",

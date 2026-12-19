@@ -32,6 +32,8 @@ of ``base_url``, also after a redirect.
    api.auth = RefreshingAuth(api.log_in)  # fetches a token, and again after a 401
    assert api.me().name == "Ana"
 
+In an asynchronous client, the function that gets a token can be async; see :doc:`async`.
+
 Retries
 -------
 
@@ -87,7 +89,8 @@ Connections
 -----------
 
 TLS, proxies and pool sizes belong to `wirecall.HttpxTransport`. Pass one to the
-client to configure it, and close it yourself.
+client to configure it, and close it yourself. Asynchronous clients use
+`wirecall.AsyncHttpxTransport`, which also has a ``pool_timeout``; see :doc:`async`.
 
 Logging
 -------

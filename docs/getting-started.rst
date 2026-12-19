@@ -39,14 +39,17 @@ a client that holds the services:
        @GET("/{pet_id}")
        def get(self, pet_id: int) -> Pet:
            """Return a pet."""
+           ...
 
        @GET("/findByStatus")
        def find_by_status(self, status: List[str]) -> List[Pet]:
            """Return the pets that have one of the statuses."""
+           ...
 
        @POST()
        def add(self, pet: Pet) -> Pet:
            """Add a pet and return it."""
+           ...
 
 
    class PetStore(Client):
@@ -62,8 +65,10 @@ Then use it:
        api.pets.add(Pet(id=2, name="Max", photo_urls=["u"]))
        assert rex.name == "Rex"
 
-The body of an endpoint is ``...`` or only a docstring. Any other body is an
-error when the class is created, except for :doc:`generators <generators>`.
+The body of an endpoint is ``...``, with a docstring before it if you like. Any other
+body is an error when the class is created, except for :doc:`generators <generators>`.
+
+To write the endpoints with ``async def``, see :doc:`async`.
 
 Mistakes show up early
 ----------------------
@@ -107,5 +112,8 @@ methods that return something, so turn that off for the modules with clients:
 
    [mypy-myapi.client]
    disable_error_code = empty-body
+
+Pyright accepts empty bodies, but only if they contain the ``...``. After a docstring
+alone it reports that the method does not return its result.
 
 Declare ``client: "PetStore"`` in a service to give ``self.client`` its type.

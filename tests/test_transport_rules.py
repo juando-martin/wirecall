@@ -5,17 +5,70 @@
 To add a transport, add a way to set it up to ``SETUPS``.
 """
 
+import asyncio
 import contextlib
+import functools
 import time
 
 import pytest
 
-from wirecall import HttpxTransport, Request, Response, Transport, TransportError
-from wirecall.testing import MockTransport, ScriptServer
+from wirecall import (
+    AsyncHttpxTransport,
+    AsyncResponse,
+    AsyncTransport,
+    HttpxTransport,
+    Request,
+    Response,
+    Transport,
+    TransportError,
+)
+from wirecall.testing import AsyncMockTransport, MockTransport, ScriptServer
+
+
+class Waiting:
+    """Gives an asynchronous transport or response a synchronous face."""
+
+    def __init__(self, target, loop):
+        self.target, self.loop = target, loop
+
+    def __getattr__(self, name):
+        value = getattr(self.target, name)
+        return self._waiting(value) if callable(value) else value
+
+    def _waiting(self, function):
+        def call(*args):
+            result = function(*args)
+            if hasattr(result, "__anext__"):
+                return self._pieces(result)
+            if asyncio.iscoroutine(result):
+                result = self.loop.run_until_complete(result)
+            return Waiting(result, self.loop) if isinstance(result, AsyncResponse) else result
+
+        return call
+
+    def _pieces(self, pieces):
+        while (piece := self.loop.run_until_complete(anext(pieces, None))) is not None:
+            yield piece
+
+    def __enter__(self):
+        self.loop.run_until_complete(self.target.__aenter__())
+        return self
+
+    def __exit__(self, *exc):
+        self.loop.run_until_complete(self.target.__aexit__(*exc))
 
 
 @contextlib.contextmanager
-def real(status, headers, pieces):
+def waiting(make):
+    """Open an asynchronous transport on a loop of its own."""
+    with contextlib.closing(asyncio.new_event_loop()) as loop:
+        with Waiting(make(), loop) as transport:
+            yield transport
+        loop.run_until_complete(loop.shutdown_default_executor())
+
+
+@contextlib.contextmanager
+def real(status, headers, pieces, make=HttpxTransport):
     """Serve a chunked response; an exception among the pieces hangs up."""
 
     def handler(connection):
@@ -28,7 +81,7 @@ def real(status, headers, pieces):
             connection.sendall(b"%x\r\n%s\r\n" % (len(piece), piece))
         connection.sendall(b"0\r\n\r\n")
 
-    with ScriptServer(handler) as server, HttpxTransport() as transport:
+    with ScriptServer(handler) as server, make() as transport:
 
         def sent():
             (raw,) = server.requests
@@ -39,9 +92,9 @@ def real(status, headers, pieces):
 
 
 @contextlib.contextmanager
-def mocked(status, headers, pieces):
+def mocked(status, headers, pieces, make=MockTransport):
     """Set up the same response in a `MockTransport`."""
-    with MockTransport() as transport:
+    with make() as transport:
 
         def anything(request):
             from wirecall.testing import MockResponse
@@ -60,7 +113,12 @@ def mocked(status, headers, pieces):
         yield transport, "http://mock.test", sent
 
 
-SETUPS = {"httpx2": real, "mock": mocked}
+SETUPS = {
+    "httpx2": real,
+    "mock": mocked,
+    "async httpx2": functools.partial(real, make=lambda: waiting(AsyncHttpxTransport)),
+    "async mock": functools.partial(mocked, make=lambda: waiting(AsyncMockTransport)),
+}
 
 
 @pytest.fixture(params=SETUPS)
@@ -70,7 +128,10 @@ def serve(request):
 
 def test_is_a_transport(serve):
     with serve(200, [], []) as (transport, _, _):
-        assert isinstance(transport, Transport)
+        if isinstance(transport, Waiting):
+            assert isinstance(transport.target, AsyncTransport)
+        else:
+            assert isinstance(transport, Transport)
 
 
 def test_request_is_sent_as_given(serve):
@@ -87,7 +148,7 @@ def test_status_is_not_interpreted(serve, status):
     headers = [("Location", "/elsewhere"), ("Retry-After", "0")]
     with serve(status, headers, []) as (transport, url, sent):
         response = transport.send(Request("GET", f"{url}/a%20b"))
-        assert isinstance(response, Response)
+        assert isinstance(getattr(response, "target", response), (Response, AsyncResponse))
         assert response.status_code == status and response.headers["location"] == "/elsewhere"
         response.close()
         sent()  # exactly one request arrived

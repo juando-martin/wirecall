@@ -7,13 +7,21 @@ from __future__ import annotations
 import codecs
 import email.utils
 import json
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+)
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, overload
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast, overload
 from urllib.parse import quote, unquote_plus, urljoin, urlsplit
 
 from ._clock import Deadline, get_clock
 from ._content import BodyContent, Content, as_content
+from ._core import run
 from ._errors import (
     BodyNotReplayable,
     DeadlineExceeded,
@@ -25,7 +33,7 @@ from ._errors import (
     default_error,
 )
 from ._headers import Headers, HeaderSource, redact_headers, redact_url
-from ._lines import iter_lines
+from ._lines import BytePieces, Decoder, LineSplitter, LineTooLong
 from ._sentinels import UNSET, Unset
 from .backends import normalize_url
 
@@ -209,18 +217,131 @@ class Request:
         return f"<Request {self.describe()} headers={headers!r}>"
 
 
-class Response:
-    """A response of the server.
+class BodyReader:
+    """Reads the body of a response, for any kind of client.
 
-    It is a context manager that closes itself. The body of a streamed response
-    is read when it is first needed.
+    The coroutines hold all the rules on limits, deadlines and broken bodies. They
+    wait only in ``_next_raw`` and ``_release``, which each kind of response defines.
+    """
 
-    Args:
-        status_code: The HTTP status.
-        headers: The header fields.
-        content: The decoded body, whole or in pieces.
-        request: The request that was sent.
-        close: Called once when the connection is no longer needed.
+    _content: Optional[bytes]
+    _closed: bool
+    _finished: bool
+    _deadline: Optional[Deadline]
+    _limits: Limits
+
+    def describe(self) -> str:
+        """Return the method and the URL, with secrets hidden."""
+        raise NotImplementedError
+
+    async def _next_raw(self) -> Optional[bytes]:
+        """Return what arrives next, or ``None`` at the end of the body."""
+        raise NotImplementedError
+
+    async def _release(self) -> None:
+        """Release the connection."""
+        raise NotImplementedError
+
+    def _check_open(self) -> None:
+        """Raise if the body can no longer be read."""
+        if self._closed and not self._finished:
+            raise TransportError(
+                f"{self.describe()}: the response was closed before its body was read"
+            )
+
+    async def _fetch_piece(self) -> Optional[bytes]:
+        """Return the next piece within the deadline, or ``None`` at the end.
+
+        The response is closed at the end of the body and after any failure.
+        """
+        try:
+            while True:
+                if self._deadline is not None and self._deadline.expired():
+                    raise DeadlineExceeded(
+                        f"{self.describe()}: the deadline of "
+                        f"{self._deadline.seconds:g} s passed while reading the body"
+                    )
+                try:
+                    piece = await self._next_raw()
+                except RequestTimeout as error:
+                    if self._deadline is not None and self._deadline.expired():
+                        raise DeadlineExceeded(str(error)) from error
+                    raise
+                if piece is None:
+                    break
+                if piece:
+                    return piece
+        except BaseException:
+            await self._shut()
+            raise
+        self._finished = True
+        await self._shut()
+        return None
+
+    async def _fetch(self) -> bytes:
+        """Read the rest of the body into memory and return it."""
+        if self._content is None:
+            self._check_open()
+            limit = self._limits.max_response_size
+            data = bytearray()
+            while (piece := await self._fetch_piece()) is not None:
+                data += piece
+                if limit is not None and len(data) > limit:
+                    await self._shut()
+                    raise ResponseTooLarge(
+                        f"{self.describe()}: the body is over {limit} bytes",
+                        cast("BaseResponse", self),
+                    )
+            self._content = bytes(data)
+        return self._content
+
+    async def _fetch_error(self) -> None:
+        """Read the start of an error body, or nothing if it is broken.
+
+        The status is known, and it matters more than the body. The rest is
+        dropped and the connection released.
+        """
+        if self._content is not None:
+            return
+        data = bytearray()
+        try:
+            self._check_open()
+            while (piece := await self._fetch_piece()) is not None:
+                data += piece
+                if len(data) >= ERROR_BODY_LIMIT:
+                    break
+            self._content = bytes(data[:ERROR_BODY_LIMIT])
+            self._finished = True
+            await self._shut()
+        except (TransportError, DecodeError):
+            self._content = b""
+
+    async def _discard(self) -> None:
+        """Read a short rest so that the connection can be reused; then close."""
+        size = 0
+        try:
+            if self._content is None and not self._closed:
+                while (piece := await self._fetch_piece()) is not None:
+                    size += len(piece)
+                    if size > DRAIN_LIMIT:
+                        break
+        except (TransportError, DecodeError):
+            pass
+        finally:
+            await self._shut()
+
+    async def _shut(self) -> None:
+        """Release the connection, once."""
+        if not self._closed:
+            self._closed = True
+            await self._release()
+
+
+class BaseResponse(BodyReader):
+    """What the responses of synchronous and asynchronous clients share.
+
+    Exceptions and `AsyncAuth` objects get one. Its body has been read, unless
+    something else is said. Using one that has not been read raises an error.
 
     Attributes:
         status_code: The HTTP status.
@@ -229,32 +350,19 @@ class Response:
     """
 
     def __init__(
-        self,
-        status_code: int,
-        headers: HeaderSource = (),
-        content: Union[bytes, Iterable[bytes]] = b"",
-        *,
-        request: Optional[Request] = None,
-        close: Optional[Callable[[], None]] = None,
+        self, status_code: int, headers: HeaderSource, request: Optional[Request]
     ) -> None:
         self.status_code = status_code
         self.headers = Headers(headers)
         self.request = request or Request("GET", "http://unknown/")
-        self._content: Optional[bytes] = None
-        self._raw: Iterator[bytes] = iter(())
-        if isinstance(content, bytes):
-            self._content = content
-        else:
-            self._raw = iter(content)
-        self._close = close
+        self._content = None
         self._closed = False
-        self._finished = self._content is not None
+        self._finished = False
         self._kept = False
         self._deadline = self.request._deadline
         self._limits = Limits()
-        self._parser: Optional[Callable[[Response, Any], Any]] = None
-        self._error_factory: Callable[[Response], HTTPError] = default_error
-        self._checks_redirects = True
+        self._parser: Optional[Callable[[BaseResponse, Any], Any]] = None
+        self._error_factory: Callable[[Any], HTTPError] = default_error
         # Set by a transport that had to shorten the read timeout.
         self._lift_timeout: Optional[Callable[[], None]] = None
 
@@ -269,83 +377,25 @@ class Response:
 
     # -- body -----------------------------------------------------------------
 
-    def _pieces(self) -> Iterator[bytes]:
-        """Yield the rest of the body as it arrives, within the deadline."""
-        if self._content is not None:
-            if self._content:
-                yield self._content
-            return
-        if self._closed and not self._finished:
-            raise TransportError(
-                f"{self.describe()}: the response was closed before its body was read"
+    def _load(self) -> bytes:
+        """Return the body, which must have been read."""
+        if self._content is None:
+            self._check_open()
+            raise RuntimeError(
+                f"{self.describe()}: the body has not been read; use "
+                f"`await response.read()` first (an auth class needs async_flow() "
+                f"for that)"
             )
-        try:
-            while True:
-                if self._deadline is not None and self._deadline.expired():
-                    raise DeadlineExceeded(
-                        f"{self.describe()}: the deadline of "
-                        f"{self._deadline.seconds:g} s passed while reading the body"
-                    )
-                try:
-                    piece = next(self._raw)
-                except StopIteration:
-                    break
-                except RequestTimeout as error:
-                    if self._deadline is not None and self._deadline.expired():
-                        raise DeadlineExceeded(str(error)) from error
-                    raise
-                if piece:
-                    yield piece
-        except GeneratorExit:
-            raise
-        except BaseException:
-            self.close()
-            raise
-        self._finished = True
-        self.close()
-
-    def read(self) -> bytes:
-        """Read the rest of the body into memory and return it.
-
-        Raises:
-            ResponseTooLarge: The body is over ``max_response_size``.
-            TransportError: The body was cut off.
-        """
-        if self._content is None:
-            limit = self._limits.max_response_size
-            data = bytearray()
-            for piece in self._pieces():
-                data += piece
-                if limit is not None and len(data) > limit:
-                    self.close()
-                    raise ResponseTooLarge(
-                        f"{self.describe()}: the body is over {limit} bytes", self
-                    )
-            self._content = bytes(data)
-        return self._content
-
-    def _read_start(self, limit: int) -> bytes:
-        """Read up to ``limit`` bytes, drop the rest and release the connection."""
-        if self._content is None:
-            data = bytearray()
-            for piece in self._pieces():
-                data += piece
-                if len(data) >= limit:
-                    break
-            self._content = bytes(data[:limit])
-            self._finished = True
-            self.close()
         return self._content
 
     def _read_error(self) -> None:
-        """Read the start of an error body, or nothing if it is broken.
+        """Make sure that the body of an error is in memory."""
+        self._load()
 
-        The status is known, and it matters more than the body.
-        """
-        try:
-            self._read_start(ERROR_BODY_LIMIT)
-        except (TransportError, DecodeError):
-            self._content = b""
+    def _drain(self) -> None:
+        """Release the connection, which reading the body has done already."""
+        if not self._closed:
+            self._load()
 
     def _hand_over(self) -> None:
         """Give the open response to the caller, and end the deadline."""
@@ -354,24 +404,10 @@ class Response:
         if self._lift_timeout is not None:
             self._lift_timeout()
 
-    def _drain(self) -> None:
-        """Read a short rest so that the connection can be reused; then close."""
-        size = 0
-        try:
-            if self._content is None and not self._closed:
-                for piece in self._pieces():
-                    size += len(piece)
-                    if size > DRAIN_LIMIT:
-                        break
-        except (TransportError, DecodeError):
-            pass
-        finally:
-            self.close()
-
     @property
     def content(self) -> bytes:
-        """The body after decompression, read into memory if it was not yet."""
-        return self.read()
+        """The body after decompression."""
+        return self._load()
 
     @property
     def charset(self) -> str:
@@ -405,34 +441,6 @@ class Response:
             raise DecodeError(
                 f"{self.describe()}: the body is not JSON: {error}", self
             ) from error
-
-    def iter_bytes(self, chunk_size: Optional[int] = None) -> Iterator[bytes]:
-        """Yield the body as it arrives, without waiting to fill a chunk.
-
-        Args:
-            chunk_size: The largest piece to yield; ``None`` for no maximum.
-        """
-        for piece in self._pieces():
-            if chunk_size is None or len(piece) <= chunk_size:
-                yield piece
-            else:
-                for start in range(0, len(piece), chunk_size):
-                    yield piece[start : start + chunk_size]
-
-    def iter_lines(self) -> Iterator[str]:
-        r"""Yield each line as soon as it is complete, without its ending.
-
-        Lines end with ``\n`` or ``\r\n`` only.
-
-        Raises:
-            ResponseTooLarge: A line is over ``max_line_length``.
-        """
-        limit = self._limits.max_line_length
-        try:
-            yield from iter_lines(self._pieces(), self.charset, limit)
-        except OverflowError as error:
-            self.close()
-            raise ResponseTooLarge(f"{self.describe()}: {error}", self) from None
 
     # -- result ---------------------------------------------------------------
 
@@ -491,6 +499,142 @@ class Response:
             return max(0.0, default)
         return max(0.0, when.timestamp() - get_clock().time())
 
+    def _wait_time(self, default: float) -> float:
+        """Return how long to wait, or raise if the deadline comes first."""
+        seconds = self.retry_after(default)
+        deadline = self.request._deadline
+        if deadline is not None and seconds >= deadline.remaining():
+            raise DeadlineExceeded(
+                f"{self.describe()}: waiting {seconds:g} s would pass the deadline "
+                f"of {deadline.seconds:g} s"
+            )
+        return seconds
+
+    def resolve(self, link: str) -> str:
+        """Return a link of this response as an absolute URL.
+
+        Args:
+            link: An absolute or relative URL, such as one to the next page.
+        """
+        return urljoin(self.url, link)
+
+    def _line_splitter(self) -> LineSplitter:
+        """Return a splitter with the charset and the limit of this response."""
+        return LineSplitter(self.charset, self._limits.max_line_length)
+
+    def _line_too_long(self, error: LineTooLong) -> ResponseTooLarge:
+        """Return the exception for a line over the limit."""
+        return ResponseTooLarge(f"{self.describe()}: {error}", self)
+
+    def __repr__(self) -> str:
+        return f"<Response {self.status_code} {self.describe()}>"
+
+
+class Response(BaseResponse):
+    """A response of the server.
+
+    It is a context manager that closes itself. The body of a streamed response
+    is read when it is first needed.
+
+    Args:
+        status_code: The HTTP status.
+        headers: The header fields.
+        content: The decoded body, whole or in pieces.
+        request: The request that was sent.
+        close: Called once when the connection is no longer needed.
+
+    Attributes:
+        status_code: The HTTP status.
+        headers: The header fields.
+        request: The request as it was sent, after authentication.
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        headers: HeaderSource = (),
+        content: Union[bytes, Iterable[bytes]] = b"",
+        *,
+        request: Optional[Request] = None,
+        close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        super().__init__(status_code, headers, request)
+        self._raw: Iterator[bytes] = iter(())
+        if isinstance(content, bytes):
+            self._content = content
+            self._finished = True
+        else:
+            self._raw = iter(content)
+        self._close = close
+
+    async def _next_raw(self) -> Optional[bytes]:
+        """Block until the next piece arrives."""
+        return next(self._raw, None)
+
+    async def _release(self) -> None:
+        """Tell the transport that the connection is free."""
+        if self._close is not None:
+            self._close()
+
+    def _pieces(self) -> Iterator[bytes]:
+        """Yield the rest of the body as it arrives, within the deadline."""
+        if self._content is not None:
+            if self._content:
+                yield self._content
+            return
+        self._check_open()
+        while (piece := run(self._fetch_piece())) is not None:
+            yield piece
+
+    def _decoded(self, decoder: Decoder[T]) -> Iterator[T]:
+        """Yield the items that a decoder makes of the rest of the body."""
+        try:
+            for piece in self._pieces():
+                yield from decoder.feed(piece)
+            yield from decoder.finish()
+        except LineTooLong as error:
+            self.close()
+            raise self._line_too_long(error) from None
+
+    def read(self) -> bytes:
+        """Read the rest of the body into memory and return it.
+
+        Raises:
+            ResponseTooLarge: The body is over ``max_response_size``.
+            TransportError: The body was cut off.
+        """
+        return run(self._fetch())
+
+    def _load(self) -> bytes:
+        """Return the body, and read it if it was not yet."""
+        return self.read()
+
+    def _read_error(self) -> None:
+        """Read the start of an error body, or nothing if it is broken."""
+        run(self._fetch_error())
+
+    def _drain(self) -> None:
+        """Read a short rest so that the connection can be reused; then close."""
+        run(self._discard())
+
+    def iter_bytes(self, chunk_size: Optional[int] = None) -> Iterator[bytes]:
+        """Yield the body as it arrives, without waiting to fill a chunk.
+
+        Args:
+            chunk_size: The largest piece to yield; ``None`` for no maximum.
+        """
+        return self._decoded(BytePieces(chunk_size))
+
+    def iter_lines(self) -> Iterator[str]:
+        r"""Yield each line as soon as it is complete, without its ending.
+
+        Lines end with ``\n`` or ``\r\n`` only.
+
+        Raises:
+            ResponseTooLarge: A line is over ``max_line_length``.
+        """
+        return self._decoded(self._line_splitter())
+
     def wait(self, default: float = 1.0) -> None:
         """Sleep for as long as the server asked in ``Retry-After``.
 
@@ -501,31 +645,13 @@ class Response:
             DeadlineExceeded: The wait is longer than the time left. Raised at
                 once, without sleeping.
         """
-        seconds = self.retry_after(default)
-        deadline = self.request._deadline
-        if deadline is not None and seconds >= deadline.remaining():
-            raise DeadlineExceeded(
-                f"{self.describe()}: waiting {seconds:g} s would pass the deadline "
-                f"of {deadline.seconds:g} s"
-            )
-        get_clock().sleep(seconds)
-
-    def resolve(self, link: str) -> str:
-        """Return a link of this response as an absolute URL.
-
-        Args:
-            link: An absolute or relative URL, such as one to the next page.
-        """
-        return urljoin(self.url, link)
+        get_clock().sleep(self._wait_time(default))
 
     # -- life cycle -----------------------------------------------------------
 
     def close(self) -> None:
         """Release the connection. The rest of the body is lost."""
-        if not self._closed:
-            self._closed = True
-            if self._close is not None:
-                self._close()
+        run(self._shut())
 
     def __enter__(self) -> Response:
         return self
@@ -533,8 +659,165 @@ class Response:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
-    def __repr__(self) -> str:
-        return f"<Response {self.status_code} {self.describe()}>"
+
+class AsyncResponse(BaseResponse):
+    """A response of the server, in an asynchronous client.
+
+    It is an asynchronous context manager that closes itself. The results of
+    endpoints have been read. The body of a streamed response must be read with
+    ``await response.read()`` before ``content``, ``text``, ``json()`` or
+    ``parse()`` can use it.
+
+    Args:
+        status_code: The HTTP status.
+        headers: The header fields.
+        content: The decoded body, whole or in pieces.
+        request: The request that was sent.
+        close: Awaited once when the connection is no longer needed.
+
+    Attributes:
+        status_code: The HTTP status.
+        headers: The header fields.
+        request: The request as it was sent, after authentication.
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        headers: HeaderSource = (),
+        content: Union[bytes, AsyncIterable[bytes]] = b"",
+        *,
+        request: Optional[Request] = None,
+        close: Optional[Callable[[], Awaitable[None]]] = None,
+    ) -> None:
+        super().__init__(status_code, headers, request)
+        self._raw: Optional[AsyncIterator[bytes]] = None
+        if isinstance(content, bytes):
+            self._content = content
+            self._finished = True
+        else:
+            self._raw = aiter(content)
+        self._close = close
+
+    async def _next_raw(self) -> Optional[bytes]:
+        """Wait until the next piece arrives."""
+        return None if self._raw is None else await anext(self._raw, None)
+
+    async def _release(self) -> None:
+        """Close the source of the body, and tell the transport."""
+        try:
+            # Python would close a dropped generator too, but late.
+            close = getattr(self._raw, "aclose", None)
+            if close is not None:
+                await close()
+        finally:
+            if self._close is not None:
+                await self._close()
+
+    async def read(self) -> bytes:
+        """Read the rest of the body into memory and return it.
+
+        Raises:
+            ResponseTooLarge: The body is over ``max_response_size``.
+            TransportError: The body was cut off.
+        """
+        return await self._fetch()
+
+    def iter_bytes(self, chunk_size: Optional[int] = None) -> AsyncIterator[bytes]:
+        """Yield the body as it arrives, without waiting to fill a chunk.
+
+        Args:
+            chunk_size: The largest piece to yield; ``None`` for no maximum.
+        """
+        return AsyncItems(self, BytePieces(chunk_size))
+
+    def iter_lines(self) -> AsyncIterator[str]:
+        r"""Yield each line as soon as it is complete, without its ending.
+
+        Lines end with ``\n`` or ``\r\n`` only.
+
+        Raises:
+            ResponseTooLarge: A line is over ``max_line_length``.
+        """
+        return AsyncItems(self, self._line_splitter())
+
+    async def wait(self, default: float = 1.0) -> None:
+        """Sleep for as long as the server asked in ``Retry-After``.
+
+        Args:
+            default: Seconds to sleep if the response has no such header.
+
+        Raises:
+            DeadlineExceeded: The wait is longer than the time left. Raised at
+                once, without sleeping.
+        """
+        await get_clock().async_sleep(self._wait_time(default))
+
+    async def close(self) -> None:
+        """Release the connection. The rest of the body is lost."""
+        await self._shut()
+
+    async def __aenter__(self) -> AsyncResponse:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+
+class AsyncItems(AsyncIterator[T]):
+    """The items that a decoder makes of a body, as they arrive.
+
+    It is not an async generator, because Python finishes those late if a loop over
+    them stops early.
+
+    Args:
+        response: The response, which is closed at the end and after any failure.
+        decoder: Makes the items.
+    """
+
+    def __init__(self, response: AsyncResponse, decoder: Decoder[T]) -> None:
+        self._response = response
+        self._decoder = decoder
+        self._ready: Iterator[T] = iter(())
+        self._started = False
+        self._ended = False
+        self._failed = False
+
+    async def __anext__(self) -> T:
+        if self._failed:
+            # It must not look like the end of the body.
+            raise TransportError(
+                f"{self._response.describe()}: the stream was interrupted before its "
+                f"end, so it cannot go on"
+            )
+        try:
+            while True:
+                for item in self._ready:
+                    return item
+                if self._ended:
+                    break
+                piece = await self._next_piece()
+                if piece is None:
+                    self._ended = True
+                    self._ready = self._decoder.finish()
+                else:
+                    self._ready = self._decoder.feed(piece)
+        except BaseException as error:
+            self._failed = True
+            await self._response.close()
+            if isinstance(error, LineTooLong):
+                raise self._response._line_too_long(error) from None
+            raise
+        raise StopAsyncIteration
+
+    async def _next_piece(self) -> Optional[bytes]:
+        """Return the next piece, or a body that is in memory already."""
+        response, first = self._response, not self._started
+        self._started = True
+        if response._content is not None:
+            return response._content if first else None
+        response._check_open()
+        return await response._fetch_piece()
 
 
 def _default_converter() -> ConverterProtocol:

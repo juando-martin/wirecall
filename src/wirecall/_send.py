@@ -7,11 +7,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from typing import Any, Generic, Optional, Union
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from ._auth import Auth
+from ._auth import AsyncAuth, Auth, AuthSteps
 from ._clock import get_clock
+from ._core import Operations, ResponseT
 from ._errors import (
     BodyNotReplayable,
     ConnectError,
@@ -22,14 +23,13 @@ from ._errors import (
     TransportError,
 )
 from ._messages import (
+    BaseResponse,
     Limits,
     Request,
-    Response,
     origin_of,
     split_timeout,
 )
 from ._retry import Retry
-from ._transport import Transport
 
 logger = logging.getLogger("wirecall")
 
@@ -48,7 +48,7 @@ class SendSettings:
     """What applies to one call besides the request itself."""
 
     home: tuple[str, str, Optional[int]]
-    auth: Optional[Auth] = None
+    auth: Union[Auth, AsyncAuth, None] = None
     retry: Optional[Retry] = None
     idempotent: bool = False
     follow_redirects: bool = True
@@ -81,25 +81,27 @@ def check_origin(origin: str) -> str:
     return origin
 
 
-class Sender:
-    """Sends requests through a transport.
+class Sender(Generic[ResponseT]):
+    """Sends requests, for any kind of client.
+
+    Its methods wait only in the operations and in the body of the response.
 
     Args:
-        transport: The transport.
+        operations: How to exchange messages and how to sleep.
         settings: What applies to this call.
         stream: Whether to leave the body of the response unread.
     """
 
     def __init__(
-        self, transport: Transport, settings: SendSettings, stream: bool
+        self, operations: Operations[ResponseT], settings: SendSettings, stream: bool
     ) -> None:
-        self.transport = transport
+        self.operations = operations
         self.settings = settings
         self.stream = stream
 
     # -- retries --------------------------------------------------------------
 
-    def send(self, request: Request) -> Response:
+    async def send(self, request: Request) -> ResponseT:
         """Send a request, again if the retry policy says so.
 
         Raises:
@@ -110,10 +112,10 @@ class Sender:
         while True:
             number += 1
             attempt = _Attempt()
-            response: Optional[Response] = None
+            response: Optional[ResponseT] = None
             failure: Optional[TransportError] = None
             try:
-                response = self._attempt(request, attempt)
+                response = await self._attempt(request, attempt)
             except TransportError as error:
                 failure = error
             more = policy is not None and number < policy.attempts
@@ -132,7 +134,7 @@ class Sender:
                 if delay is not None:
                     reason: Any = failure or (response and response.status_code)
                     if response is not None:
-                        response._drain()
+                        await response._discard()
                     logger.info(
                         "%s: attempt %d failed (%s); retrying in %.2f s",
                         _name(request),
@@ -140,7 +142,7 @@ class Sender:
                         type(reason).__name__ if failure else reason,
                         delay,
                     )
-                    get_clock().sleep(delay)
+                    await self.operations.sleep(delay)
                     continue
             if failure is not None:
                 raise failure
@@ -167,14 +169,14 @@ class Sender:
 
     # -- redirects ------------------------------------------------------------
 
-    def _attempt(self, original: Request, attempt: _Attempt) -> Response:
+    async def _attempt(self, original: Request, attempt: _Attempt) -> ResponseT:
         """Send once, following redirects, and read the body if it is wanted."""
         request = original.copy()
         if origin_of(request.url) != self.settings.home:
             self._strip(request)
         hops = 0
         while True:
-            response = self._authenticated(request, attempt)
+            response = await self._authenticated(request, attempt)
             # A redirect may repeat what auth has added, so keep it hidden.
             sent = response.request
             request._secret_query |= sent._secret_query
@@ -194,23 +196,30 @@ class Sender:
                             response,
                         )
                     request = self._redirected(request, response, location)
-                    response._drain()
+                    await response._discard()
                     continue
-                self._read(response)
+                await self._read(response)
             except BaseException:
-                response.close()
+                await response._shut()
                 raise
             return response
 
-    def _read(self, response: Response) -> None:
+    async def _read_ahead(self, response: BaseResponse) -> None:
+        """Read an error body, unless the caller asked to stream it."""
+        if self.settings.cut_errors:
+            await response._fetch_error()
+        elif not self.stream:
+            await response._fetch()
+
+    async def _read(self, response: BaseResponse) -> None:
         """Read the body, unless the result is a stream."""
         response._limits = self.settings.limits
         if self.stream:
             return
         if self.settings.cut_errors and response.status_code >= 400:
-            response._read_error()
+            await response._fetch_error()
         else:
-            response.read()
+            await response._fetch()
 
     def _strip(self, request: Request) -> None:
         """Keep only the headers that may go to another origin."""
@@ -220,7 +229,7 @@ class Sender:
                 del request.headers[name]
 
     def _redirected(
-        self, request: Request, response: Response, location: str
+        self, request: Request, response: BaseResponse, location: str
     ) -> Request:
         """Return the request that follows a redirect.
 
@@ -282,41 +291,39 @@ class Sender:
 
     # -- authentication -------------------------------------------------------
 
-    def _authenticated(self, request: Request, attempt: _Attempt) -> Response:
+    async def _authenticated(self, request: Request, attempt: _Attempt) -> ResponseT:
         """Send a request with credentials, if its origin may have them."""
         auth = self.settings.auth
         if auth is None or origin_of(request.url) != self.settings.home:
-            return self._one(request.copy(), attempt)
-        flow = auth.flow(request.copy())
-        response: Optional[Response] = None
+            return await self._one(request.copy(), attempt)
+        steps = AuthSteps(auth, request.copy(), self.operations.waits)
+        response: Optional[ResponseT] = None
         try:
-            signed = next(flow)
+            signed = await steps.advance(None)
+            if signed is None:
+                raise TypeError(f"{type(auth).__name__}.flow() must yield the request")
             while True:
                 _mark_secrets(request, signed)
-                response = self._one(signed.copy(), attempt)
-                try:
-                    signed = flow.send(response)
-                except StopIteration:
+                response = await self._one(signed.copy(), attempt)
+                if self.operations.waits and response.status_code >= 400:
+                    await self._read_ahead(response)
+                again = await steps.advance(response)
+                if again is None or not again.replayable:
+                    # A body that cannot be sent again makes this the result.
                     return response
-                if not signed.replayable:
-                    # It cannot be sent again, so this response is the result.
-                    return response
-                response._drain()
+                signed = again
+                await response._discard()
                 response = None
-        except StopIteration:
-            raise TypeError(
-                f"{type(auth).__name__}.flow() must yield the request"
-            ) from None
         except BaseException:
             if response is not None:
-                response.close()
+                await response._shut()
             raise
         finally:
-            flow.close()
+            await steps.close()
 
     # -- one exchange ---------------------------------------------------------
 
-    def _one(self, request: Request, attempt: _Attempt) -> Response:
+    async def _one(self, request: Request, attempt: _Attempt) -> ResponseT:
         """Send one request and get the headers of one response."""
         deadline = request._deadline
         if deadline is not None:
@@ -333,7 +340,7 @@ class Sender:
         start = clock.monotonic()
         outcome: Any = "failed"
         try:
-            response = self.transport.send(request)
+            response = await self.operations.send(request)
             attempt.sent = True
             outcome = response.status_code
         except (ConnectError, PoolTimeout) as error:

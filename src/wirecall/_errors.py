@@ -8,7 +8,7 @@ import json
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
-    from ._messages import Response
+    from ._messages import BaseResponse
 
 
 class WirecallError(Exception):
@@ -34,7 +34,8 @@ class ConnectTimeout(ConnectError, RequestTimeout):
 class PoolTimeout(RequestTimeout):
     """Every connection of the pool is in use.
 
-    The usual cause is streams that were never closed.
+    The usual causes are streams that were never closed, and asynchronous clients
+    that start many more calls at once than the pool has connections.
     """
 
 
@@ -45,9 +46,9 @@ class DeadlineExceeded(TransportError):
 class _ResponseError(WirecallError):
     """An error that may have a response."""
 
-    response: Optional[Response]
+    response: Optional[BaseResponse]
 
-    def __init__(self, message: str, response: Optional[Response] = None) -> None:
+    def __init__(self, message: str, response: Optional[BaseResponse] = None) -> None:
         super().__init__(message)
         self.response = response
 
@@ -97,7 +98,7 @@ class HTTPError(WirecallError):
         response: The response, whose body has been read.
     """
 
-    def __init__(self, response: Response) -> None:
+    def __init__(self, response: BaseResponse) -> None:
         super().__init__(response)
         self.response = response
 
@@ -195,7 +196,7 @@ _BY_STATUS: dict[int, type[HTTPError]] = {
 }
 
 
-def default_error(response: Response) -> HTTPError:
+def default_error(response: BaseResponse) -> HTTPError:
     """Return the built-in exception for the status of a response."""
     status = response.status_code
     kind = _BY_STATUS.get(status)

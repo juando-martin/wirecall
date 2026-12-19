@@ -1,5 +1,26 @@
 # Changes
 
+## 0.2.0 (unreleased)
+
+- `AsyncClient` and `AsyncService`, for endpoints written with `async def`. Retries,
+  redirects, authentication and deadlines follow the same rules as in `Client`.
+- `AsyncStream` and `AsyncLines`, which are opened with `async with`, and
+  `AsyncClient.stream()` for streams that are not declared.
+- In async clients, raw bodies can be async iterables, and `BearerAuth` and
+  `RefreshingAuth` accept async functions. Own auth classes can add `async_flow()`.
+- `Stream.response` gives the status and headers of a stream.
+- `AsyncHttpxTransport`, `AsyncResponse`, `AsyncAuth`, `AsyncTransport` and
+  `wirecall.testing.AsyncMockTransport`.
+- `wirecall.testing.assert_same_api` checks that the sync and the async form of a client
+  have the same endpoints.
+- `HTTPError.response` is annotated as the new `BaseResponse`. Nothing changes at run
+  time, but type checkers now reject `error.response.wait()` and other methods that only
+  a synchronous `Response` has.
+- Importing a client with many connected models is much faster, because each model is
+  checked once and not for every endpoint.
+- The guide and the example put `...` after the docstring of an endpoint, which pyright
+  needs.
+
 ## 0.1.2 (2026-12-19)
 
 Fixes of problems found in a review of 0.1.1:

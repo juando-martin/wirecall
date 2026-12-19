@@ -14,6 +14,12 @@ Clients and services
 .. autoclass:: wirecall.Service
    :members:
 
+.. autoclass:: wirecall.AsyncClient
+   :members:
+
+.. autoclass:: wirecall.AsyncService
+   :members:
+
 .. autoclass:: wirecall.service
    :members:
 
@@ -103,8 +109,18 @@ Messages
 .. autoclass:: wirecall.Request
    :members:
 
+.. autoclass:: wirecall.BaseResponse
+   :members:
+
 .. autoclass:: wirecall.Response
    :members:
+   :inherited-members:
+   :show-inheritance:
+
+.. autoclass:: wirecall.AsyncResponse
+   :members:
+   :inherited-members:
+   :show-inheritance:
 
 .. autoclass:: wirecall.Headers
    :members:
@@ -125,6 +141,12 @@ Results
    :members:
 
 .. autoclass:: wirecall.Lines
+   :members:
+
+.. autoclass:: wirecall.AsyncStream
+   :members:
+
+.. autoclass:: wirecall.AsyncLines
    :members:
 
 .. autodata:: wirecall.ByteStream
@@ -178,6 +200,9 @@ Authentication
 .. autoclass:: wirecall.Auth
    :members:
 
+.. autoclass:: wirecall.AsyncAuth
+   :members:
+
 .. autoclass:: wirecall.BearerAuth
    :members:
 
@@ -202,7 +227,13 @@ Transport
 .. autoclass:: wirecall.Transport
    :members:
 
+.. autoclass:: wirecall.AsyncTransport
+   :members:
+
 .. autoclass:: wirecall.HttpxTransport
+   :members:
+
+.. autoclass:: wirecall.AsyncHttpxTransport
    :members:
 
 Errors

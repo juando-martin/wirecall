@@ -417,3 +417,50 @@ def test_recursive_model():
 @dataclass
 class Node:
     next: Optional["Node"] = None
+
+
+def test_models_are_checked_once(monkeypatch):
+    converter, checked = Converter(), []
+    original = Converter._model
+    monkeypatch.setattr(Converter, "_model", lambda self, tp: checked.append(tp) or original(self, tp))
+    converter.check(Node)
+    first = len(checked)
+    converter.check(List[Node])
+    assert first and len(checked) == first
+
+
+def test_failed_check_is_not_remembered():
+    @dataclass
+    class Inner:
+        value: complex
+
+    @dataclass
+    class Outer:
+        inner: Inner
+
+    converter = Converter()
+    for _ in range(2):
+        with pytest.raises(TypeError, match="Outer.inner"):
+            converter.check(Outer)
+    converter.register_structure_hook(complex, lambda data, tp: complex(data))
+    converter.check(Outer)
+
+
+def test_hook_makes_checks_run_again():
+    @dataclass
+    class A:
+        x: int
+
+    @dataclass
+    class B:
+        x: int
+
+    @dataclass
+    class Holder:
+        value: A
+
+    converter = Converter()
+    converter.check(Holder)
+    assert converter._checked[True]
+    converter.register_subclass_resolver(B, lambda data: B)
+    assert not converter._checked[True]

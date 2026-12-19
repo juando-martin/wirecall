@@ -312,8 +312,15 @@ class Converter(BaseConverter):
         self._unstructure_hooks: dict[Any, Callable[[Any], Any]] = {}
         self._resolvers: dict[Any, Callable[[Any], Any]] = {}
         self._models: dict[Any, Model] = {}
+        # The types that passed a check, for sending (False) and reading (True).
+        self._checked: dict[bool, set[Any]] = {False: set(), True: set()}
 
     # -- hooks ----------------------------------------------------------------
+
+    def _forget_checks(self) -> None:
+        """Check every type again, because a new hook changes what passes."""
+        for passed in self._checked.values():
+            passed.clear()
 
     def register_structure_hook(
         self, tp: type[C], hook: Callable[[Any, Any], C]
@@ -325,6 +332,7 @@ class Converter(BaseConverter):
             hook: Called with the JSON data and the wanted type.
         """
         self._structure_hooks[tp] = hook
+        self._forget_checks()
 
     def register_unstructure_hook(self, tp: type[C], hook: Callable[[C], Any]) -> None:
         """Set how the instances of a class are sent.
@@ -334,6 +342,7 @@ class Converter(BaseConverter):
             hook: Returns JSON data, or anything that can be converted to it.
         """
         self._unstructure_hooks[tp] = hook
+        self._forget_checks()
 
     def register_subclass_resolver(
         self, tp: type[C], resolver: Callable[[Any], type[C]]
@@ -345,6 +354,7 @@ class Converter(BaseConverter):
             resolver: Returns the class for the JSON data.
         """
         self._resolvers[tp] = resolver
+        self._forget_checks()
 
     # -- sending --------------------------------------------------------------
 
@@ -747,7 +757,7 @@ class Converter(BaseConverter):
             TypeError: It cannot, or it has a union whose members cannot be
                 told apart.
         """
-        self._check(tp, set(), reading=True)
+        self._check_once(tp, reading=True)
 
     def check_send(self, tp: Any) -> None:
         """Check that a type can be sent as JSON.
@@ -755,7 +765,17 @@ class Converter(BaseConverter):
         Raises:
             TypeError: It cannot.
         """
-        self._check(tp, set(), reading=False)
+        self._check_once(tp, reading=False)
+
+    def _check_once(self, tp: Any, *, reading: bool) -> None:
+        """Check a type, skipping the models inside it that have passed before.
+
+        The endpoints of a large API share most of their models.
+        """
+        seen: set[Any] = set()
+        self._check(tp, seen, reading=reading)
+        # Only now, because a model is marked as seen before its fields pass.
+        self._checked[reading] |= seen
 
     def _check(self, tp: Any, seen: set[Any], *, reading: bool) -> None:
         """Look for unsupported types in a type, at any depth."""
@@ -802,7 +822,7 @@ class Converter(BaseConverter):
             raise TypeError(f"cannot convert {type_name(tp)}")
         if issubclass(origin, SCALAR_TYPES) or is_pydantic(tp):
             return
-        if tp in seen:
+        if tp in seen or tp in self._checked[reading]:
             return
         seen.add(tp)
         name = origin.__name__

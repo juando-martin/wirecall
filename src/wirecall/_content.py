@@ -9,9 +9,10 @@ every time it is asked for one.
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import AsyncIterable, AsyncIterator, Iterable, Iterator
 from pathlib import Path
 from typing import IO, Any, Optional, Union
 
@@ -36,13 +37,17 @@ class Content:
     _started = False
 
     def __iter__(self) -> Iterator[bytes]:
+        self._start()
+        return self._open()
+
+    def _start(self) -> None:
+        """Note that the body is read, or raise if it cannot be read again."""
         if self._started and not self.replayable:
             raise BodyNotReplayable(
                 "the request body can be read only once, and it was already used; "
                 "pass bytes, a pathlib.Path or a seekable file to allow resending"
             )
         self._started = True
-        return self._open()
 
     def _open(self) -> Iterator[bytes]:
         """Start a new pass over the bytes."""
@@ -71,6 +76,8 @@ class FileWindow:
     """
 
     def __init__(self, file: IO[bytes]) -> None:
+        if inspect.iscoroutinefunction(getattr(file, "read", None)):
+            raise TypeError("async files cannot be uploaded; pass the path instead")
         if isinstance(file, io.TextIOBase):
             raise TypeError("files must be opened in binary mode")
         self.file = file
@@ -127,7 +134,32 @@ class IterableContent(Content):
         return iter(self.source)
 
 
+class AsyncContent(Content):
+    """Bytes from an async iterable, which only asynchronous clients can send.
+
+    An iterator can be read only once, and so can an open file.
+    """
+
+    def __init__(self, source: AsyncIterable[bytes]) -> None:
+        self.source = source
+        self.replayable = not hasattr(source, "__anext__") and not is_file(source)
+
+    def __iter__(self) -> Iterator[bytes]:
+        raise TypeError("this request body can be read only with `async for`")
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        self._start()
+        return aiter(self.source)
+
+
 BodyContent = Union[bytes, Content, None]
+
+
+def is_async(value: Any) -> bool:
+    """Tell whether a value can be read only with ``async for``."""
+    # Ask the type: async files pass unknown attributes on to the real file.
+    kind = type(value)
+    return hasattr(kind, "__aiter__") and not hasattr(kind, "__iter__")
 
 
 def is_file(value: Any) -> bool:
@@ -140,6 +172,7 @@ def is_raw(value: Any) -> bool:
     return (
         isinstance(value, (bytes, bytearray, memoryview, Path, Content, Iterator))
         or is_file(value)
+        or is_async(value)
         or hasattr(value, "__next__")
     )
 
@@ -158,6 +191,8 @@ def as_content(value: Any) -> BodyContent:
         return value.encode("utf-8")
     if isinstance(value, Path):
         return PathContent(value)
+    if is_async(value):
+        return AsyncContent(value)
     if is_file(value):
         return FileContent(value)
     if isinstance(value, Iterable) and not isinstance(value, dict):

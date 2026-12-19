@@ -27,12 +27,13 @@ from typing import (
 from ._auth import Auth
 from ._headers import Headers
 from ._markers import BodyParam, ParamInfo, ParamMarker, PathParam, QueryParam
-from ._messages import Response, Timeout
+from ._messages import AsyncResponse, Response, Timeout
 from ._readers import (
     NO_ANNOTATION,
     Reader,
     WithResponse,
     build_reader,
+    check_form,
     data_type,
     result_kind,
 )
@@ -55,12 +56,12 @@ from ._types import (
 )
 
 if TYPE_CHECKING:
-    from ._client import Service
+    from ._base import BaseService
     from ._converter import ConverterProtocol
 
 P = ParamSpec("P")
 R = TypeVar("R")
-S = TypeVar("S", bound="Service")
+S = TypeVar("S", bound="BaseService")
 
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -83,7 +84,7 @@ class EndpointOptions(TypedDict, total=False):
             that return `Response`.
         stream: ``True`` leaves the body unread; only for endpoints that return
             `Response`.
-        chunk_size: The largest piece of ``Stream[bytes]`` and ``Stream[str]``.
+        chunk_size: The largest piece of a stream of ``bytes`` or ``str``.
         follow_redirects: ``False`` returns the redirect itself.
         resend_body_to: Other origins to which a redirect may send the body
             again, or a function that judges a URL.
@@ -268,18 +269,34 @@ def make_wrapper(declaration: Declaration) -> Any:
     """Return the function that callers use in place of the author's method."""
     function = declaration.function
 
-    @functools.wraps(function)
-    def endpoint(self: Any, /, *args: Any, **kwargs: Any) -> Any:
-        from ._client import Service
+    def check(self: Any) -> None:
+        from ._base import BaseService
 
-        if not isinstance(self, Service):
+        if not isinstance(self, BaseService):
             raise TypeError(
                 f"{function.__qualname__} is an endpoint, so its class must derive "
-                f"from Service or Client"
+                f"from Service, AsyncService or a client"
             )
-        return self._call(declaration, args, kwargs)
 
-    endpoint._wirecall = declaration  # type: ignore[attr-defined]
+    endpoint: Any
+    if inspect.iscoroutinefunction(function):
+
+        @functools.wraps(function)
+        async def async_endpoint(self: Any, /, *args: Any, **kwargs: Any) -> Any:
+            check(self)
+            return await self._wait(declaration, args, kwargs)
+
+        endpoint = async_endpoint
+    else:
+
+        @functools.wraps(function)
+        def sync_endpoint(self: Any, /, *args: Any, **kwargs: Any) -> Any:
+            check(self)
+            return self._call(declaration, args, kwargs)
+
+        endpoint = sync_endpoint
+
+    endpoint._wirecall = declaration
     return endpoint
 
 
@@ -472,6 +489,8 @@ def _analyse(
     """Work out the parameters and the result of an endpoint."""
     function, options = declaration.function, declaration.options
     generator = body_mode(function, options.get("stub", False)) == "generator"
+    is_async = getattr(owner, "_is_async", False)
+    _check_keyword(function, is_async, generator)
     hints = resolve_hints(declaration, owner)
     path = join_path(prefix, declaration.path)
     open_names = placeholders(check_path(path))
@@ -538,6 +557,10 @@ def _analyse(
     if generator:
         result = _generator_result(result)
     reader = build_reader(result) if not generator else _generator_reader(result)
+    opens = is_async and not inspect.iscoroutinefunction(function)
+    check_form(result, reader, is_async, opens=opens)
+    if is_async:
+        _check_opening(opens, result, options)
     none_on = _check_options(declaration, result, generator)
     return Spec(
         declaration,
@@ -551,6 +574,35 @@ def _analyse(
         none_on,
         hints,
     )
+
+
+def _check_keyword(function: Any, is_async: bool, generator: bool) -> None:
+    """Check that ``async def`` is used in asynchronous classes, and only there."""
+    if inspect.iscoroutinefunction(function) and not is_async:
+        raise TypeError("an `async def` endpoint needs AsyncService or AsyncClient")
+    if generator and is_async:
+        raise TypeError(
+            "generator endpoints need Service or Client; here, call endpoints from a "
+            "plain `async def` method"
+        )
+
+
+def _check_opening(opens: bool, result: Any, options: EndpointOptions) -> None:
+    """Check the options that depend on whether ``async with`` sends the request."""
+    stream = bool(options.get("stream"))
+    if stream and not opens:
+        raise TypeError(
+            "stream=True needs a plain `def` that returns AsyncResponse, because "
+            "`async with` sends the request"
+        )
+    if opens and not stream and result_kind(result) is AsyncResponse:
+        raise TypeError(
+            "an endpoint that returns AsyncResponse needs `async def`, or stream=True"
+        )
+    if opens and options.get("none_on", ()) != ():
+        raise TypeError(
+            "none_on cannot be used with `async with`; catch NotFound around the block"
+        )
 
 
 def _request_type() -> Any:
@@ -657,12 +709,12 @@ def _check_options(
     options = declaration.options
     kind = result_kind(result)
     if not options.get("raise_for_status", True):
-        if generator or kind is not Response:
+        if generator or kind not in (Response, AsyncResponse):
             raise TypeError("raise_for_status=False needs the result type Response")
-    if options.get("stream") and kind is not Response:
+    if options.get("stream") and kind not in (Response, AsyncResponse):
         raise TypeError("stream=True needs the result type Response")
     if not options.get("follow_redirects", True) and not generator:
-        if kind not in (Response, Headers, None, NoneType):
+        if kind not in (Response, AsyncResponse, Headers, None, NoneType):
             raise TypeError(
                 "follow_redirects=False needs a generator, or the result type "
                 "Response, Headers or None"
@@ -680,7 +732,7 @@ def _check_options(
             except ValueError as error:
                 raise TypeError(str(error)) from None
     if declaration.method == "HEAD" and not generator and result is not NO_ANNOTATION:
-        allowed = (Response, Headers, None, NoneType)
+        allowed = (Response, AsyncResponse, Headers, None, NoneType)
         inner = data_type(result)
         empty = kind is WithResponse and strip(inner) in (None, NoneType)
         if kind not in allowed and not empty:

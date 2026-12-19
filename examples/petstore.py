@@ -93,22 +93,27 @@ class Pets(Service, path="/pet"):
     @GET("/{pet_id}", none_on=404)
     def get(self, pet_id: int) -> Optional[Pet]:
         """Return a pet, or ``None`` if it does not exist."""
+        ...
 
     @GET("/findByStatus")
     def find_by_status(self, status: Status) -> List[Pet]:
         """Return the pets with a status."""
+        ...
 
     @GET("/findByTags")
     def find_by_tags(self, tags: List[str]) -> List[Pet]:
         """Return the pets that have any of the tags."""
+        ...
 
     @POST()
     def add(self, pet: Pet) -> Pet:
         """Add a pet and return it as the store saved it."""
+        ...
 
     @PUT()
     def update(self, pet: Pet) -> Pet:
         """Replace a pet that has the same ID."""
+        ...
 
     @POST("/{pet_id}")
     def rename(
@@ -118,10 +123,12 @@ class Pets(Service, path="/pet"):
         status: Query[Optional[Status]] = None,
     ) -> None:
         """Change the name or the status of a pet."""
+        ...
 
     @DELETE("/{pet_id}")
     def delete(self, pet_id: int, api_key: Header[Optional[str]] = None) -> None:
         """Remove a pet."""
+        ...
 
     @POST("/{pet_id}/uploadImage")
     def upload_image(
@@ -131,6 +138,7 @@ class Pets(Service, path="/pet"):
         additional_metadata: Optional[str] = None,
     ) -> Pet:
         """Add a picture to a pet and return the pet."""
+        ...
 
 
 class Orders(Service, path="/order"):
@@ -139,14 +147,17 @@ class Orders(Service, path="/order"):
     @POST()
     def place(self, order: Order) -> Order:
         """Place an order."""
+        ...
 
     @GET("/{order_id}", none_on=404)
     def get(self, order_id: int) -> Optional[Order]:
         """Return an order, or ``None`` if it does not exist."""
+        ...
 
     @DELETE("/{order_id}")
     def delete(self, order_id: int) -> None:
         """Cancel an order."""
+        ...
 
 
 class Store(Service, path="/store"):
@@ -157,6 +168,7 @@ class Store(Service, path="/store"):
     @GET("/inventory")
     def inventory(self) -> Dict[str, int]:
         """Return how many pets have each status."""
+        ...
 
 
 class Users(Service, path="/user"):
@@ -165,6 +177,7 @@ class Users(Service, path="/user"):
     @POST()
     def create(self, user: User) -> User:
         """Add a user."""
+        ...
 
     @POST("/createWithList")
     def create_all(self, users: List[User]) -> List[User]:
@@ -172,28 +185,34 @@ class Users(Service, path="/user"):
 
         The specification promises a single user, but the server sends a list.
         """
+        ...
 
     @GET("/login")
     def log_in(
         self, username: str, password: Annotated[str, QueryParam(secret=True)]
     ) -> str:
         """Start a session and return a message about it."""
+        ...
 
     @GET("/logout")
     def log_out(self) -> None:
         """End the session."""
+        ...
 
     @GET("/{username}", none_on=404)
     def get(self, username: str) -> Optional[User]:
         """Return a user, or ``None`` if there is none with that name."""
+        ...
 
     @PUT("/{username}")
     def update(self, username: str, user: User) -> None:
         """Replace a user."""
+        ...
 
     @DELETE("/{username}")
     def delete(self, username: str) -> None:
         """Remove a user."""
+        ...
 
 
 class PetStore(Client):

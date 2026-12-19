@@ -8,13 +8,21 @@ import io
 import typing
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Generic, Optional, Protocol, TypeVar, Union
+from typing import Any, Generic, Optional, Protocol, TypeVar, Union, cast
 
 from ._converter import ConverterProtocol, StructureError
 from ._errors import DecodeError, WirecallError
 from ._headers import Headers
-from ._messages import Request, Response
-from ._streams import Lines, Stream, byte_stream, text_chunks, text_stream
+from ._lines import BytePieces, Decoder, LineSplitter, TextPieces
+from ._messages import AsyncResponse, BaseResponse, Request, Response
+from ._streams import (
+    AsyncLines,
+    AsyncStream,
+    Lines,
+    Stream,
+    byte_stream,
+    text_stream,
+)
 from ._types import (
     NoneType,
     allows_none,
@@ -244,7 +252,7 @@ class JsonReader(BaseReader):
 def decode(
     body: bytes,
     tp: Any,
-    response: Response,
+    response: BaseResponse,
     context: ReadContext,
     *,
     plain_text: bool = False,
@@ -306,9 +314,54 @@ class WithResponseReader(BaseReader):
         return self.wrap(self.inner.read(response, context), response)
 
     @staticmethod
-    def wrap(data: Any, response: Response) -> WithResponse[Any]:
+    def wrap(data: Any, response: BaseResponse) -> WithResponse[Any]:
         """Put data and the headers of a response together."""
         return WithResponse(data, response.status_code, response.headers, response.url)
+
+
+def piece_decoder(
+    text: bool, response: BaseResponse, context: ReadContext
+) -> Decoder[Any]:
+    """Return what cuts a body into pieces of bytes or text."""
+    if text:
+        return TextPieces(response.charset, context.chunk_size)
+    return BytePieces(context.chunk_size)
+
+
+class JsonLines:
+    """Converts each line when it is asked for, and skips blank ones.
+
+    Args:
+        tp: The type of the items.
+        response: The response that they come from.
+        context: The converter and the name of the endpoint.
+    """
+
+    def __init__(self, tp: Any, response: BaseResponse, context: ReadContext) -> None:
+        self._type = tp
+        self._response = response
+        self._context = context
+        self._splitter: LineSplitter = response._line_splitter()
+        self._number = 0
+
+    def feed(self, piece: bytes) -> Iterator[Any]:
+        """Yield the values of the lines that a piece completes."""
+        return self._convert(self._splitter.feed(piece))
+
+    def finish(self) -> Iterator[Any]:
+        """Yield the value of a last line without an ending."""
+        return self._convert(self._splitter.finish())
+
+    def _convert(self, lines: Iterator[str]) -> Iterator[Any]:
+        """Yield the values of some lines."""
+        for line in lines:
+            self._number += 1
+            if line.strip():
+                where = f"line {self._number}: "
+                raw = line.encode("utf-8")
+                yield decode(
+                    raw, self._type, self._response, self._context, where=where
+                )
 
 
 class StreamReader(BaseReader):
@@ -343,12 +396,8 @@ class ChunkReader(StreamReader):
 
     def open(self, response: Response, context: ReadContext) -> Stream[Any]:
         """Return the pieces of the body."""
-        items: Iterator[Any]
-        if self.text:
-            items = text_chunks(response, context.chunk_size)
-        else:
-            items = response.iter_bytes(context.chunk_size)
-        return Stream(response, items)
+        decoder = piece_decoder(self.text, response, context)
+        return Stream(response, response._decoded(decoder))
 
 
 class NdjsonReader(StreamReader):
@@ -366,15 +415,40 @@ class NdjsonReader(StreamReader):
 
     def open(self, response: Response, context: ReadContext) -> Stream[Any]:
         """Return the values of the lines that are not empty."""
-        return Stream(response, self._items(response, context))
+        decoder = JsonLines(self.type, response, context)
+        return Stream(response, response._decoded(decoder))
 
-    def _items(self, response: Response, context: ReadContext) -> Iterator[Any]:
-        """Convert each line when it is asked for, and skip blank ones."""
-        for number, line in enumerate(response.iter_lines(), 1):
-            if line.strip():
-                where = f"line {number}: "
-                raw = line.encode("utf-8")
-                yield decode(raw, self.type, response, context, where=where)
+
+class AsyncStreamReader(BaseReader):
+    """Describes an `AsyncStream`, which opens its response by itself.
+
+    Args:
+        cls: The class of the result.
+        item: The type of the items.
+    """
+
+    stream = True
+
+    def __init__(self, cls: type[AsyncStream[Any]], item: Any) -> None:
+        super().__init__()
+        self.cls = cls
+        self.item = item
+        self.pieces = cls is AsyncLines or strip(item) in (bytes, str)
+        if not self.pieces:
+            self.accept = NDJSON_ACCEPT
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Ask the converter whether it can read the items."""
+        if not self.pieces:
+            JsonReader(self.item, False).check(converter)
+
+    def decoder(self, response: BaseResponse, context: ReadContext) -> Decoder[Any]:
+        """Return what makes the items of a response."""
+        if self.cls is AsyncLines:
+            return response._line_splitter()
+        if self.pieces:
+            return piece_decoder(strip(self.item) is str, response, context)
+        return JsonLines(self.item, response, context)
 
 
 class FileReader(StreamReader):
@@ -420,6 +494,7 @@ def build_reader(tp: Any) -> Reader:
         return NoneReader()
     simple: dict[Any, type[BaseReader]] = {
         Response: ResponseReader,
+        AsyncResponse: ResponseReader,
         Headers: HeadersReader,
         bytes: BytesReader,
         str: StrReader,
@@ -437,18 +512,34 @@ def build_reader(tp: Any) -> Reader:
         if strip(args[0]) in (bytes, str):
             return ChunkReader(text=strip(args[0]) is str)
         return NdjsonReader(args[0])
+    if bare is AsyncLines:
+        return AsyncStreamReader(AsyncLines, str)
+    if origin is AsyncStream:
+        if not args:
+            raise TypeError(
+                "AsyncStream needs an item type, such as AsyncStream[bytes]"
+            )
+        return AsyncStreamReader(AsyncStream, args[0])
     if origin in _ITERATORS:
+        wanted = "AsyncStream[...] or AsyncLines"
+        if origin not in _ASYNC_ITERATORS:
+            wanted = "Stream[...] or Lines"
         raise TypeError(
             f"{type_name(tp)} cannot be a result type, because it cannot be closed; "
-            f"use Stream[...] or Lines"
+            f"use {wanted}"
         )
     return JsonReader(tp, optional)
 
 
+_ASYNC_ITERATORS: tuple[Any, ...] = (
+    typing.get_origin(typing.AsyncIterator[Any]),
+    typing.get_origin(typing.AsyncIterable[Any]),
+    typing.get_origin(typing.AsyncGenerator[Any, Any]),
+)
 _ITERATORS: tuple[Any, ...] = (
     typing.get_origin(typing.Iterator[Any]),
     typing.get_origin(typing.Generator[Any, Any, Any]),
-    typing.get_origin(typing.AsyncIterator[Any]),
+    *_ASYNC_ITERATORS,
 )
 
 
@@ -463,9 +554,87 @@ def check_reader(reader: Reader, converter: ConverterProtocol) -> None:
         check(converter)
 
 
-def read_with(reader: Reader, response: Response, context: ReadContext) -> Any:
-    """Read a response, and leave it open if the result now owns it."""
-    inner = reader
+_ASYNC_TWINS: dict[Any, str] = {
+    Response: "AsyncResponse",
+    Stream: "AsyncStream",
+    Lines: "AsyncLines",
+    io.BufferedReader: "AsyncStream[bytes]",
+    io.TextIOWrapper: "AsyncStream[str]",
+}
+_SYNC_TWINS: dict[Any, str] = {
+    AsyncResponse: "Response",
+    AsyncStream: "Stream",
+    AsyncLines: "Lines",
+}
+
+
+def check_form(tp: Any, reader: Reader, is_async: bool, *, opens: bool = False) -> None:
+    """Check that a result type belongs to the kind of client and of endpoint.
+
+    Args:
+        tp: The result type.
+        reader: Its reader.
+        is_async: Whether the client is asynchronous.
+        opens: Whether ``async with`` sends the request: the endpoint is a plain
+            ``def`` of an asynchronous client.
+
+    Raises:
+        TypeError: It belongs somewhere else.
+    """
+    kind = result_kind(data_type(tp))
+    if not is_async:
+        if kind in _SYNC_TWINS:
+            raise TypeError(
+                f"{kind.__name__} needs an asynchronous client; use {_SYNC_TWINS[kind]}"
+            )
+        return
+    if kind in _ASYNC_TWINS:
+        raise TypeError(
+            f"{kind.__name__} needs a synchronous client; use {_ASYNC_TWINS[kind]}"
+        )
+    while isinstance(reader, WithResponseReader):
+        reader = reader.inner
+    streams = kind in (AsyncStream, AsyncLines)
+    if (streams or opens) and result_kind(tp) is WithResponse:
+        raise TypeError(
+            "WithResponse cannot hold what `async with` opens; use the attribute "
+            "`response` of an AsyncStream"
+        )
+    if opens:
+        if not streams and kind is not AsyncResponse:
+            raise TypeError(
+                "an endpoint of an asynchronous client needs `async def`, unless it "
+                "returns an AsyncStream"
+            )
+        if not isinstance(reader, (AsyncStreamReader, ResponseReader)):
+            raise TypeError(
+                "a custom reader cannot be used with `async with`; read the items of "
+                "an AsyncStream, or an AsyncResponse, yourself"
+            )
+        if allows_none(tp):
+            raise TypeError(
+                "the result of `async with` cannot be None; catch NotFound around "
+                "the block instead"
+            )
+    elif streams:
+        raise TypeError(
+            f"{kind.__name__} is opened by `async with`, so the endpoint needs a "
+            f"plain `def`; without an endpoint, use AsyncClient.stream()"
+        )
+    elif not isinstance(reader, BaseReader) and reader.stream:
+        raise TypeError(
+            "a custom reader with stream = True needs a synchronous client; use "
+            "AsyncStream, or AsyncResponse with stream=True"
+        )
+
+
+def read_with(reader: Reader, response: BaseResponse, context: ReadContext) -> Any:
+    """Read a response, and leave it open if the result now owns it.
+
+    In an asynchronous client the body has been read, so readers can use it as
+    they use a `Response`.
+    """
+    inner: Any = reader
     while isinstance(inner, WithResponseReader):
         inner = inner.inner
     if inner.stream and not isinstance(inner, BaseReader):
@@ -473,10 +642,10 @@ def read_with(reader: Reader, response: Response, context: ReadContext) -> Any:
         response._hand_over()
         # Until it succeeds, the caller has to close the response.
         response._kept = False
-        result = reader.read(response, context)
+        result = reader.read(cast(Response, response), context)
         response._kept = True
         return result
-    return reader.read(response, context)
+    return reader.read(cast(Response, response), context)
 
 
 def result_kind(tp: Any) -> Any:
@@ -514,17 +683,19 @@ class Parser:
         self.client = client
         self.chunk_size = chunk_size
 
-    def context(self, response: Response, tp: Any) -> ReadContext:
+    def context(self, response: BaseResponse, tp: Any) -> ReadContext:
         """Return the context for reading a response."""
         return ReadContext(
             tp, self.converter, response.request, self.client, self.chunk_size
         )
 
-    def __call__(self, response: Response, tp: Any) -> Any:
-        return read_with(build_reader(tp), response, self.context(response, tp))
+    def __call__(self, response: BaseResponse, tp: Any) -> Any:
+        reader = build_reader(tp)
+        check_form(tp, reader, isinstance(response, AsyncResponse))
+        return read_with(reader, response, self.context(response, tp))
 
 
-def default_parser(response: Response, tp: Any) -> Any:
+def default_parser(response: BaseResponse, tp: Any) -> Any:
     """Read a response that does not belong to a client."""
     from ._messages import _default_converter
 

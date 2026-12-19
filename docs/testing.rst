@@ -5,6 +5,7 @@ Testing a client
 sent:
 
 .. setup
+   from typing import Optional
    from wirecall import *
 
 .. code-block:: python
@@ -24,6 +25,9 @@ sent:
    assert len(transport.requests) == 2
    assert len(clock.sleeps) == 1
 
+`wirecall.testing.AsyncMockTransport` does the same for an :doc:`asynchronous client
+<async>`.
+
 `wirecall.testing.ScriptServer` is a real server on 127.0.0.1 whose every byte is
 up to the test. It can stall, send half a body, or hang up:
 
@@ -40,8 +44,44 @@ up to the test. It can stall, send half a body, or hang up:
        except TransportError:
            pass
 
+Both forms of a client
+----------------------
+
+If you write a client in a synchronous and an :doc:`asynchronous <async>` form,
+`wirecall.testing.assert_same_api` checks that they have the same endpoints, and lists
+every difference:
+
+.. code-block:: python
+
+   from wirecall.testing import assert_same_api
+
+   class Users(Client):
+       @GET("/users/{name}", none_on=404)
+       def get(self, name: str, details: bool = False) -> Optional[str]: ...
+
+       @GET("/log")
+       def log(self) -> Lines: ...
+
+   class AsyncUsers(AsyncClient):
+       @GET("/users/{name}", none_on=404)
+       async def get(self, name: str, details: bool = True) -> Optional[str]: ...
+
+       @GET("/log")
+       def log(self) -> AsyncLines: ...
+
+   try:
+       assert_same_api(Users, AsyncUsers)
+   except AssertionError as error:
+       assert "get: parameter 'details': default: False in the sync form" in str(error)
+
+It knows the differences that the asynchronous form needs, such as
+`AsyncLines <wirecall.AsyncLines>` for `Lines <wirecall.Lines>`, or a plain method in place
+of a generator. It also compares the settings of the classes, such as ``headers`` and
+``retry``. It does not compare other methods, or how the converters treat models.
+
 Reference
 ---------
 
 .. automodule:: wirecall.testing
    :members:
+   :inherited-members:

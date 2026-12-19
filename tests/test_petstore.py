@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """The example client against the real Petstore server, in a container."""
 
+import asyncio
 import logging
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ from wirecall import (
 from wirecall._endpoint import endpoints_of
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "examples"))
+import async_petstore as ap
 import petstore as p
 
 IMAGE = "docker.io/swaggerapi/petstore3:unstable"
@@ -138,3 +140,37 @@ def test_the_example_runs(url):
     result = subprocess.run([sys.executable, str(script), url], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert "after deleting it: None" in result.stdout
+
+
+def test_async_client(url, tmp_path):
+    async def main():
+        async with ap.AsyncPetStore(url) as api:
+            pet = p.Pet("Réx", ["u1"], id=9101, category=p.Category(1, "Dogs"), status="available")
+            assert await api.pets.add(pet) == pet
+            assert await api.pets.get(9101) == pet
+            assert pet in await api.pets.find_by_status("available")
+            await api.pets.rename(9101, name="Mäx & co", status="pending")
+            assert (await api.pets.get(9101)).name == "Mäx & co"
+            image = tmp_path / "rex.png"
+            image.write_bytes(b"PNG" * 50_000)
+            assert len((await api.pets.upload_image(9101, image)).photo_urls) == 2
+            await api.pets.delete(9101)
+            assert await api.pets.get(9101) is None
+            order = p.Order(id=78, pet_id=1, quantity=2, status="placed", complete=True)
+            assert await api.store.orders.place(order) == order
+            await api.store.orders.delete(78)
+            user = p.User("eva", id=52, first_name="Eva", password="pw", user_status=1)
+            assert await api.users.create_all([user]) == [user]
+            assert "session" in await api.users.log_in("eva", "pw")
+            found = await asyncio.gather(*(api.users.get("eva") for _ in range(50)))
+            assert found == [user] * 50
+            await api.users.delete("eva")
+
+    asyncio.run(main())
+
+
+def test_async_example_runs(url):
+    script = Path(ap.__file__)
+    result = subprocess.run([sys.executable, str(script), url], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "None]" in result.stdout

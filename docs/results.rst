@@ -18,6 +18,9 @@ A model, ``List[Pet]``, ``Dict[str, int]``     JSON, converted
 ``ByteStream``, ``TextStream``                 A file object
 =============================================  =====================================
 
+An :doc:`asynchronous client <async>` uses `wirecall.AsyncResponse`, `wirecall.AsyncLines`
+and `wirecall.AsyncStream` instead, and has no file objects.
+
 .. setup
    from dataclasses import dataclass
    from typing import Optional
@@ -67,7 +70,10 @@ A stream holds its connection until it is exhausted or closed, so use it in a
        for line in lines:
            print(line)
    with api.events() as pets:
+       assert pets.response.status_code == 200
        assert [pet.id for pet in pets] == [1, 2]
+
+``response`` has the status and the headers of a stream.
 
 If the connection breaks, the stream raises `wirecall.TransportError`. It never
 looks like a normal end.

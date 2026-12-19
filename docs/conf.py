@@ -30,7 +30,8 @@ nitpicky = True
 nitpick_ignore_regex = [
     # Type variables have no page to link to.
     (r"py:.*", r"(cattrs|pydantic)\..*"),
-    (r"py:(class|obj)", r"(.*\.)?(C|P|R|S|T|ServiceT|ClientT|P\.args|P\.kwargs)"),
+    (r"py:(class|obj)", r"(.*\.)?(C|P|R|S|T|P\.args|P\.kwargs)"),
+    (r"py:(class|obj)", r"(.*\.)?(Service|(Async|Base)?Client|Response)(T|Co)"),
 ]
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", "_inventories/python.inv")

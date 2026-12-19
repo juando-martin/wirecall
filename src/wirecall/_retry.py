@@ -9,7 +9,7 @@ from collections.abc import Set
 from dataclasses import dataclass
 from typing import Optional
 
-from ._messages import Response
+from ._messages import BaseResponse
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ class Retry:
         if self.backoff < 0 or self.max_delay < 0:
             raise ValueError("backoff and max_delay cannot be negative")
 
-    def delay(self, attempt: int, response: Optional[Response]) -> Optional[float]:
+    def delay(self, attempt: int, response: Optional[BaseResponse]) -> Optional[float]:
         """Return the seconds to wait after an attempt, or ``None`` to give up.
 
         Args:

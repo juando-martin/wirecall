@@ -21,6 +21,7 @@ class Pets(Service, path="/pet"):
     @GET("/{pet_id}", none_on=404)
     def get(self, pet_id: int) -> Optional[Pet]:
         """Return a pet, or None if it does not exist."""
+        ...
 
     @GET("/findByStatus")
     def find_by_status(self, status: List[str]) -> List[Pet]: ...
@@ -55,6 +56,8 @@ body. The return type says how to read the response.
   is repeated only if that is safe, and a deadline can limit the whole call.
 - **Safe defaults.** Calls time out, known secrets are hidden in logs, and
   credentials are sent only to the origin of the API.
+- **Sync and async.** An async client has the same decorators, options and models, and
+  runs the same code for retries, redirects and authentication.
 - **Full control when needed.** A generator endpoint can change the request, see the
   raw response and send again.
 
@@ -68,7 +71,8 @@ pip install wirecall
 
 For the adapters, install `"wirecall[pydantic]"` or `"wirecall[cattrs]"` instead.
 
-Its only required dependency is [httpx2](https://pypi.org/project/httpx2/).
+It needs only [httpx2](https://pypi.org/project/httpx2/) and
+[anyio](https://pypi.org/project/anyio/), which httpx2 needs too.
 
 ## A few more examples
 
@@ -105,6 +109,32 @@ with Events("https://petstore.example.com/v2").follow() as pets:
         print(pet.name)
 ```
 
+An async client. Its streams are opened with `async with`:
+
+```python
+from wirecall import AsyncClient, AsyncService, AsyncStream
+
+
+class AsyncPets(AsyncService, path="/pet"):
+    @GET("/{pet_id}")
+    async def get(self, pet_id: int) -> Pet: ...
+
+    @GET("/events")
+    def follow(self) -> AsyncStream[Pet]: ...
+
+
+class AsyncPetStore(AsyncClient):
+    pets = service(AsyncPets)
+
+
+async def main() -> None:
+    async with AsyncPetStore("https://petstore.example.com/v2") as api:
+        rex = await api.pets.get(1)
+        async with api.pets.follow() as pets:
+            async for pet in pets:
+                print(pet.name, rex.name)
+```
+
 Tests without a network:
 
 ```python
@@ -119,7 +149,9 @@ assert mock.requests[0].method == "GET"
 ```
 
 [examples/petstore.py](https://github.com/juando-martin/wirecall/blob/main/examples/petstore.py) is a complete client for the Swagger
-Petstore.
+Petstore, and
+[examples/async_petstore.py](https://github.com/juando-martin/wirecall/blob/main/examples/async_petstore.py)
+is its async form.
 
 ## Documentation
 
@@ -133,7 +165,7 @@ The site follows the `main` branch, so it can be ahead of the latest release.
 
 This is an early version, and its interfaces may change before 1.0.
 [CHANGES.md](https://github.com/juando-martin/wirecall/blob/main/CHANGES.md) lists
-the changes. The library is synchronous; async clients and pagination are planned for later.
+the changes. Async clients are its newest part. Pagination is planned for later.
 
 ## Development
 

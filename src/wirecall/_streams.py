@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-import codecs
 import io
-from collections.abc import Iterator
-from typing import Any, Generic, TypeVar
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any, Generic, Optional, TypeVar
 
-from ._messages import Response
+from ._lines import Decoder
+from ._messages import AsyncItems, AsyncResponse, Response
 
 T = TypeVar("T", covariant=True)
 
@@ -28,6 +28,11 @@ class Stream(Iterator[T], Generic[T]):
     def __init__(self, response: Response, items: Iterator[T]) -> None:
         self._response = response
         self._items = items
+
+    @property
+    def response(self) -> Response:
+        """The response that it reads, with its status and headers."""
+        return self._response
 
     def __iter__(self) -> Stream[T]:
         return self
@@ -67,6 +72,131 @@ class Lines(Stream[str]):
     """
 
     def __enter__(self) -> Lines:
+        return self
+
+
+_UNSENT = (
+    "the request has not been sent; open it with `async with`, as in "
+    "`async with api.events() as events:`"
+)
+_USED = "this call was opened before; call the endpoint again"
+
+Opener = Callable[[], Awaitable[AsyncResponse]]
+
+
+class AsyncStream(AsyncIterator[T], Generic[T]):
+    """Items that are read from the connection as they arrive, with ``async for``.
+
+    The request is sent on entering an ``async with`` block, and the connection is
+    closed on leaving it. Without the block, iterating raises an error. A stream can
+    be entered once, and belongs to one task.
+
+    `AsyncClient` makes the objects of this class.
+
+    Args:
+        opener: Sends the request and returns the open response.
+        decoder: Makes the decoder of a response.
+    """
+
+    def __init__(
+        self, opener: Opener, decoder: Callable[[AsyncResponse], Decoder[T]]
+    ) -> None:
+        self._opener: Optional[Opener] = opener
+        self._decoder = decoder
+        self._response: Optional[AsyncResponse] = None
+        self._items: Optional[AsyncItems[T]] = None
+        self._closed = False
+
+    @property
+    def response(self) -> AsyncResponse:
+        """The response that it reads, with its status and headers.
+
+        Raises:
+            RuntimeError: The stream has not been entered.
+        """
+        if self._response is None:
+            raise RuntimeError(_UNSENT)
+        return self._response
+
+    def __aiter__(self) -> AsyncStream[T]:
+        return self
+
+    async def __anext__(self) -> T:
+        if self._closed:
+            raise StopAsyncIteration
+        if self._items is None:
+            raise RuntimeError(_UNSENT)
+        return await anext(self._items)
+
+    async def close(self) -> None:
+        """Close the connection. Further iteration stops at once."""
+        self._closed, self._opener = True, None
+        if self._response is not None:
+            await self._response.close()
+
+    async def __aenter__(self) -> AsyncStream[T]:
+        opener, self._opener = self._opener, None
+        if opener is None:
+            raise RuntimeError(_USED)
+        response = await opener()
+        try:
+            self._items = AsyncItems(response, self._decoder(response))
+        except BaseException:
+            await response.close()
+            raise
+        self._response = response
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
+
+class AsyncLines(AsyncStream[str]):
+    r"""The lines of a text body, without their endings, with ``async for``.
+
+    A line is available as soon as it is complete. Lines end with ``\n`` or
+    ``\r\n`` only.
+    """
+
+    async def __aenter__(self) -> AsyncLines:
+        await super().__aenter__()
+        return self
+
+
+class PendingResponse(AsyncResponse):
+    """A response whose request is sent on entering an ``async with`` block.
+
+    Until then, every attribute of a response raises an error.
+
+    Args:
+        opener: Sends the request and returns the open response.
+    """
+
+    def __init__(self, opener: Opener) -> None:
+        # Not AsyncResponse.__init__: the missing attributes reach __getattr__.
+        self._opener: Optional[Opener] = opener
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise RuntimeError(_UNSENT)
+
+    def __repr__(self) -> str:
+        sent = "_content" in self.__dict__
+        return super().__repr__() if sent else "<Response, not sent yet>"
+
+    async def close(self) -> None:
+        """Release the connection. Before the request is sent, cancel it."""
+        self._opener = None
+        if "_content" in self.__dict__:
+            await super().close()
+
+    async def __aenter__(self) -> AsyncResponse:
+        opener, self._opener = self._opener, None
+        if opener is None:
+            raise RuntimeError(_USED)
+        # Become the response that arrived.
+        self.__dict__.update((await opener()).__dict__)
         return self
 
 
@@ -122,13 +252,3 @@ def text_stream(response: Response) -> io.TextIOWrapper:
         errors="replace",
         newline="\n",
     )
-
-
-def text_chunks(response: Response, chunk_size: int) -> Iterator[str]:
-    """Yield decoded text as it arrives, never splitting a character."""
-    decoder = codecs.getincrementaldecoder(response.charset)(errors="replace")
-    for piece in response.iter_bytes(chunk_size):
-        if text := decoder.decode(piece):
-            yield text
-    if text := decoder.decode(b"", final=True):
-        yield text

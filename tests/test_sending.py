@@ -7,6 +7,7 @@ import threading
 from typing import Annotated, Generator, Iterator, Optional
 
 import pytest
+from forms import blocking_client
 
 from wirecall import (
     DELETE,
@@ -111,7 +112,30 @@ class Api(Client):
 BASE = "https://api.example.com"
 
 
+SYNC_ONLY = {
+    "test_only_one_thread_refreshes": "each event loop fetches its own token",
+    "test_cut_off_body_is_retried_unless_streamed": "a stream needs `async with`",
+    "test_with_options_leaves_the_original_alone": "compares the objects themselves",
+    "test_shared_between_threads": "an async client belongs to one event loop",
+}
+form = "sync"
+
+
+def pytest_generate_tests(metafunc):
+    """Run each test that uses `make` with both kinds of client."""
+    if "make" in metafunc.function.__code__.co_names:
+        both = ["sync"] if metafunc.function.__name__ in SYNC_ONLY else ["sync", "async"]
+        metafunc.parametrize("client_form", both, indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def client_form(request, monkeypatch):
+    monkeypatch.setitem(globals(), "form", getattr(request, "param", "sync"))
+
+
 def make(mock, **options):
+    if form == "async":
+        return blocking_client(Api, BASE, transport=mock, **options)
     return Api(BASE, transport=mock, **options)
 
 
@@ -576,7 +600,7 @@ def test_nothing_secret_is_logged(mock, caplog, clock):
             make(mock, auth=auth, retry=THREE).secret("S3CRET", "S3CRET")
         text = caplog.text + str(caught.value) + repr(caught.value) + repr(caught.value.response.request)
         assert "S3CRET" not in text and "***" in text
-    levels = {(r.name, r.levelno) for r in caplog.records}
+    levels = {(r.name, r.levelno) for r in caplog.records if r.name != "asyncio"}
     assert levels == {("wirecall", logging.DEBUG), ("wirecall", logging.INFO)}
 
 

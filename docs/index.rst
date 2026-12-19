@@ -3,7 +3,7 @@ wirecall
 
 Typed, declarative HTTP clients for Python. You declare the methods of an API
 as stubs. Their signatures say what to send, and their return types say how to
-read the answer.
+read the answer. Clients can be synchronous or :doc:`asynchronous <async>`.
 
 .. code-block:: python
 
@@ -20,6 +20,7 @@ read the answer.
    results
    generators
    sending
+   async
    testing
 
 .. toctree::
