@@ -76,6 +76,9 @@ Parameters
 .. autodata:: wirecall.Body
    :no-value:
 
+.. autodata:: wirecall.Json
+   :no-value:
+
 .. autodata:: wirecall.Form
    :no-value:
 
@@ -92,6 +95,9 @@ Parameters
    :members:
 
 .. autoclass:: wirecall.PathParam
+   :members:
+
+.. autoclass:: wirecall.JsonBody
    :members:
 
 .. autoclass:: wirecall.BodyParam

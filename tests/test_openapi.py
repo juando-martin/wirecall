@@ -16,9 +16,10 @@ from uuid import UUID
 
 import pytest
 
-from wirecall import UNSET, HTTPError, build_request, endpoint_of
+from wirecall import UNSET, BearerAuth, HTTPError, build_request, endpoint_of
 from wirecall.__main__ import main
 from wirecall.openapi import GenerateError, generate
+from wirecall.openapi._layout import literal
 from wirecall.testing import MockTransport, assert_same_api
 
 JSON = "application/json"
@@ -919,6 +920,7 @@ def test_one_form(make):
         ("[only]\ntags = ['cow']", "only.tags.cow|no operations"),
         ("[skip]\noperations = ['cow*']", "skip.operations"),
         ("[formats]\nx = 'complex'", "formats"),
+        ("[formats]\nx = 'int'", "formats"),  # JSON strings are never read as numbers
         ("client = 'Pet'", "both called"),
         ("[", "cannot read"),
     ],
@@ -981,6 +983,368 @@ def test_importing_wirecall_does_not_load_the_generator():
     code = "import sys, wirecall; print(any(m.startswith(('wirecall.openapi', 'yaml', 'tomllib')) for m in sys.modules))"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "False"
+
+
+# -- findings of a code review -------------------------------------------------
+
+
+def call(operation, path="/x", verb="post", **more):
+    return spec({path: {verb: {"operationId": "send", "responses": ok(), **operation}}}, **more)
+
+
+def test_base64_in_parameters(make):
+    blob = {**STR, "format": "byte"}
+    operation = {
+        "parameters": [
+            {"name": "id", "in": "path", "required": True, "schema": blob},
+            query("one", blob),
+            query("many", {"type": "array", "items": blob}),
+            {"name": "X-Sum", "in": "header", "schema": blob},
+        ],
+        "requestBody": body(obj(data=blob), "application/x-www-form-urlencoded"),
+    }
+    api = make(call(operation, "/x/{id}"))
+    request = build_request(api.x.send, "QQ==", one="Qg==", many=["Qw=="], x_sum="RA==", data="RQ==")
+    assert request.url == "https://test.example/x/QQ%3D%3D?one=Qg%3D%3D&many=Qw%3D%3D"
+    assert (request.headers["X-Sum"], request.content) == ("RA==", b"data=RQ%3D%3D")
+
+
+def test_own_error_models_do_not_hide_shared_ones(make):
+    def answers(**models):
+        return {"responses": {**ok(), **{status[1:]: body(ref(name)) for status, name in models.items()}}}
+
+    paths = {
+        "/a": {"get": answers(_400="E", _422="E", _500="E")},
+        "/b": {"get": answers(_400="E", _422="E", _500="E")},
+        "/c": {"get": answers(_400="A", _422="A", _500="E")},
+        "/d": {"get": answers(_400="A", _422="A")},
+    }
+    api = make(spec(paths, {"A": obj(["a"], a=INT), "E": obj(["e"], e=INT)}))
+    for name, status, model in (("c", 500, make.models.E(e=1)), ("d", 500, make.models.E(e=1)), ("c", 400, make.models.A(a=1))):
+        make.mock.on("GET", f"/{name}", status=status, json=vars(model))
+        with pytest.raises(HTTPError) as caught:
+            getattr(api, name).list()
+        assert caught.value.body == model
+
+
+def test_multipart_without_a_file(make):
+    form = obj(name=STR, avatar={**STR, "format": "binary"})
+    api = make(call({"requestBody": body(form, "multipart/form-data", required=True)}))
+    request = build_request(api.x.send, name="Ana")
+    assert request.headers["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert b'name="name"\r\n\r\nAna\r\n' in b"".join(request.content)
+    make(call({"requestBody": body({**form, "required": ["avatar"]}, "multipart/form-data")}))
+    assert "multipart=" not in make.result.files["client.py"]  # there is always a file
+
+
+def test_objects_in_multipart_have_their_type(make):
+    form = obj(["file"], file={**STR, "format": "binary"}, meta=obj(a=INT), other=obj(a=INT), name=STR)
+    content = body(form, "multipart/form-data")
+    content["content"]["multipart/form-data"]["encoding"] = {
+        "meta": {"contentType": "application/vnd.x+json"},
+        "other": {"contentType": "application/xml"},
+    }
+    api = make(call({"requestBody": content}))
+    meta = next(value for name, value in vars(make.models).items() if name.endswith("Meta"))
+    request = build_request(api.x.send, file=b"1", meta=meta(a=1), name="n")
+    assert b'name="meta"\r\nContent-Type: application/vnd.x+json\r\n\r\n{"a":1}' in b"".join(request.content)
+    assert b'name="name"\r\n\r\nn' in b"".join(request.content)
+    assert "form field in an unknown format, now JSON" in make.result.notes
+
+
+def test_tag_called_service(make):
+    api = make(spec({"/a": {"get": {"operationId": "one", "tags": ["service"], "responses": ok()}}, "/b": {"get": {"operationId": "two", "tags": ["users"], "responses": ok()}}}))
+    assert build_request(api.users.two).url == "https://test.example/b"
+    assert build_request(api.service_service.one).url == "https://test.example/a"
+
+
+def test_discriminator_mapping_to_files(make):
+    for kind in ("dog", "cat"):
+        (make.folder / f"{kind}.json").write_text(json.dumps(obj(["type"], type=STR)))
+    pet = {
+        "oneOf": [{"$ref": "./dog.json"}, {"$ref": "./cat.json"}],
+        "discriminator": {"propertyName": "type", "mapping": {"d": "./dog.json", "c": "cat.json"}},
+    }
+    api = make(call({"responses": ok(pet)}, verb="get"), external_refs=True)
+    make.mock.on("GET", "/x", json={"type": "c"})
+    assert api.x.send() == make.models.Cat(type="c")
+
+
+def test_discriminator_next_to_properties(make):
+    schemas = {
+        "Event": {**obj(kind=STR), "oneOf": [ref("Made"), ref("Gone")], "discriminator": {"propertyName": "kind"}},
+        "Made": obj(n=INT),
+        "Gone": obj(n=INT),
+    }
+    api = result_of(make, ref("Event"), schemas)
+    make.mock.on("GET", "/x", json={"kind": "Gone", "n": 1})
+    assert api.x.get() == make.models.EventGone(kind="Gone", n=1)
+
+
+def test_discriminator_with_several_values(make):
+    mapping = {"cat": "Cat", "kitty": "Cat", "dog": "Dog"}
+    schemas = {
+        "Pet": {**obj(["kind"], kind=STR), "discriminator": {"propertyName": "kind", "mapping": mapping}},
+        "Cat": {"allOf": [ref("Pet"), obj(a=INT)]},
+        "Dog": {"allOf": [ref("Pet"), obj(b=INT)]},
+    }
+    api = result_of(make, {"type": "array", "items": ref("Pet")}, schemas)
+    make.mock.on("GET", "/x", json=[{"kind": "dog"}, {"kind": "kitty"}, {"kind": "cow"}])
+    models = make.models
+    assert api.x.get() == [models.Dog(kind="dog"), models.Cat(kind="kitty"), models.Pet(kind="cow")]
+
+
+def test_body_of_any_media_type(make):
+    api = make(call({"requestBody": body(ref("M"), "*/*", required=True)}, schemas={"M": obj(a=INT)}))
+    request = build_request(api.x.send, make.models.M(a=1))
+    assert (request.content, request.headers["Content-Type"]) == (b'{"a":1}', "application/json")
+    make(call({"requestBody": body(ref("M"), "application/xml")}, schemas={"M": obj(a=INT)}))
+    assert make.result.notes == {"body in XML, now bytes": ["POST /x"]}
+
+
+def test_texts_in_forms_have_no_quotes(make):
+    form = obj(note={"description": "Free"}, either={"oneOf": [STR, obj(a=INT)]})
+    api = make(call({"requestBody": body(form, "application/x-www-form-urlencoded")}))
+    assert build_request(api.x.send, note="hello", either="b").content == b"note=hello&either=b"
+    assert build_request(api.x.send, note={"a": [1]}).content == b"note=%7B%22a%22%3A%5B1%5D%7D"
+
+
+def test_placeholders_in_the_query_of_a_path(make):
+    parameters = [{"name": "q", "in": "path", "required": True, "schema": STR}]
+    api = make(call({"parameters": parameters}, "/search?fixed=1&text={q}&odd=a{b}", "get"))
+    assert build_request(api.search.send, text="cats").url == "https://test.example/search?text=cats&fixed=1"
+    assert make.result.notes == {"query in a path that is not clear, left out": ["GET /search?fixed=1&text={q}&odd=a{b} odd"]}
+
+
+def test_recursive_type_in_a_form(make):
+    schemas = {"J": {"oneOf": [STR, {"type": "array", "items": ref("J")}]}}
+    api = make(call({"requestBody": body(obj(j=ref("J")), "multipart/form-data")}, schemas=schemas))
+    assert b'name="j"\r\n\r\na\r\n' in b"".join(build_request(api.x.send, j="a").content)
+
+
+def test_enum_of_numbers(make):
+    api = result_of(make, obj(a={"type": "number", "enum": [0, 1]}, b={"type": "number", "const": 1}))
+    for value in (1, 1.0, 1.5):
+        make.mock.on("GET", "/x", json={"a": value, "b": value})
+        found = api.x.get()
+        assert (found.a, found.b) == (value, value)
+
+
+def test_references_by_anchor(make):
+    schemas = {"Pet": {"$anchor": "Animal", **obj(a=INT)}}
+    result_of(make, {"$ref": "#Animal"}, schemas)
+    assert signature(make, "get").endswith("-> Pet")
+    result_of(make, {"$ref": "#Nothing"}, schemas)
+    assert make.result.notes == {"reference that leads nowhere": ["GET /x #Nothing"]}
+    (make.folder / "parts.json").write_text(json.dumps({"x": {"$anchor": "Part", **obj(a=INT)}}))
+    make(call({"responses": ok({"$ref": "parts.json#Part"})}, verb="get"), external_refs=True)
+    assert signature(make, "send").endswith("-> Part")
+
+
+def test_backslash_before_an_apostrophe(make):
+    odd = "it\\'s"
+    api = sent(make, obj(["a"], a={"enum": [odd, "b"]}))
+    assert literal(odd) == repr(odd)
+    assert json.loads(build_request(api.x.send, a=odd).content) == {"a": odd}
+
+
+def test_aliases_that_grow(tmp_path):
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+    lines += [f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 12)]
+    path = tmp_path / "bomb.yaml"
+    path.write_text("\n".join(["openapi: 3.1.0", *lines]))
+    with pytest.raises(GenerateError, match="too large"):
+        generate(path)
+
+
+def test_models_that_grow(make, monkeypatch):
+    monkeypatch.setattr("wirecall.openapi._models._MOST_STEPS", 20_000)
+    schemas = {f"A{i}": {"allOf": [ref(f"A{i + 1}"), ref(f"A{i + 1}")]} for i in range(40)}
+    with pytest.raises(GenerateError, match="entangled"):
+        result_of(make, ref("A0"), {**schemas, "A40": obj(a=INT)})
+
+
+def test_none_on_without_a_type(make):
+    api = make(
+        spec({"/x": {"get": {"operationId": "get", "responses": {"200": {"content": {JSON: {}}}}}}}),
+        "[operations.get]\nnone_on = 404",
+    )
+    make.mock.on("GET", "/x", status=404)
+    assert api.x.get() is None
+    with pytest.raises(GenerateError, match="none_on accepts"):
+        make(spec({"/x": {"get": {"operationId": "get", "responses": ok()}}}), "[operations.get]\nnone_on = 500")
+
+
+def test_file_that_refers_back(make):
+    (make.folder / "parts").mkdir()
+    name = f"api{next(NUMBERS) + 1}.json"
+    (make.folder / "parts" / "owner.json").write_text(json.dumps(obj(pet={"$ref": f"../{name}#/components/schemas/Pet"})))
+    both = obj(a=ref("Pet"), b={"$ref": "parts/owner.json"})
+    make(call({"responses": ok(both)}, schemas={"Pet": obj(n=INT)}), external_refs=True)
+    assert not hasattr(make.models, "PetModel")
+    assert fields(make, "Owner") == {"pet": "Optional[Pet] = None"}
+
+
+def test_placeholders_with_similar_names(make):
+    parameters = [{"name": n, "in": "path", "required": True, "schema": INT} for n in ("petId", "pet_id")]
+    api = make(call({"parameters": parameters}, "/a/{petId}/b/{pet_id}", "get"))
+    assert build_request(api.a.send, 1, 2).url == "https://test.example/a/1/b/2"
+
+
+def test_raw_multipart_body(make):
+    api = make(call({"requestBody": body(STR, "multipart/mixed", required=True)}))
+    request = build_request(api.x.send, b"raw")
+    assert (request.content, request.headers["Content-Type"]) == (b"raw", "multipart/mixed")
+
+
+def test_models_that_share_a_property_are_both_split(make):
+    schemas = {
+        "Item": obj(["id"], id={**INT, "readOnly": True}, n=INT),
+        "Base": obj(item=ref("Item"), inner=obj(deep=ref("Item"))),
+        "A": {"allOf": [ref("Base"), obj(a=INT)]},
+        "B": {"allOf": [ref("Base"), obj(b=INT)]},
+    }
+    paths = {
+        f"/{n}": {"post": {"operationId": f"send{n}", "requestBody": body(ref(n), required=True), "responses": ok(ref(n))}}
+        for n in "AB"
+    }
+    make(spec(paths, schemas))
+    classes = [c.name for c in ast.parse(make.result.files["models.py"]).body if isinstance(c, ast.ClassDef)]
+    assert len(classes) == len(set(classes))
+    assert {"A", "AInput", "B", "BInput", "Item", "ItemInput"} <= set(classes)
+    assert fields(make, "BInput")["item"] == "Optional[ItemInput] = None"
+    assert fields(make, "B")["item"] == "Optional[Item] = None"
+
+
+def test_server_in_capitals_is_not_encrypted_either(make):
+    with_server("HTTP://up.example.net", make=make)
+    assert make.result.endpoints == 1
+    with_server("http://up.example.net", make=make, servers=[{"url": "HTTPS://api.example.com"}])
+    assert make.result.endpoints == 1
+    assert make.result.server == "https://api.example.com"
+
+
+def test_unusual_references(make):
+    parts = {"x": obj(p={"$ref": "#/y/ns:Pet"}), "y": {"ns:Pet": obj(n=INT)}}
+    (make.folder / "parts.json").write_text(json.dumps(parts))
+    make(call({"responses": ok({"$ref": "parts.json#/x"})}), external_refs=True)
+    assert fields(make, "X") == {"p": "Optional[NsPet] = None"} and make.result.notes == {}
+    schemas = {"List«Pet»": obj(n=INT), "a%41": obj(n=INT)}
+    result_of(make, {"$ref": "#/components/schemas/List%C2%ABPet%C2%BB"}, schemas)
+    assert signature(make, "get").endswith("-> ListPet")
+    result_of(make, {"$ref": "#/components/schemas/a%2541"}, schemas)
+    assert make.result.notes == {}
+
+
+def test_same_name_for_two_operations(make):
+    paths = {p: {"get": {"operationId": p[1:], "tags": ["t"], "responses": ok()}} for p in ("/a", "/b")}
+    with pytest.raises(GenerateError, match="several methods of 't' 'find'"):
+        make(spec(paths), '[operations.a]\nname = "find"\n[operations.b]\nname = "find"')
+
+
+def test_none_on_for_head(make):
+    api = make(spec({"/x": {"head": {"operationId": "test", "responses": ok()}}}), "[operations.test]\nnone_on = 404")
+    make.mock.on("HEAD", "/x", status=404)
+    assert api.x.test() is None
+
+
+def test_lists_of_different_models(make):
+    schemas = {"User": obj(login=STR), "Team": obj(slug=STR)}
+    lists = [{"type": "array", "items": ref(n)} for n in schemas]
+    maps = [{"type": "object", "additionalProperties": ref(n)} for n in schemas]
+    api = result_of(make, obj(a={"oneOf": lists}, b={"oneOf": maps}), schemas)
+    make.mock.on("GET", "/x", json={"a": [{"slug": "core"}], "b": {"k": {"slug": "core"}}})
+    found = api.x.get()
+    assert found.a == [make.models.Team(slug="core")] and found.b == {"k": make.models.Team(slug="core")}
+
+
+def test_json_that_is_one_string(make):
+    blob = {**STR, "format": "byte"}
+    api = make(call({"requestBody": body(STR, "application/vnd.api+json", required=True), "responses": ok({"type": ["string", "null"]})}))
+    request = build_request(api.x.send, "Rex")
+    assert (request.content, request.headers["Content-Type"]) == (b'"Rex"', "application/vnd.api+json")
+    for data in ("Rex", None):
+        make.mock.on("POST", "/x", json=data)
+        assert api.x.send("a") == data
+    api = make(call({"requestBody": body(blob, required=True), "responses": ok(blob)}))
+    make.mock.on("POST", "/x", json="aGk=")
+    request = build_request(api.x.send, b"hi")
+    assert (request.content, request.headers["Content-Type"]) == (b'"aGk="', JSON)
+    assert api.x.send(b"hi") == b"hi"
+    api = make(call({"responses": ok(STR, "application/x-ndjson")}))
+    make.mock.on("POST", "/x", content=b'"a"\n"b"\n')
+    with api.x.send() as stream:
+        assert list(stream) == ["a", "b"]
+
+
+def test_strings_of_any_media_type_stay_raw(make):
+    for schema in ({**STR, "format": "byte"}, {"type": ["string", "null"], "format": "byte"}):
+        api = make(call({"responses": ok(schema, "*/*")}))
+        make.mock.on("POST", "/x", content=b"%PDF")
+        assert api.x.send() == b"%PDF"
+
+
+def test_extra_keys_are_noted(make):
+    result_of(make, ref("L"), {"L": {**obj(name=STR), "additionalProperties": STR}})
+    assert make.result.notes == {"keys that the model does not name, left out": ["L"]}
+
+
+# -- other servers -------------------------------------------------------------
+
+UPLOADS = "https://up.example.net"
+
+
+def with_server(url, config=None, make=None, **more):
+    operation = {"operationId": "send", "responses": ok(), "servers": [{"url": url}]}
+    return make(spec({"/x": {"post": operation}, "/y": {"get": {"responses": ok()}}}, **more), config)
+
+
+def on_own_server(make):
+    """Return a client that uses the address of its class, with a key and a header."""
+    return make.client.Test(transport=make.mock, auth=BearerAuth("secret"), headers={"X-Key": "secret"})
+
+
+def test_other_servers_get_no_credentials(make):
+    with_server(UPLOADS, make=make)
+    (note, places), = make.result.notes.items()
+    assert "without credentials" in note and places == [f"POST /x: {UPLOADS}"]
+    make.mock.on("POST", "/x", json=None)
+    make.mock.on("GET", "/v1/y", json=None)
+    api = on_own_server(make)
+    api.x.send()
+    api.y.list()
+    other, usual = make.mock.requests
+    assert other.url == f"{UPLOADS}/x"
+    assert "secret" not in str(other.headers.pairs())
+    assert (usual.headers["Authorization"], usual.headers["X-Key"]) == ("Bearer secret", "secret")
+
+
+def test_trusted_servers(make):
+    with_server(UPLOADS + "/v1", f'trusted_servers = ["{UPLOADS}"]', make)
+    assert list(make.result.notes) == ["endpoint on another server, which gets credentials"]
+    make.mock.on("POST", "/v1/x", json=None)
+    on_own_server(make).x.send()
+    assert make.mock.requests[0].headers["Authorization"] == "Bearer secret"
+    for config, message in ((f'trusted_servers = ["{UPLOADS}.evil.org"]', "match nothing"), ('trusted_servers = ["up"]', "not a server")):
+        with pytest.raises(GenerateError, match=message):
+            with_server(UPLOADS, config, make)
+
+
+def test_servers_that_need_no_trust_or_get_none(make):
+    with_server("https://api.example.com/v2", make=make)
+    assert make.result.notes == {}
+    with_server("http://up.example.net", make=make)
+    assert make.result.notes == {"endpoint on a server without encryption, left out": ["POST /x: http://up.example.net"]}
+    assert make.result.endpoints == 1
+    with_server(UPLOADS, make=make, servers=[{"url": "/api"}])
+    assert f"POST /x: {UPLOADS}" in make.result.notes["server of an endpoint, not used without a main one"]
+
+
+def test_command_shows_the_server(make, capsys):
+    make.run(spec())
+    path = make.folder / f"api{make.number}.json"
+    assert main(["generate", str(path), "-o", str(make.folder / make.name)]) == 0
+    assert "server: https://api.example.com/v1\n" in capsys.readouterr().err
 
 
 def test_required_fields_without_a_description(make):

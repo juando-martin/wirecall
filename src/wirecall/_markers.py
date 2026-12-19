@@ -69,6 +69,10 @@ Upload = Union[bytes, BinaryIO, Path, FilePart]
 """What a file parameter accepts, as in ``photo: File[Upload]``."""
 
 
+#: Name, value and media type of a form field.
+FormPart = tuple[str, str, Optional[str]]
+
+
 class MultipartContent(Content):
     """A multipart body, encoded again each time it is sent.
 
@@ -76,12 +80,12 @@ class MultipartContent(Content):
     are opened for each reading and closed afterwards.
 
     Args:
-        fields: The text parts.
+        fields: The text parts, with their media types.
         files: The file parts, with their names.
     """
 
     def __init__(
-        self, fields: list[tuple[str, str]], files: list[tuple[str, FilePart]]
+        self, fields: list[FormPart], files: list[tuple[str, FilePart]]
     ) -> None:
         self.boundary = secrets.token_hex(16)
         self._fields = fields
@@ -141,6 +145,8 @@ class RequestBuilder:
         path_values: Encoded values of the path placeholders.
         query: Names and values, not encoded.
         headers: Header fields set by parameters.
+        partial: Whether models are sent without the fields that have no value.
+        multipart: Whether forms are ``multipart/form-data`` also without a file.
     """
 
     converter: ConverterProtocol
@@ -149,10 +155,11 @@ class RequestBuilder:
     query: list[tuple[str, str]] = field(default_factory=list)
     headers: Headers = field(default_factory=Headers)
     partial: bool = False
+    multipart: bool = False
     _secret_query: set[str] = field(default_factory=set)
     _secret_headers: set[str] = field(default_factory=set)
     _embedded: Optional[dict[str, Any]] = None
-    _form: list[tuple[str, str]] = field(default_factory=list)
+    _form: list[FormPart] = field(default_factory=list)
     _files: list[tuple[str, FilePart]] = field(default_factory=list)
     _kind: str = ""
     _content: BodyContent = None
@@ -215,15 +222,28 @@ class RequestBuilder:
             self._embedded = {}
         self._embedded[name] = self.converter.unstructure(value, partial=self.partial)
 
-    def add_form(self, name: str, value: str) -> None:
-        """Add a form field."""
+    def add_form(
+        self, name: str, value: str, content_type: Optional[str] = None
+    ) -> None:
+        """Add a form field.
+
+        Args:
+            name: The name.
+            value: The value, not encoded.
+            content_type: Its media type, which only a multipart body can carry.
+        """
         self._claim("form")
-        self._form.append((name, value))
+        self._form.append((name, value, content_type))
 
     def add_file(self, name: str, part: FilePart) -> None:
         """Add a file, which makes the body ``multipart/form-data``."""
         self._claim("form")
         self._files.append((name, part))
+
+    @property
+    def _is_multipart(self) -> bool:
+        """Whether the body is ``multipart/form-data``."""
+        return bool(self._files or (self.multipart and self._form))
 
     @property
     def own_type(self) -> str:
@@ -232,17 +252,19 @@ class RequestBuilder:
         ``"always"`` for multipart, whose type has the boundary, ``"over
         defaults"`` for forms and declared types, and ``"if missing"``.
         """
-        if self._files:
+        if self._is_multipart:
             return "always"
         return "over defaults" if self._form or self._typed else "if missing"
 
     def body(self) -> tuple[BodyContent, Optional[str]]:
         """Return the finished body and its media type."""
-        if self._files:
+        if self._is_multipart:
             multipart = MultipartContent(self._form, self._files)
             return multipart, f"multipart/form-data; boundary={multipart.boundary}"
         if self._form:
-            return encode_form(self._form), "application/x-www-form-urlencoded"
+            return encode_form(
+                [(n, v) for n, v, _ in self._form]
+            ), "application/x-www-form-urlencoded"
         if self._embedded is not None:
             data = self.converter.dump_json(self._embedded)
             return data, "application/json"
@@ -292,11 +314,11 @@ def _texts(request: RequestBuilder, value: Any) -> list[str]:
     return text if isinstance(text, list) else [text]
 
 
-QueryStyle = Literal["repeat", "csv", "pipe", "space", "deep", "flat", "json"]
+QueryStyle = Literal["repeat", "csv", "pipe", "space", "deep", "flat", "json", "mixed"]
 """How a query parameter or a form field sends lists and objects."""
 
 _JOINERS = {"csv": ",", "pipe": "|", "space": " "}
-_NESTED = ("deep", "flat", "json")
+_NESTED = ("deep", "flat", "json", "mixed")
 
 
 def _check_style(style: str) -> None:
@@ -334,6 +356,11 @@ def _styled(
         return [(name, converter.dump_json(data).decode("utf-8"))]
     if style == "deep":
         return list(_deep(converter, name, data))
+    if style == "mixed":
+        items = data if isinstance(data, list) else [data]
+        if any(isinstance(item, (dict, list)) for item in items):
+            return [(name, converter.dump_json(data).decode("utf-8"))]
+        return [(name, _leaf(converter, item)) for item in items if item is not None]
     if not isinstance(data, dict):
         raise TypeError(
             f"the parameter {request.param.name!r} has the style 'flat', so it must "
@@ -440,7 +467,8 @@ class QueryParam(ParamMarker):
             a comma, a ``|`` or a space. ``"deep"`` sends objects as
             ``name[key]=value``, at any depth, and lists as ``name[]=value``.
             ``"flat"`` sends each key of an object as a parameter of its own.
-            ``"json"`` sends the value as JSON.
+            ``"json"`` sends the value as JSON, and ``"mixed"`` does so only for
+            objects and for lists that contain some.
         secret: Whether to hide the value in logs and errors.
     """
 
@@ -542,7 +570,7 @@ class BodyParam(ParamMarker):
         else:
             request.set_json(value)
             if self.content_type is not None:
-                request._content_type = self.content_type
+                request._content_type, request._typed = self.content_type, True
 
     @staticmethod
     def _omits_none(request: RequestBuilder) -> bool:
@@ -555,16 +583,46 @@ class BodyParam(ParamMarker):
 
 
 @dataclass(frozen=True)
+class JsonBody(BodyParam):
+    """Sends and reads JSON also for the types that are raw otherwise.
+
+    These are ``str`` and ``bytes``, which JSON holds as base64. It works for a
+    parameter, for a result and for the items of a stream.
+
+    Attributes:
+        content_type: The media type to send, if it is not ``application/json``.
+    """
+
+    def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
+        """Check that the type can be sent."""
+        check = getattr(converter, "check_send", None)
+        if check is not None:
+            check(param.type)
+
+    def apply(self, request: RequestBuilder, value: Any) -> None:
+        """Set the body, or add one key to it."""
+        if self.embed:
+            super().apply(request, value)
+        elif value is not None and value is not UNSET:
+            request.set_json(value)
+            if self.content_type is not None:
+                request._content_type, request._typed = self.content_type, True
+
+
+@dataclass(frozen=True)
 class FormParam(ParamMarker):
     """Sends a parameter as a form field.
 
     Attributes:
         name: The name that the API uses.
         style: How to send a list or an object; see `QueryParam`.
+        content_type: The media type of the field, such as ``"application/json"``,
+            for servers that want to know it. Only a multipart body can carry it.
     """
 
     name: Optional[str] = None
     style: QueryStyle = "repeat"
+    content_type: Optional[str] = None
 
     def __post_init__(self) -> None:
         _check_style(self.style)
@@ -577,7 +635,7 @@ class FormParam(ParamMarker):
         """Add a field for each value."""
         name = self.name or request.param.wire_name
         for key, text in _styled(request, name, value, self.style):
-            request.add_form(key, text)
+            request.add_form(key, text, self.content_type)
 
 
 @dataclass(frozen=True)
@@ -634,6 +692,9 @@ Header = Annotated[T, HeaderParam()]
 
 Body = Annotated[T, BodyParam()]
 """Sends a parameter as the body, as in ``names: Body[List[str]]``."""
+
+Json = Annotated[T, JsonBody()]
+"""Sends or reads a ``str`` or ``bytes`` as JSON, as in ``-> Json[bytes]``."""
 
 Form = Annotated[T, FormParam()]
 """Sends a parameter as a form field, as in ``name: Form[str]``."""

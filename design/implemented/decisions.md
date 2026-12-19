@@ -57,6 +57,7 @@
 | Models in generated code | Dataclasses only | They need no extra, and work in every client |
 | New enum values | Accepted when received, rejected by type checkers when sent | Servers add values |
 | A missing required field | An error, unless the configuration allows it | Types that say `Optional` everywhere are no help |
+| Other servers of single endpoints | No credentials without `trusted_servers` | The definition may come from anyone |
 | Ambiguous unions in generated clients | The model that knows most of the keys | Nobody can change those definitions |
 
 ## Milestones

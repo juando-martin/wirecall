@@ -39,8 +39,9 @@ If an API asks for several credentials at once, put them into a `wirecall.MultiA
 
 An endpoint on another server has its own ``base_url``, as in
 ``@POST("/files", base_url="https://upload.example.com")``, and gets the credentials
-too. If you give the client another ``base_url`` than the one of its class, such as a
-test server, all requests go there.
+too. With ``auth=None`` it gets neither them nor the headers of the client. If you give
+the client another ``base_url`` than the one of its class, such as a test server, all
+requests go there.
 
 Retries
 -------

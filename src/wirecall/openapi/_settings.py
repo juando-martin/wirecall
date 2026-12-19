@@ -10,13 +10,12 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional, get_args
+from urllib.parse import urlsplit
 
 from ._errors import GenerateError
 
 Form = Literal["sync", "async"]
-PythonType = Literal[
-    "str", "int", "float", "bytes", "datetime", "date", "time", "UUID", "Decimal"
-]
+PythonType = Literal["str", "bytes", "datetime", "date", "time", "UUID", "Decimal"]
 
 
 @dataclass
@@ -64,6 +63,7 @@ class Settings:
         optional_fields: Fields that may be missing, by model.
         formats: The Python type for a ``format`` of strings.
         operations: Settings of operations, by ``operationId`` or ``GET /path``.
+        trusted_servers: Other servers that may get the credentials.
         only: Leaves out everything else.
         skip: Leaves this out.
     """
@@ -77,6 +77,7 @@ class Settings:
     optional_fields: dict[str, list[str]] = field(default_factory=dict)
     formats: dict[str, PythonType] = field(default_factory=dict)
     operations: dict[str, OperationSettings] = field(default_factory=dict)
+    trusted_servers: list[str] = field(default_factory=list)
     only: Optional[Choice] = None
     skip: Choice = field(default_factory=Choice)
 
@@ -85,6 +86,7 @@ class Settings:
             *(("services", key) for key in self.services),
             *(("models", key) for key in self.models),
             *(("operations", key) for key in self.operations),
+            *(("trusted_servers", url) for url in self.trusted_servers),
             *(
                 ("optional_fields", key, name)
                 for key, names in self.optional_fields.items()
@@ -95,6 +97,12 @@ class Settings:
             if choice is not None:
                 self._unused |= {(table, "tags", tag) for tag in choice.tags}
                 self._unused |= {(table, "operations", o) for o in choice.operations}
+        self._trusted: dict[str, list[str]] = {}
+        for url in self.trusted_servers:
+            origin = server_origin(url)
+            if origin is None:
+                raise GenerateError(f"trusted_servers: {url!r} is not a server")
+            self._trusted.setdefault(origin, []).append(url)
         if self.client is not None:
             _check_name(self.client, "client")
         for table in ("services", "models"):
@@ -108,8 +116,11 @@ class Settings:
                 for part in parts:
                     _check_name(part, f"operations.{key}")
             for status in operation.none_on:
-                if not 300 <= status < 600:
-                    raise GenerateError(f"operations.{key}: {status} is not an error")
+                if status != 304 and not 400 <= status < 500:
+                    raise GenerateError(
+                        f"operations.{key}: none_on accepts 4xx statuses and 304, "
+                        f"not {status}"
+                    )
         if not self.forms:
             raise GenerateError("forms cannot be empty")
 
@@ -152,6 +163,13 @@ class Settings:
         wanted = self.only is None or listed("only", self.only)
         return not listed("skip", self.skip) and wanted
 
+    def trusts(self, url: str) -> bool:
+        """Tell whether a server may get the credentials."""
+        entries = self._trusted.get(server_origin(url) or "", [])
+        for entry in entries:
+            self.use("trusted_servers", entry)
+        return bool(entries)
+
     def may_miss(self, names: tuple[str, ...], wire: str) -> bool:
         """Tell whether a required field of a model is listed as optional."""
         for name in names:
@@ -159,6 +177,19 @@ class Settings:
                 self.use("optional_fields", name, wire)
                 return True
         return False
+
+
+def server_origin(url: str) -> Optional[str]:
+    """Return the scheme, host and port of a server, or ``None`` if it has none."""
+    from .._messages import origin_of
+
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return None
+        return str(origin_of(url))
+    except ValueError:
+        return None
 
 
 def _check_name(name: str, place: str) -> None:

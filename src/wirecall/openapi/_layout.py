@@ -26,7 +26,7 @@ def literal(value: Any) -> str:
     """
     text = repr(value)
     if isinstance(value, str) and '"' not in value:
-        text = '"' + text[1:-1].replace("\\'", "'") + '"'
+        text = '"' + text[1:-1] + '"'
     return text
 
 

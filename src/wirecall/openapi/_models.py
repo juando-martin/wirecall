@@ -13,10 +13,11 @@ import json
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from pathlib import PurePosixPath
 from typing import Any, Literal, Optional
 
 from ._definition import Definition, Json
-from ._errors import Notes
+from ._errors import GenerateError, Notes
 from ._layout import docstring, first_paragraph, literal, sentence, wrap
 from ._names import MEMBERS, TYPE_NAMES, pascal, singular, snake, unique, words
 from ._settings import Settings
@@ -52,6 +53,9 @@ _FORMATS = {
 _CODE = {"datetime": "dt.datetime", "date": "dt.date", "time": "dt.time"}
 
 _MANY_VALUES = 6
+
+#: Many times more than the largest real definitions need.
+_MOST_STEPS = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -126,12 +130,14 @@ class Shape:
         required: The names that must be there.
         variants: The shapes of a ``oneOf`` next to the properties.
         label: A name for it, if it is a variant.
+        extra: Whether it describes other keys too.
     """
 
     properties: dict[str, Any] = field(default_factory=dict)
     required: dict[str, None] = field(default_factory=dict)
     variants: list[Shape] = field(default_factory=list)
     label: str = ""
+    extra: bool = False
 
     def add(self, other: Shape, *, optional: bool = False) -> None:
         """Add the properties of another shape, which may refine the own ones."""
@@ -139,6 +145,7 @@ class Shape:
             if name in self.properties:
                 schema = _refine(self.properties[name], schema)
             self.properties[name] = schema
+        self.extra = self.extra or other.extra
         if not optional:
             self.required.update(other.required)
         if other.variants:
@@ -149,8 +156,16 @@ class Shape:
                 self.variants = other.variants
 
 
+class _Tag(dict[str, Any]):
+    """The schema of a discriminator, which has only the values of its model."""
+
+
 def _refine(first: Any, second: Any) -> Any:
     """Combine two schemas of one property; the later part of ``allOf`` wins."""
+    if isinstance(first, _Tag) and isinstance(second, _Tag):
+        return _Tag(
+            {**first, "enum": list(dict.fromkeys(first["enum"] + second["enum"]))}
+        )
     if not isinstance(first, dict) or not isinstance(second, dict):
         return first if second is True else second
     if not second.keys() & _SHAPE:
@@ -162,6 +177,32 @@ def _refine(first: Any, second: Any) -> Any:
     }:
         return {"allOf": [first, second]}
     return second
+
+
+def _has_model(tp: Type) -> bool:
+    """Tell whether a type is a model, or has one inside."""
+    inner = (*tp.members, *([tp.item] if tp.item else []))
+    return tp.kind == "model" or any(map(_has_model, inner))
+
+
+def as_text(tp: Type) -> Type:
+    """Return the type for a place that holds only text, where base64 is a ``str``."""
+    if tp.kind == "scalar" and tp.code == "bytes":
+        return replace(tp, code="str")
+    if tp.kind == "list" and tp.item is not None:
+        item = as_text(tp.item)
+        same = item == tp.item
+        return tp if same else Type(f"List[{item.optional}]", "list", tp.null, item)
+    if tp.kind == "union":
+        members = tuple(dict.fromkeys(map(as_text, tp.members)))
+        if members == tp.members:
+            return tp
+        if len(members) == 1:
+            return replace(members[0], null=tp.null)
+        ordered = tuple(sorted(members, key=lambda member: member.rank))
+        code = f"Union[{', '.join(member.code for member in ordered)}]"
+        return Type(code, "union", tp.null, members=ordered)
+    return tp
 
 
 def _nullable(schema: Json) -> bool:
@@ -219,6 +260,7 @@ class Models:
         self._waiting: list[_Class] = []
         self._owner: Optional[str] = None
         self._place = (10**9, 0)
+        self._steps = 0
         self._name_components()
         self.camel = self._is_camel()
 
@@ -282,10 +324,19 @@ class Models:
     def _find_split(self) -> set[str]:
         """Return the components that need a class for each direction."""
         both = {ref for ref, way in self.ways.items() if way == BOTH}
-        split = self.one_way & both
-        while more := {r for r in both - split if self.needs[r] & split}:
-            split |= more
-        return split
+        users: dict[str, set[str]] = defaultdict(set)
+        for user, needed in self.needs.items():
+            for node in needed:
+                users[node].add(user)
+        found: set[str] = set()
+        waiting = list(self.one_way)
+        while waiting:
+            node = waiting.pop()
+            # What is not used in both directions needs no second class.
+            if node not in found and (node in both or node.startswith("schema ")):
+                found.add(node)
+                waiting += users[node]
+        return found & both
 
     def _find_children(self, schemas: Json) -> dict[str, list[str]]:
         """Find the models that extend a base model with a discriminator."""
@@ -320,12 +371,16 @@ class Models:
         values: dict[str, list[str]] = defaultdict(list)
         for value, target in mapping.items() if isinstance(mapping, dict) else ():
             if isinstance(target, str):
-                full = target if "#" in target else f"#/components/schemas/{target}"
-                values[full].append(str(value))
+                values[self._last(target) if "#" in target else target].append(value)
         for ref in members:
-            names = values.get(ref) or [ref.rpartition("/")[2]]
-            known = self.tags.setdefault(ref, {}).setdefault(tag, [])
+            last, name = self._last(ref), _name_in(ref)
+            names = [*values.get(last, []), *values.get(name, [])] or [name]
+            known = self.tags.setdefault(last, {}).setdefault(tag, [])
             known += [name for name in names if name not in known]
+
+    def _last(self, ref: str) -> str:
+        """Return the reference at the end of a chain of references."""
+        return self.definition.follow({"$ref": ref}, ref)[1] or ref
 
     # -- types ---------------------------------------------------------------
 
@@ -345,13 +400,22 @@ class Models:
             return ANY
         # A schema that several places share gets only one name.
         key = (id(schema), way, files)
+        # Each schema is a node of its own, so that all who share it need the same.
+        node = f"schema {id(schema)}"
+        if self._owner is not None:
+            self.needs[self._owner].add(node)
         if key not in self._inline:
-            found = self._make(schema, hint, way, files, where or hint)
+            owner, self._owner = self._owner, node
+            try:
+                found = self._make(schema, hint, way, files, where or hint)
+            finally:
+                self._owner = owner
             self._inline[key] = (schema, found)
         return self._inline[key][1]
 
     def _make(self, schema: Json, hint: str, way: Way, files: bool, where: str) -> Type:
         """Work out the type for a schema; see `type`."""
+        self._count()
         null = _nullable(schema)
         if isinstance(schema.get("$ref"), str):
             rest = {k: v for k, v in schema.items() if k != "$ref"}
@@ -372,6 +436,8 @@ class Models:
         if "const" in schema:
             return self._values([schema["const"]], kind, hint, way, null, where)
         if isinstance(schema.get("enum"), list) and schema["enum"]:
+            if isinstance(schema, _Tag):
+                way = SENT  # one that accepted any text would fit other models
             return self._values(schema["enum"], kind, hint, way, null, where)
         if schema.keys() & {"properties", "allOf"}:
             parts = [p for p in _list(schema, "allOf") if _says_something(p)]
@@ -405,6 +471,12 @@ class Models:
                 else None
             )
         return replace(self._plain(schema, kind, hint, way, files, where), null=null)
+
+    def _count(self) -> None:
+        """Count a step, so that a small definition cannot keep it busy for ever."""
+        self._steps += 1
+        if self._steps > _MOST_STEPS:
+            raise GenerateError("the models of the definition are too entangled")
 
     def _plain(
         self, schema: Json, kind: Any, hint: str, way: Way, files: bool, where: str
@@ -474,17 +546,30 @@ class Models:
             kept.setdefault((type(value), value), value)
         if not kept:
             return ANY
-        return replace(self._literal(tuple(kept.values()), hint, way), null=null)
+        found = self._literal(tuple(kept.values()), hint, way, kind == "number")
+        return replace(found, null=null)
 
-    def _literal(self, values: tuple[Any, ...], hint: str, way: Way) -> Type:
-        """Return a literal, which accepts new values if it is received."""
+    def _literal(
+        self, values: tuple[Any, ...], hint: str, way: Way, number: bool = False
+    ) -> Type:
+        """Return a literal, which accepts new values if it is received.
+
+        Args:
+            values: The values.
+            hint: A name, if it needs one.
+            way: Whether it is sent, received or both.
+            number: Whether whole numbers may also arrive as ``1.0``.
+        """
         code = f"Literal[{', '.join(map(literal, values))}]"
         closed = Type(code, "literal", values=values)
         kinds = [k for k in (int, str) if any(type(v) is k for v in values)]
-        if "out" not in way or len(values) < 2 or not kinds:
+        number = number and int in kinds
+        if "out" not in way or not kinds or (len(values) < 2 and not number):
             found = closed
         else:
             others = [Type(k.__name__) for k in kinds]
+            if number:
+                others.insert(1, Type("float"))
             names = ", ".join([code, *(t.code for t in others)])
             found = Type(f"Union[{names}]", "union", members=(closed, *others))
         if len(values) > _MANY_VALUES:
@@ -528,6 +613,20 @@ class Models:
         if not found:
             return ANY
         if len({member.code for member in found}) == 1:
+            return found[0]
+        for kind, start in (("list", "List["), ("dict", "Dict[str, ")):
+            # A model with optional fields fits any object, so List[A] would accept
+            # the items of List[B]. The models have to be compared one by one.
+            same = [
+                m for m in found if m.kind == kind and m.item and _has_model(m.item)
+            ]
+            if len({m.code for m in same}) > 1:
+                items = [m.item for m in same if m.item]
+                one = self._join([replace(i, null=False) for i in items], hint, way)
+                one = replace(one, null=any(i.null for i in items))
+                whole = Type(f"{start}{one.optional}]", kind, item=one)
+                found = [m for m in found if m not in same] + [whole]
+        if len(found) == 1:
             return found[0]
         members: list[Type] = []
         for member in found:
@@ -579,7 +678,15 @@ class Models:
             self.needs[self._owner].add(ref)
         self.ways[ref] = self.ways.get(ref, frozenset()) | way
         if files:
-            return self.type(schema, pascal(ref.rpartition("/")[2]), way, files=True)
+            mark = (f"{ref} with files", way)
+            if mark in self._active:
+                self.notes.add("recursive type that is not an object, now Any", ref)
+                return ANY
+            self._active.append(mark)
+            try:
+                return self.type(schema, pascal(_name_in(ref)), way, files=True)
+            finally:
+                self._active.pop()
         if self.before is not None and ref not in self.split:
             way = self.before.ways.get(ref, way) | way
         key = (ref, way)
@@ -602,9 +709,7 @@ class Models:
         """Return the name of a component."""
         if ref not in self.names:
             # It is in another file, or in an unusual place of this one.
-            name = pascal(ref.rpartition("/")[2].rpartition(".")[0] or ref)
-            if "#/" in ref:
-                name = pascal(ref.rpartition("/")[2])
+            name = pascal(_name_in(ref))
             self.names[ref] = unique(_class_names(name), self.taken)
         name = self.names[ref]
         if ref in self.split and way == SENT:
@@ -663,6 +768,7 @@ class Models:
             tagged: Whether it is a member of a union, so that its discriminator has
                 only its own values. A part of another model may have more.
         """
+        self._count()
         shape = Shape()
         if isinstance(schema, dict) and isinstance(schema.get("$ref"), str):
             ref = schema["$ref"]
@@ -677,6 +783,7 @@ class Models:
                 dict(shape.required),
                 list(shape.variants),
                 shape.label,
+                shape.extra,
             )
             if tagged:
                 self._tag(shape, last or ref)
@@ -687,6 +794,10 @@ class Models:
             shape.add(self.shape(part, seen))
         own = schema.get("properties")
         required = schema.get("required")
+        patterns = schema.get("patternProperties")
+        others = [schema.get("additionalProperties")]
+        others += patterns.values() if isinstance(patterns, dict) else []
+        shape.extra = shape.extra or any(map(_says_something, others))
         shape.add(
             Shape(
                 dict(own) if isinstance(own, dict) else {},
@@ -697,10 +808,17 @@ class Models:
         )
         for part in _list(schema, "anyOf"):
             shape.add(self.shape(part, seen), optional=True)
-        variants = [self.shape(part, seen, True) for part in _list(schema, "oneOf")]
-        labels = [_title(part) for part in _list(schema, "oneOf")]
-        for variant, label in zip(variants, labels, strict=True):
-            variant.label = label or variant.label
+        members = _list(schema, "oneOf")
+        refs = [p["$ref"] for p in members if isinstance(p, dict) and (
+            isinstance(p.get("$ref"), str)
+        )]  # fmt: skip
+        self._remember_tags(schema, refs)
+        variants = [self.shape(part, seen, True) for part in members]
+        for variant, part in zip(variants, members, strict=True):
+            variant.label = _title(part) or variant.label
+            if isinstance(part, dict) and part.get("$ref") in refs:
+                # The property may belong to the object around the variants.
+                self._tag(variant, self._last(part["$ref"]), shape.properties)
         variants = [v for v in variants if v.properties or v.variants]
         if len(variants) > 1 and not shape.variants:
             shape.variants = variants
@@ -709,9 +827,11 @@ class Models:
                 shape.add(variant, optional=True)
         return shape
 
-    def _tag(self, shape: Shape, ref: str) -> None:
+    def _tag(self, shape: Shape, ref: str, around: Optional[Json] = None) -> None:
         """Limit the discriminators of a model to its own values."""
         for name, values in self.tags.get(ref, {}).items():
+            if around and name in around:
+                shape.properties.setdefault(name, around[name])
             if name in shape.properties:
                 shape.properties[name] = self._tagged(shape.properties[name], values)
 
@@ -722,7 +842,7 @@ class Models:
         if own:
             values = [v for v in own if v in values] or own
         note = target.get("description")
-        return {"enum": values, **({"description": note} if note else {})}
+        return _Tag({"enum": values, **({"description": note} if note else {})})
 
     def _object(
         self,
@@ -740,7 +860,9 @@ class Models:
             return replace(self._class(name, shape, schema, way, ref), null=null)
         found = []
         for number, variant in enumerate(shape.variants, 1):
-            whole = Shape(dict(shape.properties), dict(shape.required))
+            whole = Shape(
+                dict(shape.properties), dict(shape.required), extra=shape.extra
+            )
             whole.add(variant)
             label = f"{hint}{variant.label or number}"
             found.append(self._object(whole, schema, label, way, False, where))
@@ -753,6 +875,8 @@ class Models:
         """Plan a dataclass. Its fields come later, so that it can contain itself."""
         if ref is not None:
             self._tag(shape, ref)
+        if shape.extra:
+            self.notes.add("keys that the model does not name, left out", name)
         number, step = self._place
         self._place = (number, step + 1)
         place = (number, step) if ref is None else (number, -1)
@@ -923,6 +1047,15 @@ def _tag_of(schema: Any) -> Optional[str]:
     found = schema.get("discriminator") if isinstance(schema, dict) else None
     name = found.get("propertyName") if isinstance(found, dict) else None
     return name if isinstance(name, str) else None
+
+
+def _name_in(ref: str) -> str:
+    """Return the name of a schema in a reference, or that of its file."""
+    file, _, pointer = ref.partition("#")
+    if pointer.strip("/"):
+        name = pointer.rpartition("/")[2]
+        return name.replace("~1", "/").replace("~0", "~")
+    return PurePosixPath(file).stem or ref
 
 
 def _is_rule(schema: Any) -> bool:

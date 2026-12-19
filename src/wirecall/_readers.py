@@ -14,6 +14,7 @@ from ._converter import ConverterProtocol, StructureError
 from ._errors import DecodeError, WirecallError
 from ._headers import Headers
 from ._lines import BytePieces, Decoder, LineSplitter, TextPieces
+from ._markers import JsonBody
 from ._messages import AsyncResponse, BaseResponse, Request, Response
 from ._streams import (
     AsyncLines,
@@ -433,7 +434,8 @@ class AsyncStreamReader(BaseReader):
         super().__init__()
         self.cls = cls
         self.item = item
-        self.pieces = cls is AsyncLines or strip(item) in (bytes, str)
+        raw = strip(item) in (bytes, str) and not _wants_json(item)
+        self.pieces = cls is AsyncLines or raw
         if not self.pieces:
             self.accept = NDJSON_ACCEPT
 
@@ -475,6 +477,11 @@ def _custom_reader(tp: Any) -> Optional[Reader]:
     return None
 
 
+def _wants_json(tp: Any) -> bool:
+    """Tell whether a type has the marker for JSON."""
+    return any(isinstance(item, JsonBody) for item in metadata(unalias(tp)))
+
+
 def build_reader(tp: Any) -> Reader:
     """Choose the reader of a result type.
 
@@ -487,6 +494,8 @@ def build_reader(tp: Any) -> Reader:
     if custom is not None:
         return custom
     optional = allows_none(tp)
+    if _wants_json(tp) or _wants_json(without_none(tp)):
+        return JsonReader(tp, optional)
     bare = strip(without_none(tp))
     origin = typing.get_origin(bare) or bare
     args = typing.get_args(bare)
@@ -509,7 +518,7 @@ def build_reader(tp: Any) -> Reader:
     if origin is Stream:
         if not args:
             raise TypeError("Stream needs an item type, such as Stream[bytes]")
-        if strip(args[0]) in (bytes, str):
+        if strip(args[0]) in (bytes, str) and not _wants_json(args[0]):
             return ChunkReader(text=strip(args[0]) is str)
         return NdjsonReader(args[0])
     if bare is AsyncLines:

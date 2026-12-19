@@ -9,6 +9,7 @@ Type                                           Result
 ``None``                                       Nothing; the body is ignored
 A model, ``List[Pet]``, ``Dict[str, int]``     JSON, converted
 ``bytes``, ``str``                             The body
+``Json[bytes]``, ``Json[str]``                 The string in a JSON body
 `JsonObject <wirecall.JsonObject>`             JSON with attribute access
 `Response <wirecall.Response>`                 The response itself
 `Headers <wirecall.Headers>`                   The header fields

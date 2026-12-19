@@ -13,9 +13,11 @@ import enum
 import json
 import math
 import re
+import threading
 import typing
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Optional, Protocol, TypeVar, Union
 
 from ._fields import (
@@ -23,6 +25,7 @@ from ._fields import (
     Model,
     bare_key_type,
     build_model,
+    closed_tags,
     is_pydantic,
     literal_tags,
     model_keys,
@@ -97,6 +100,37 @@ class ConverterProtocol(Protocol):
             ValueError: It is not JSON.
         """
         ...
+
+
+@dataclass(frozen=True)
+class _Done:
+    """The result of reading a union, or its error.
+
+    Attributes:
+        data: The data, kept so that its identity stays valid.
+        tp: The union, for the same reason.
+        value: The result.
+        error: The reason and the place, if it failed.
+    """
+
+    data: Any
+    tp: Any
+    value: Any
+    error: Optional[tuple[str, str]] = None
+
+
+class _Attempts:
+    """What one call of ``structure`` remembers about unions inside unions."""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        #: What the current attempts have read. It may be part of the result.
+        self.trail: list[tuple[tuple[int, int, bool], _Done]] = []
+        #: What failed attempts have read. Nobody has it, so it can be used once.
+        self.failed: dict[tuple[int, int, bool], _Done] = {}
+
+
+_LOCAL = threading.local()
 
 
 class StructureError(ValueError):
@@ -322,6 +356,7 @@ class Converter(BaseConverter):
         self._models: dict[Any, Model] = {}
         self._keys: dict[Any, tuple[frozenset[str], dict[str, Any]]] = {}
         self._tags: dict[Any, dict[str, frozenset[Any]]] = {}
+        self._closed_tags: dict[Any, frozenset[str]] = {}
         # The types that passed a check, for sending (False) and reading (True).
         self._checked: dict[bool, set[Any]] = {False: set(), True: set()}
 
@@ -474,7 +509,12 @@ class Converter(BaseConverter):
             StructureError: The data does not fit. It names the place.
             TypeError: The type cannot be converted.
         """
-        return self._read(data, tp, self.coerce)
+        before = getattr(_LOCAL, "attempts", None)
+        _LOCAL.attempts = _Attempts()
+        try:
+            return self._read(data, tp, self.coerce)
+        finally:
+            _LOCAL.attempts = before
 
     def _model(self, tp: Any) -> Model:
         """Return the fields of a class, worked out only once."""
@@ -649,6 +689,44 @@ class Converter(BaseConverter):
     # -- unions ---------------------------------------------------------------
 
     def _read_union(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Build the member of a union that fits the data, or remember it."""
+        if not isinstance(data, (dict, list)):
+            return self._find_member(data, tp, coerce)
+        attempts: _Attempts = _LOCAL.attempts
+        key = (id(data), id(tp), coerce)
+        done = attempts.failed.pop(key, None)
+        if done is None:
+            try:
+                done = _Done(data, tp, self._find_member(data, tp, coerce))
+            except StructureError as error:
+                done = _Done(data, tp, None, (error.reason, error.path))
+        if attempts.depth:
+            attempts.trail.append((key, done))
+        if done.error is not None:
+            raise StructureError(*done.error)
+        return done.value
+
+    def _attempt(self, data: Any, tp: Any, coerce: bool) -> Any:
+        """Read a member of a union that may be the wrong one.
+
+        What it read before it failed is kept for the next member. Without that, the
+        work for nested unions would double at every level.
+        """
+        attempts: _Attempts = _LOCAL.attempts
+        start = len(attempts.trail)
+        attempts.depth += 1
+        try:
+            return self._read(data, tp, coerce)
+        except StructureError:
+            attempts.failed.update(attempts.trail[start:])
+            del attempts.trail[start:]
+            raise
+        finally:
+            attempts.depth -= 1
+            if not attempts.depth:
+                attempts.trail.clear()
+
+    def _find_member(self, data: Any, tp: Any, coerce: bool) -> Any:
         """Build the member of a union that fits the data."""
         options = [m for m in members(tp) if strip(m) is not Unset]
         if data is None and any(strip(m) in (None, NoneType) for m in options):
@@ -657,22 +735,33 @@ class Converter(BaseConverter):
         if len(options) == 1:
             return self._read(data, options[0], coerce)
         models = [m for m in options if self._is_model(m)]
+        wrong: Optional[StructureError] = None
         if len(models) > 1 and isinstance(data, dict):
-            chosen = self._choose(data, models)
+            hint, chosen = self._choose(data, models)
+            if hint is not None:
+                try:
+                    return self._attempt(data, hint, coerce)
+                except StructureError as error:
+                    wrong = error
+                    chosen = None if chosen is hint else chosen
             if chosen is not None:
-                return self._read(data, chosen, coerce)
+                try:
+                    return self._attempt(data, chosen, coerce)
+                except StructureError:
+                    if wrong is None:
+                        raise
             options = [m for m in options if m not in models]
             if self.unions == "best":
                 try:
                     return self._read_best(data, models, coerce)
-                except StructureError:
+                except StructureError as error:
                     if not options:
-                        raise
+                        raise wrong or error from None
         last = StructureError("no member of the union fits")
         for relaxed in (False, True) if coerce else (False,):
             for option in options:
                 try:
-                    return self._read(data, option, relaxed)
+                    return self._attempt(data, option, relaxed)
                 except StructureError as error:
                     last = error
         if len(models) == 1 and isinstance(data, dict):
@@ -680,6 +769,8 @@ class Converter(BaseConverter):
             return self._read(data, models[0], coerce)
         if len(options) == 1 and not models:
             raise last
+        if wrong is not None:
+            raise wrong
         names = ", ".join(type_name(strip(m)) for m in members(tp))
         raise StructureError(f"expected one of {names}, got {_show(data)}")
 
@@ -691,11 +782,14 @@ class Converter(BaseConverter):
 
         first: Optional[StructureError] = None
         # The sort keeps the order of models that know as many keys.
-        for model in sorted(models, key=known, reverse=True):
-            try:
-                return self._read(data, model, coerce)
-            except StructureError as error:
-                first = first or error
+        ordered = sorted(models, key=known, reverse=True)
+        for relaxed in (False, True) if coerce else (False,):
+            first = None
+            for model in ordered:
+                try:
+                    return self._attempt(data, model, relaxed)
+                except StructureError as error:
+                    first = first or error
         raise first or StructureError("no member of the union fits")
 
     def _read_tagged(self, data: Any, tp: Any, key: str, coerce: bool) -> Any:
@@ -730,19 +824,29 @@ class Converter(BaseConverter):
             return False
         return True
 
-    def _choose(self, data: dict[str, Any], models: list[Any]) -> Any:
-        """Return the model of a union that matches an object, if any."""
-        key = self._shared_tag(models)
-        if key is not None:
-            for model in models:
-                tags = self._literal_tags(model)[key]
-                if key in data and _hashable(data[key]) and data[key] in tags:
-                    return model
-            return None
+    def _choose(self, data: dict[str, Any], models: list[Any]) -> tuple[Any, Any]:
+        """Return the models of a union that match an object, if any.
+
+        Returns:
+            One that a tag only suggests, because the tag accepts other values too,
+            and one that certainly matches.
+        """
+        hint = None
+        shared = self._shared_tags(models)
+        for key in shared:
+            if key in data and _hashable(data[key]):
+                for model in models:
+                    if data[key] in self._literal_tags(model)[key]:
+                        if self._all_closed(key, models):
+                            return None, model
+                        hint = hint or model
+        # A tag that may be missing or have other values proves nothing then.
+        if shared and self._all_closed(shared[0], models):
+            return hint, None
         for model, only in zip(models, self._own_keys(models), strict=True):
             if only and only.issubset(data):
-                return model
-        return None
+                return hint, model
+        return hint, None
 
     def _model_keys(self, tp: Any) -> tuple[frozenset[str], dict[str, Any]]:
         """Return the keys of a model, worked out only once."""
@@ -760,15 +864,31 @@ class Converter(BaseConverter):
             tags = self._tags[tp] = literal_tags(tp, self.wire_name)
         return tags
 
-    def _shared_tag(self, models: list[Any]) -> Optional[str]:
-        """Return a key with different literals in every model, if any."""
+    def _closed(self, tp: Any) -> frozenset[str]:
+        """Return the keys that are only literals, worked out only once."""
+        tp = strip(tp)
+        keys = self._closed_tags.get(tp)
+        if keys is None:
+            keys = self._closed_tags[tp] = closed_tags(tp, self.wire_name)
+        return keys
+
+    def _shared_tags(self, models: list[Any]) -> list[str]:
+        """Return the keys with different literals in every model.
+
+        Those that accept nothing else come first.
+        """
         tags = [self._literal_tags(m) for m in models]
+        found = []
         for key in tags[0]:
             if all(key in other for other in tags):
                 values = [value for other in tags for value in other[key]]
                 if len(values) == len(set(values)):
-                    return key
-        return None
+                    found.append(key)
+        return sorted(found, key=lambda key: not self._all_closed(key, models))
+
+    def _all_closed(self, key: str, models: list[Any]) -> bool:
+        """Tell whether a key accepts only literals in every model."""
+        return all(key in self._closed(model) for model in models)
 
     def _own_keys(self, models: list[Any]) -> list[frozenset[str]]:
         """Return the required keys that only one of the models has."""
@@ -903,7 +1023,7 @@ class Converter(BaseConverter):
         options = [m for m in members(tp) if strip(m) not in (None, NoneType, Unset)]
         models = [m for m in options if self._is_model(m)]
         strict = self.unions == "strict"
-        if strict and len(models) > 1 and self._shared_tag(models) is None:
+        if strict and len(models) > 1 and not self._shared_tags(models):
             if not all(self._own_keys(models)):
                 names = ", ".join(type_name(strip(m)) for m in models)
                 raise TypeError(

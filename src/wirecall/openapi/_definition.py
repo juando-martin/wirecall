@@ -14,6 +14,9 @@ from ._errors import GenerateError, Notes
 
 Json = dict[str, Any]
 
+#: More values than any real definition has.
+_MOST_VALUES = 20_000_000
+
 
 def _yaml_loader() -> Any:
     """Return a loader that follows YAML 1.2, as OpenAPI wants.
@@ -82,16 +85,58 @@ def read_data(path: Path) -> Any:
         raise
 
 
-def _text_keys(node: Any) -> Any:
-    """Make every key a string, because YAML reads the status 200 as a number."""
-    if isinstance(node, dict):
-        return {
-            key if isinstance(key, str) else json.dumps(key): _text_keys(value)
-            for key, value in node.items()
-        }
-    if isinstance(node, list):
-        return [_text_keys(item) for item in node]
-    return node
+def _text_keys(data: Any) -> Any:
+    """Make every key a string, because YAML reads the status 200 as a number.
+
+    Raises:
+        GenerateError: The aliases of a YAML file make it grow without measure.
+    """
+    # What an alias repeats stays one object, but counts each time.
+    done: dict[int, tuple[Any, int]] = {}
+
+    def visit(node: Any) -> tuple[Any, int]:
+        if not isinstance(node, (dict, list)):
+            return node, 1
+        if id(node) in done:
+            return done[id(node)]
+        new: Any
+        if isinstance(node, dict):
+            pairs = [(key, visit(value)) for key, value in node.items()]
+            new = {k if isinstance(k, str) else json.dumps(k): v for k, (v, _) in pairs}
+            size = 1 + sum(count for _, (_, count) in pairs)
+        else:
+            items = [visit(item) for item in node]
+            new = [item for item, _ in items]
+            size = 1 + sum(count for _, count in items)
+        if size > _MOST_VALUES:
+            raise GenerateError("the definition is too large; its aliases repeat a lot")
+        done[id(node)] = new, size
+        return new, size
+
+    return visit(data)[0]
+
+
+def _anchors(data: Any) -> dict[str, str]:
+    """Return the place of each ``$anchor`` of a file, as a pointer."""
+    found: dict[str, str] = {}
+    seen: set[int] = set()
+
+    def visit(node: Any, pointer: str) -> None:
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            return
+        seen.add(id(node))
+        if isinstance(node, dict):
+            for word in ("$anchor", "$dynamicAnchor"):
+                if isinstance(node.get(word), str):
+                    found.setdefault(node[word], pointer)
+            for key, value in node.items():
+                visit(value, f"{pointer}/{key.replace('~', '~0').replace('/', '~1')}")
+        else:
+            for index, value in enumerate(node):
+                visit(value, f"{pointer}/{index}")
+
+    visit(data, "")
+    return found
 
 
 class Definition:
@@ -110,7 +155,8 @@ class Definition:
         self.path = path
         self.external_refs = external_refs
         self.notes = Notes()
-        self._folder = path.resolve().parent
+        self._main = path.resolve()
+        self._folder = self._main.parent
         self._files: dict[str, Any] = {"": self._read(path, "")}
         self._targets: dict[str, Any] = {}
         self.root = self._files[""]
@@ -136,27 +182,50 @@ class Definition:
         """Read a file and make its references independent of the place."""
         try:
             data = _text_keys(read_data(path))
-            self._rebase(data, name)
+            self._rebase(data, name, _anchors(data), set())
         except RecursionError:
             raise GenerateError(f"{path} is nested too deeply") from None
         return data
 
-    def _rebase(self, node: Any, name: str) -> None:
+    def _rebase(
+        self, node: Any, name: str, anchors: dict[str, str], seen: set[int]
+    ) -> None:
         """Turn the references of a file into ``folder/file.yaml#/pointer``."""
+        if not isinstance(node, (dict, list)) or id(node) in seen:
+            return
+        seen.add(id(node))
         if isinstance(node, list):
             for item in node:
-                self._rebase(item, name)
-        elif isinstance(node, dict):
-            ref = node.get("$ref")
-            if isinstance(ref, str) and not ref.startswith("//") and ":" not in ref:
-                file, _, pointer = ref.partition("#")
-                if file:
-                    file = _normal(str(PurePosixPath(name).parent / unquote(file)))
-                else:
-                    file = name
-                node["$ref"] = f"{file}#{pointer}"
-            for item in node.values():
-                self._rebase(item, name)
+                self._rebase(item, name, anchors, seen)
+            return
+        if isinstance(node.get("$ref"), str):
+            node["$ref"] = self._absolute(node["$ref"], name, anchors)
+        rule = node.get("discriminator")
+        mapping = rule.get("mapping") if isinstance(rule, dict) else None
+        if isinstance(mapping, dict) and id(mapping) not in seen:
+            seen.add(id(mapping))
+            for value, target in mapping.items():
+                # The target may also be only the name of a schema.
+                if isinstance(target, str) and re.search(
+                    r"[#/]|\.(json|ya?ml)$", target
+                ):
+                    mapping[value] = self._absolute(target, name, anchors)
+        for item in node.values():
+            self._rebase(item, name, anchors, seen)
+
+    def _absolute(self, ref: str, name: str, anchors: dict[str, str]) -> str:
+        """Return a reference that means the same in every file."""
+        file, _, pointer = ref.partition("#")
+        if file.startswith("//") or ":" in file:
+            return ref
+        # Decoded once here, so that each schema has only one reference.
+        pointer = unquote(pointer)
+        if not file:
+            return f"{name}#{anchors.get(pointer, pointer)}"
+        file = _normal(str(PurePosixPath(name).parent / unquote(file)))
+        if (self._folder / file).resolve() == self._main:
+            file = ""
+        return f"{file}#{pointer}"
 
     def target(self, ref: str) -> Any:
         """Return what a reference points to, or ``None`` if it does not exist.
@@ -167,7 +236,11 @@ class Definition:
         if ref not in self._targets:
             file, _, pointer = ref.partition("#")
             node = self._file(file, ref)
-            for part in unquote(pointer).split("/")[1:]:
+            if pointer and not pointer.startswith("/"):
+                # Those of the same file are pointers already.
+                found = _anchors(node).get(pointer)
+                node, pointer = (None, "") if found is None else (node, found)
+            for part in pointer.split("/")[1:]:
                 key = part.replace("~1", "/").replace("~0", "~")
                 if isinstance(node, dict):
                     node = node.get(key)
@@ -182,7 +255,7 @@ class Definition:
         """Return the contents of a file, if it may be read."""
         if name in self._files:
             return self._files[name]
-        if ":" in name or name.startswith("//") or "://" in ref:
+        if ":" in name or name.startswith("//"):
             raise GenerateError(
                 f"the reference {ref!r} needs the network, which is never used; "
                 f"bundle the definition into one file first"

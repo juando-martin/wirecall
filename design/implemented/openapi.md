@@ -138,7 +138,11 @@ says `Optional`.
 
 ## Other parts
 
-- **Servers:** the first one becomes `base_url`, with the defaults of its variables.
+- **Servers:** the first one becomes `base_url`, with the defaults of its variables. The command
+  always shows it. An endpoint on another origin gets `auth=None`, and so neither credentials nor
+  headers of the client, unless `trusted_servers` lists it. A definition may be wrong or
+  tampered with, and a failed call is better than a token sent to a stranger. A server without
+  encryption next to one with it is refused.
 - **Security:** the docstring of the client shows the credentials to use. `security: []` gives
   `auth=None`.
 - **Errors:** the most common model for each status goes to the client, as `error_models`. An
@@ -205,6 +209,12 @@ missing. Of 3147 JSON bodies that the clients send, 3112 fit their schema. Nearl
 break rules between fields, such as “at least one of these”, which a signature cannot express.
 A client generated from the definition of the Petstore server also works against that
 server. There, two answers contradict the definition too.
+
+## Limits of unions
+
+A value of an open enum only suggests a model, because another model may get the same value one
+day. If that model does not fit, the required keys decide, and then the number of known keys. Lists
+of different models become one list of a union, or the first list would accept everything.
 
 ## Later
 

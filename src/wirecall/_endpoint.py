@@ -26,7 +26,15 @@ from typing import (
 
 from ._auth import Auth
 from ._headers import Headers
-from ._markers import BodyParam, ParamInfo, ParamMarker, PathParam, QueryParam
+from ._markers import (
+    BodyParam,
+    FileParam,
+    FormParam,
+    ParamInfo,
+    ParamMarker,
+    PathParam,
+    QueryParam,
+)
 from ._messages import AsyncResponse, Response, Timeout
 from ._readers import (
     NO_ANNOTATION,
@@ -99,9 +107,13 @@ class EndpointOptions(TypedDict, total=False):
             key that lets the server recognise a repeated request.
         error_models: The types of error bodies, for `HTTPError.body`. The keys are
             statuses, ``"4XX"`` and similar, or ``"default"``.
+        multipart: ``True`` sends forms as ``multipart/form-data`` even if no file
+            is given.
         base_url: Another server for this endpoint, which gets the credentials
-            too. It counts only while the client uses the ``base_url`` of its
-            class, so that a client for a test server never reaches the real one.
+            too. With ``auth=None`` it gets neither them nor the headers of the
+            client and the service, which may have a key. It counts only while the
+            client uses the ``base_url`` of its class, so that a client for a test
+            server never reaches the real one.
     """
 
     headers: Mapping[str, Optional[str]]
@@ -120,6 +132,7 @@ class EndpointOptions(TypedDict, total=False):
     idempotent: bool
     idempotency_key: Union[bool, str]
     error_models: ErrorModels
+    multipart: bool
     base_url: str
 
 
@@ -888,6 +901,10 @@ def make_plan(
         if not spec.generator:
             check_reader(spec.reader, converter)
         check_error_models(declaration.options.get("error_models", {}), converter)
+        if declaration.options.get("multipart") and not any(
+            isinstance(marker, (FormParam, FileParam)) for _, marker in spec.parameters
+        ):
+            raise TypeError("multipart needs a Form or File parameter")
     except TypeError as error:
         raise TypeError(f"{spec.name}: {error}") from error
     except NameError as error:

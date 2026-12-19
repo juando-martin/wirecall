@@ -17,6 +17,7 @@ from collections.abc import (
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from typing import Any, Literal, Optional, Protocol, TypeVar, Union
+from urllib.parse import parse_qsl, urlsplit
 
 from ._errors import DeadlineExceeded, WirecallError
 from ._messages import BaseResponse, Request, Response
@@ -248,6 +249,66 @@ class ApiKeyAuth:
         yield request
 
 
+class _Added:
+    """Remembers what one part of a `MultiAuth` adds to a request.
+
+    Args:
+        request: The request before that part sees it.
+    """
+
+    def __init__(self, request: Request) -> None:
+        self._headers = {n.lower(): value for n, value in request.headers.pairs()}
+        self._query = _query_of(request)
+        self._secrets = request._secret_headers, request._secret_query
+        self.headers: dict[str, str] = {}
+        self.query: dict[str, str] = {}
+
+    def learn(self, request: Request) -> Request:
+        """Compare the request with the one from before, and return it."""
+        for name, value in request.headers.pairs():
+            if self._headers.get(name.lower()) != value:
+                self.headers[name.lower()] = value
+        for name, value in _query_of(request).items():
+            if self._query.get(name) != value:
+                self.query[name] = value
+        return request
+
+    def merge(self, new: _Added, request: Request, parts: list[_Added]) -> Request:
+        """Put the credentials of the other parts into a request sent again.
+
+        A part may yield another object than the one with all the credentials.
+
+        Args:
+            new: What this part has just changed.
+            request: The request that it yielded.
+            parts: What each part has added so far.
+        """
+        # A value that this part saw at the start is an old one of another part.
+        for name, value in new.headers.items():
+            if self._headers.get(name) != value:
+                self.headers[name] = value
+        for name, value in new.query.items():
+            if self._query.get(name) != value:
+                self.query[name] = value
+        for other in parts:
+            if other is self:
+                continue
+            for name, value in other.headers.items():
+                if name not in self.headers:
+                    request.headers[name] = value
+            for name, value in other.query.items():
+                if name not in self.query:
+                    request.set_query(name, value)
+        request._secret_headers |= new._secrets[0]
+        request._secret_query |= new._secrets[1]
+        return request
+
+
+def _query_of(request: Request) -> dict[str, str]:
+    """Return the query parameters, with the last value of each name."""
+    return dict(parse_qsl(urlsplit(request.url).query, keep_blank_values=True))
+
+
 class MultiAuth:
     """Sends several credentials at once, for APIs that ask for more than one.
 
@@ -266,45 +327,54 @@ class MultiAuth:
 
     def flow(self, request: Request) -> Generator[Request, Any, None]:
         """Yield the request with all the credentials."""
-        flows: list[Any] = []
+        flows: list[tuple[_Added, Any]] = []
+        everything = []
         try:
             for auth in self._parts:
+                added = _Added(request)
+                everything.append(added)
                 flow = auth.flow(request)
-                flows.append(flow)
-                request = next(flow, request)
+                flows.append((added, flow))
+                request = added.learn(next(flow, request))
             while flows:
                 response = yield request
                 going = []
-                for flow in flows:
+                for added, flow in flows:
                     with suppress(StopIteration):
-                        request = flow.send(response)
-                        going.append(flow)
+                        before = _Added(request)
+                        again = before.learn(flow.send(response))
+                        request = added.merge(before, again, everything)
+                        going.append((added, flow))
                 flows = going
         finally:
-            for flow in flows:
+            for _, flow in flows:
                 flow.close()
 
     async def async_flow(
         self, request: Request
     ) -> AsyncGenerator[Request, BaseResponse]:
         """Yield the request with all the credentials, and wait for them."""
-        flows: list[AuthSteps] = []
+        flows: list[tuple[_Added, AuthSteps]] = []
+        everything = []
         try:
             for auth in self._parts:
+                added = _Added(request)
+                everything.append(added)
                 steps = AuthSteps(auth, request, waits=True)
-                flows.append(steps)
-                request = await steps.advance(None) or request
+                flows.append((added, steps))
+                request = added.learn(await steps.advance(None) or request)
             while flows:
                 response = yield request
                 going = []
-                for steps in flows:
+                for added, steps in flows:
+                    before = _Added(request)
                     again = await steps.advance(response)
                     if again is not None:
-                        request = again
-                        going.append(steps)
+                        request = added.merge(before, before.learn(again), everything)
+                        going.append((added, steps))
                 flows = going
         finally:
-            for steps in flows:
+            for _, steps in flows:
                 await steps.close()
 
 

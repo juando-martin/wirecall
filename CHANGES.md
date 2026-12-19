@@ -5,13 +5,18 @@
 - `wirecall generate` writes sync and async clients for an OpenAPI 3 definition, with
   dataclasses for its models. YAML needs the new extra `wirecall[openapi]`.
 - `QueryParam` and `FormParam` can send nested values: the styles `deep`
-  (`total[gte]=5`), `flat` and `json`. Lists can also be joined with `pipe` and `space`.
+  (`total[gte]=5`), `flat`, `json` and `mixed`. Lists can also be joined with `pipe` and `space`.
 - `error_models` on an endpoint, a service or a client gives the types of error bodies,
   and `HTTPError.body` returns them.
 - `Converter(unions="best")` reads unions of models that have nothing to tell them apart.
 - A field such as `kind: Union[Literal["cat"], str]` also tells the models of a union apart.
-- `base_url` on an endpoint, for APIs with several servers.
+- `base_url` on an endpoint, for APIs with several servers. With `auth=None`, such a server
+  gets neither the credentials nor the headers of the client.
+- `multipart=True` on an endpoint sends a form without files as `multipart/form-data`, and
+  `FormParam(content_type=...)` gives the media type of a field.
 - `MultiAuth` sends several credentials at once.
+- `Json[str]` and `Json[bytes]` send and read JSON, where the plain types are raw. `JsonBody`
+  is their marker.
 - `Upload` is the type of what a file parameter accepts.
 
 ## 0.2.1 (2026-12-19)

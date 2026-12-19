@@ -97,6 +97,8 @@ A TOML file adjusts the result. Pass it with ``--config``. Every entry is option
    lenient = true               # any field of a received model may be missing
    descriptions = false         # only one line of documentation for each method
 
+   trusted_servers = ["https://upload.example.com"]  # these may get the credentials
+
    [services]
    pet = "pets"                 # rename a service, by tag
 
@@ -135,6 +137,12 @@ In a CI job, ``--check`` writes nothing and fails if the files are out of date:
 
 Definitions from other people
 -----------------------------
+
+The definition decides which server your credentials go to. The command always shows the
+address that the client uses, so check it. Some definitions name another server for single
+endpoints, such as uploads. The command lists them, and those endpoints send neither the
+credentials nor the headers of the client until you add the server to ``trusted_servers``.
+An endpoint that would leave ``https`` is left out.
 
 A definition is only data. Its texts cannot become code, the command does not run what it
 writes, and it opens no connection. References to other files need ``--external-refs``,

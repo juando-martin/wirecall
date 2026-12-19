@@ -212,8 +212,20 @@ def literal_tags(tp: Any, wire_name: Any) -> dict[str, frozenset[Any]]:
     A union of literals and another type, such as ``Union[Literal["cat"], str]``,
     counts with its literals.
     """
+    return _tags(tp, wire_name, only=False)
+
+
+def closed_tags(tp: Any, wire_name: Any) -> frozenset[str]:
+    """Return the keys of a model that accept nothing but their literals."""
+    return frozenset(_tags(tp, wire_name, only=True))
+
+
+def _tags(tp: Any, wire_name: Any, only: bool) -> dict[str, frozenset[Any]]:
+    """Return the literals of each key, if it has ``only`` literals or any."""
     tags = {}
     for key, hint in model_keys(tp, wire_name)[1].items():
+        if only and typing.get_origin(strip(bare_key_type(hint))) is not typing.Literal:
+            continue
         values = [
             value.value if isinstance(value, enum.Enum) else value
             for member in members(bare_key_type(hint))

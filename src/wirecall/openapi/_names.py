@@ -34,6 +34,8 @@ OURS = (
     "Header",
     "HeaderParam",
     "Headers",
+    "Json",
+    "JsonBody",
     "JsonName",
     "Lines",
     "MultiAuth",

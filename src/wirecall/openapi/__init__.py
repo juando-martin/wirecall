@@ -36,6 +36,7 @@ class Generated:
         models: The number of models.
         changed: The files that were different from those on the disk.
         obsolete: Generated files that are no longer needed.
+        server: The address that the client uses, or an empty text.
     """
 
     files: dict[str, str]
@@ -44,6 +45,7 @@ class Generated:
     models: int
     changed: list[str] = field(default_factory=list)
     obsolete: list[str] = field(default_factory=list)
+    server: str = ""
 
 
 def generate(
@@ -113,7 +115,9 @@ def _build(source: Definition, settings: Settings) -> Generated:
             kind = "Asynchronous client" if is_async else "Client"
             files[name] = render_file(f"{kind} for {title}.", body, local)
     count = sum(len(service.endpoints) for service in api.services)
-    return Generated(files, notes.all(), count, len(models.classes))
+    return Generated(
+        files, notes.all(), count, len(models.classes), server=api.base_url
+    )
 
 
 def _read(path: Path) -> Optional[str]:

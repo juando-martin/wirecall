@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from types import MappingProxyType
 from typing import (
     Any,
@@ -263,12 +264,14 @@ class BaseClient(BaseService):
 
     _reserved = _CLIENT_NAMES
     _plans: ClassVar[dict[Any, Plan]] = {}
+    _unchecked: ClassVar[list[type[BaseService]]] = []
 
     def __init_subclass__(cls, *, path: Optional[str] = None, **kwargs: Any) -> None:
         if path is not None:
             raise TypeError("a Client has no path; put it in base_url")
         super().__init_subclass__(**kwargs)
         cls._plans = {}
+        cls._unchecked = []
         if getattr(cls, "__parameters__", ()):
             return
         for owner, prefix in _tree(cls, ""):
@@ -276,6 +279,9 @@ class BaseClient(BaseService):
                 check_error_models(owner.error_models, cls.converter)
             except TypeError as error:
                 raise TypeError(f"{owner.__name__}: {error}") from error
+            except NameError:
+                # A model names a class that comes later, so the first call checks it.
+                cls._unchecked.append(owner)
             for declaration in endpoints_of(owner).values():
                 cls._check_server(owner, declaration)
                 try:
@@ -461,6 +467,14 @@ class BaseClient(BaseService):
 
     def _plan(self, declaration: Declaration, owner: BaseService) -> Plan:
         """Return the plan of an endpoint, making it if it was not possible yet."""
+        unchecked = type(self)._unchecked
+        for late in tuple(unchecked):
+            try:
+                check_error_models(late.error_models, self.converter)
+            except (TypeError, NameError) as error:
+                raise TypeError(f"{late.__name__}: {error}") from error
+            with suppress(ValueError):  # another thread may have done the same
+                unchecked.remove(late)
         key = (declaration, type(owner), owner._prefix)
         plans = type(self)._plans
         plan = plans.get(key)
@@ -569,6 +583,11 @@ class BaseClient(BaseService):
             headers = Headers(
                 {"User-Agent": f"wirecall/{__version__}", "Accept": accept}
             )
+            for name, value in options.get("headers", {}).items():
+                if value is None:
+                    headers.pop(name, None)
+                else:
+                    headers[name] = value
         else:
             headers = self._merged_headers(options, owner, accept)
         for name, value in builder.headers.pairs():
@@ -615,7 +634,11 @@ class BaseClient(BaseService):
         except TypeError as error:
             raise TypeError(f"{spec.name}(): {error}") from None
         bound.apply_defaults()
-        builder = RequestBuilder(self.converter, partial=endpoint.method == "PATCH")
+        builder = RequestBuilder(
+            self.converter,
+            partial=endpoint.method == "PATCH",
+            multipart=options.get("multipart", False),
+        )
         for info, marker in spec.parameters:
             builder.param = info
             try:
@@ -626,10 +649,25 @@ class BaseClient(BaseService):
         if builder.path_values:
             for segment in path.split("/"):
                 check_segments(unquote(segment))
-        url = join_path(self._server(options), path)
+        server = self._server(options)
+        url = join_path(server, path)
         fixed = options.get("query", {})
+        # Without credentials on another server, it must not get a key that is in
+        # the headers of the client either.
+        distrusted = (
+            "auth" in options
+            and options["auth"] is None
+            and origin_of(server) != origin_of(self.base_url)
+        )
         request = self._assemble(
-            endpoint.method, url, builder, options, owner, spec.reader.accept, fixed
+            endpoint.method,
+            url,
+            builder,
+            options,
+            owner,
+            spec.reader.accept,
+            fixed,
+            foreign=distrusted,
         )
         key = options.get("idempotency_key")
         if key:

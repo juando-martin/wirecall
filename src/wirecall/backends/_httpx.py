@@ -121,12 +121,14 @@ MultipartFile = tuple[str, str, Union[bytes, FileWindow], Optional[str]]
 
 
 def multipart_stream(
-    fields: Iterable[tuple[str, str]], files: Iterable[MultipartFile], boundary: str
+    fields: Iterable[tuple[str, str, Optional[str]]],
+    files: Iterable[MultipartFile],
+    boundary: str,
 ) -> tuple[Optional[int], Iterator[bytes]]:
     """Encode a multipart body.
 
     Args:
-        fields: Names and text values.
+        fields: Name, text and media type, if it has one, of each field.
         files: Name, file name, content and media type of each file.
         boundary: The text that separates the parts.
 
@@ -134,10 +136,12 @@ def multipart_stream(
         The size in bytes, or ``None`` if a file has no known size, and the
         pieces of the body.
     """
-    data: dict[str, Any] = {}
-    for name, value in fields:
-        data.setdefault(name, []).append(value)
-    parts: list[Any] = []
+    # Fields are parts without a file name, so that they can have a media type, and
+    # a form without any file is possible.
+    parts: list[Any] = [
+        (name, (None, value.encode("utf-8"), media_type))
+        for name, value, media_type in fields
+    ]
     for name, filename, content, media_type in files:
         source: Any = content
         if isinstance(content, FileWindow):
@@ -146,7 +150,6 @@ def multipart_stream(
     request = httpx2.Request(
         "POST",
         "http://multipart/",
-        data=data,
         files=parts,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )

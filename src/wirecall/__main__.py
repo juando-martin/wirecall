@@ -72,6 +72,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
                 f"    and {len(places) - len(shown)} more; see --verbose",
                 file=sys.stderr,
             )
+    server = result.server or "none, so each client needs an address"
+    print(f"server: {_printable(server)}", file=sys.stderr)
     old = [*result.changed, *result.obsolete]
     if options.check:
         if old:
