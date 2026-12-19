@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.2 (2026-12-19)
 
 Fixes of problems found in a review of 0.1.1:
 

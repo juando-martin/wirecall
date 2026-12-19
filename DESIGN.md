@@ -33,9 +33,8 @@ The idea is sound and proven: several Python libraries already use this pattern.
 | [mxhttp](https://pypi.org/project/mxhttp/) | Annotated stubs; return type drives decoding, with streaming and SSE support | httpx | Import-time checks of marker and type combinations; `Response[T]` wrapper |
 | [ahttp-client](https://pypi.org/project/ahttp-client/) | `@get` with `Annotated` parameters; body receives the response; before/after hooks | aiohttp, httpx, requests | mypy plugin; explicit opt-in to retry unsafe methods |
 | [rapid-api-client](https://pypi.org/project/rapid-api-client/) | Decorators and annotations over pydantic | httpx | One API for sync and async methods |
-| wsvclient | Typed stubs; non-empty bodies rejected | requests | Body chosen by type; `Form[str]` markers; `error_for_response()`; converter hooks; raw `client.request()` |
 
-Typed stubs, return-type decoding, retries and streaming therefore all exist elsewhere; mxhttp is the closest competitor. In the documentation pages we read for these libraries we found no equivalent of the generator body, so that is the feature to lead with. It still has to earn its place: wsvclient replaced the custom bodies of its 0.x series with wrapper methods, so the first milestone compares the two on real cases.
+Typed stubs, return-type decoding, retries and streaming therefore all exist elsewhere; mxhttp is the closest competitor. In the documentation pages we read for these libraries we found no equivalent of the generator body, so that is the feature to lead with. It still has to earn its place, so the first milestone compares it with plain wrapper methods on real cases.
 
 ### Strengths
 
