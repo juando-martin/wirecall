@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 19, 2026 · @Juando · revision 9
+Dec 19, 2026 · @Juando · revision 10
 
 ## Summary and goals
 
@@ -565,7 +565,7 @@ def move(self, pet_id: int, store_id: Body[int], reason: Body[Optional[str]] = N
 # {"storeId": 7}
 ```
 
-- Embedded keys follow the converter’s `field_name`, and an embedded `UNSET` or `None` is left out. If the parameter’s type includes `Unset`, `None` is sent as `null`.
+- Embedded keys follow the converter’s `field_name`, and an embedded `UNSET` is left out. `None` follows the same rule as in model fields (see Absent and null fields): with `omit_none=True` it is left out only if it is also the parameter’s default, and otherwise sent as `null`. If the parameter’s type includes `Unset`, `None` is always sent as `null`.
 - `BodyParam(content_type="application/xml")` sends `bytes` or `str` raw with that media type. `bytes`, files and iterators are always raw, by default as `application/octet-stream`. An iterator, as in `Body[Iterator[bytes]]`, is uploaded as it is produced, using chunked transfer encoding, and cannot be replayed for a retry. A `str` without a `content_type` is a JSON string.
 
 ### Forms and files
@@ -1018,7 +1018,7 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
 | Retrying a failed connection | Any method, if nothing was sent in that attempt | A redirect can fail after a POST has taken effect |
 | `retry=None` on an endpoint | Wins over `with_options()` | The author knows that the endpoint must not be repeated |
 | Body in error messages | Left out; `error_body_chars` adds it | Messages end up in logs |
-| `None` in a model field | Omitted only if it is the default | Otherwise leaving it out changes the meaning |
+| `None` in a model field or an embedded body parameter | Omitted only if it is the default | Otherwise leaving it out changes the meaning |
 | `.` and `..` in path values | Always an error, even when encoded | Some servers decode before they normalize |
 | Size limits | `max_line_length` of 10 MiB; no default `max_response_size` | A cap on whole bodies would break legitimate large downloads |
 | One unmarked and one marked body | Import-time error | Adding a parameter must not silently change the body’s shape |
