@@ -318,8 +318,7 @@ class StreamReader(BaseReader):
 
     def read(self, response: Response, context: ReadContext) -> Any:
         """Give the response to the result, and end the deadline."""
-        response._deadline = None
-        response._kept = True
+        response._hand_over()
         return self.open(response, context)
 
     def open(self, response: Response, context: ReadContext) -> Any:
@@ -471,7 +470,9 @@ def read_with(reader: Reader, response: Response, context: ReadContext) -> Any:
         inner = inner.inner
     if inner.stream and not isinstance(inner, BaseReader):
         # A streaming reader from outside the library.
-        response._deadline = None
+        response._hand_over()
+        # Until it succeeds, the caller has to close the response.
+        response._kept = False
         result = reader.read(response, context)
         response._kept = True
         return result

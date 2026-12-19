@@ -71,8 +71,10 @@ class ApiKeyAuth:
         """Yield the request with the key."""
         if self._location == "header":
             request.headers[self._name] = self._value
+            request._secret_headers |= {self._name.lower()}
         else:
             request.set_query(self._name, self._value)
+            request._secret_query |= {self._name}
         yield request
 
 

@@ -12,7 +12,8 @@ from typing import Any, Optional
 
 import pydantic
 
-from ._converter import BaseConverter, StructureError
+from ._converter import BaseConverter
+from ._pydantic import exclusions, validate_json
 from ._sentinels import UNSET
 
 
@@ -63,6 +64,7 @@ class PydanticConverter(BaseConverter):
             return None
         return self._adapter(type(obj)).dump_python(
             obj,
+            exclude=exclusions(obj, False) or None,
             mode="json",
             by_alias=True,
             exclude_unset=partial,
@@ -75,12 +77,4 @@ class PydanticConverter(BaseConverter):
         Raises:
             StructureError: The data does not fit.
         """
-        try:
-            return self._adapter(tp).validate_python(data)
-        except pydantic.ValidationError as error:
-            first = error.errors(include_url=False)[0]
-            path = "".join(
-                f"[{step}]" if isinstance(step, int) else f".{step}"
-                for step in first["loc"]
-            )
-            raise StructureError(first["msg"], path) from error
+        return validate_json(self._adapter(tp).validate_json, data, tp)

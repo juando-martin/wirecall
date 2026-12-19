@@ -7,6 +7,7 @@ from __future__ import annotations
 import inspect
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from types import MappingProxyType
 from typing import (
     Any,
     ClassVar,
@@ -226,7 +227,8 @@ def _adopt_endpoints(cls: type[Service]) -> None:
         try:
             finish_wrapper(wrapper, resolve_hints(declaration, cls))
             if not is_open(declaration, cls):
-                analyse(declaration, cls, cls._path, str)
+                # Only a client knows the placeholders of the enclosing services.
+                analyse(declaration, cls, cls._path, str, whole=False)
         except Unresolved:
             # Tried again when a client class is created, and on the first call.
             continue
@@ -436,6 +438,8 @@ class Client(Service):
 
         Args:
             request: The request. ``request.endpoint`` says where it comes from.
+                The timeout and the deadline of the client apply to one that you
+                make yourself without a timeout.
             stream: Whether to leave the body of the response unread.
 
         Returns:
@@ -444,9 +448,22 @@ class Client(Service):
         settings: Optional[SendSettings] = request._settings
         if settings is None:
             settings = self._settings({}, None, is_idempotent(request.method))
+            request = self._completed(request)
         response = Sender(self.transport, settings, stream).send(request)
         self._bind(response, request)
         return response
+
+    def _completed(self, request: Request) -> Request:
+        """Return a copy of a plain request, with the settings it leaves open."""
+        request = request.copy()
+        if request.timeout is None:
+            request.timeout = self._setting("timeout", {}, None)
+        seconds = self._setting("deadline", {}, None)
+        if request._deadline is None and seconds is not None:
+            request._deadline = Deadline(seconds)
+        if request._converter is None:
+            request._converter = self.converter
+        return request
 
     def _bind(self, response: Response, request: Request) -> None:
         """Let a response read itself with the settings of the client."""
@@ -544,12 +561,20 @@ class Client(Service):
         elif content is not None:
             builder.set_raw(content)
         request = self._assemble(
-            method, url, builder, local, None, reader.accept, query or {}, foreign
+            method,
+            url,
+            builder,
+            {},
+            None,
+            reader.accept,
+            query or {},
+            foreign,
+            local,
         )
         for name, value in (headers or {}).items():
             request.headers[name] = value
         request._trusted_headers = frozenset(name.lower() for name in headers or {})
-        request._settings = self._settings(local, None, is_idempotent(method))
+        request._settings = self._settings({}, None, is_idempotent(method))
         response = self.send(request, stream=reader.stream)
         try:
             response._check_status(redirects=True)
@@ -642,9 +667,17 @@ class Client(Service):
         accept: str,
         query: Mapping[str, Any],
         foreign: bool = False,
+        call: Mapping[str, Any] = MappingProxyType({}),
     ) -> Request:
-        """Put the parts of a request together and start its deadline."""
-        seconds = self._setting("deadline", options, owner)
+        """Put the parts of a request together and start its deadline.
+
+        The settings in ``call`` were given for this call, so they win.
+        """
+        limits = {
+            name: call[name] if name in call else self._setting(name, options, owner)
+            for name in ("timeout", "deadline")
+        }
+        seconds = limits["deadline"]
         deadline = Deadline(seconds) if seconds is not None else None
         pairs = list(builder.query)
         for name, value in query.items():
@@ -656,7 +689,9 @@ class Client(Service):
                 f"{quote(name, safe='')}={quote(value, safe='')}"
                 for name, value in pairs
             )
-            url += ("&" if urlsplit(url).query else "?") + encoded
+            parts = urlsplit(url)
+            together = f"{parts.query}&{encoded}" if parts.query else encoded
+            url = urlunsplit(parts._replace(query=together, fragment=""))
         if foreign:
             headers = Headers(
                 {"User-Agent": f"wirecall/{__version__}", "Accept": accept}
@@ -666,15 +701,29 @@ class Client(Service):
         for name, value in builder.headers.pairs():
             headers[name] = value
         content, content_type = builder.body()
-        if content_type is not None and "Content-Type" not in headers:
+        if content_type is not None and not self._keeps_type(headers, builder, options):
             headers["Content-Type"] = content_type
         request = Request(method, url, headers=headers, content=content)
-        request.timeout = self._setting("timeout", options, owner)
+        request.timeout = limits["timeout"]
         request._deadline = deadline
         request._converter = self.converter
         request._secret_query = frozenset(builder._secret_query)
         request._secret_headers = frozenset(builder._secret_headers)
         return request
+
+    @staticmethod
+    def _keeps_type(
+        headers: Headers, builder: RequestBuilder, options: Mapping[str, Any]
+    ) -> bool:
+        """Tell whether a media type from the headers wins over the body's own."""
+        if "Content-Type" in builder.headers:
+            return True
+        if builder.own_type == "always":
+            return False
+        if builder.own_type == "over defaults":
+            own = options.get("headers", {})
+            return any(name.lower() == "content-type" for name in own)
+        return "Content-Type" in headers
 
     def _build(
         self,
@@ -749,8 +798,7 @@ class Client(Service):
         if options.get("raise_for_status", True):
             response._check_status(redirects=options.get("follow_redirects", True))
         if options.get("stream"):
-            response._kept = True
-            response._deadline = None
+            response._hand_over()
         chunk = options.get("chunk_size", DEFAULT_CHUNK)
         context = Parser(self.converter, self, chunk).context(response, spec.result)
         return read_with(spec.reader, response, context)
@@ -808,8 +856,7 @@ class Client(Service):
                     f"`return response.parse(...)`"
                 )
             if stream:
-                result._kept = True
-                result._deadline = None
+                result._hand_over()
         if response is not None and not response._kept:
             response.close()
         return result

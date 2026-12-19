@@ -155,7 +155,7 @@ Placeholders of an enclosing service count too. Binding the value once, as in `a
 Mistakes surface at import time, in two stages:
 
 1. **When the service class is created:** everything the class alone decides, such as body mode, the placeholders of its own path, conflicting markers and options that do not fit together. The decorator itself only records the method, so a service is always checked as a whole, after generic type variables are filled in.
-2. **When the client class is created:** everything that depends on its converter or on where a service is attached, such as field names, whether a type can be converted, and placeholders of enclosing services. Hooks must be registered before that.
+2. **When the client class is created:** everything that depends on its converter or on where a service is attached, such as field names, whether a type can be converted, and placeholders of enclosing services, including the ones that a `PathParam` names. Hooks must be registered before that.
 
 Stage 2 builds one plan for each endpoint, service class and client class, because one service can be attached to clients with different converters. A call looks up its plan by the endpoint function itself, together with the classes of the instance and its client, and never by name. `super().get(id)` in a subclass of a generic service therefore uses the subclass’s types, and still calls the parent’s endpoint when the subclass overrides `get`.
 
@@ -303,7 +303,7 @@ A signature can therefore cover the exact bytes. Content that is streamed can on
 
 On a streamed `Response`, `content`, `text` and `json()` read the rest of the body first. Its `repr()` and that of its `request` hide secrets.
 
-**Default headers.** The library sets `User-Agent: wirecall/<version>` and an `Accept` header that follows the return type, because some servers otherwise answer with HTML or XML: `application/json, */*;q=0.1` where JSON is expected, `application/x-ndjson, */*;q=0.1` for `Stream[Model]`, and `*/*` elsewhere. Any header set by the author wins.
+**Default headers.** The library sets `User-Agent: wirecall/<version>` and an `Accept` header that follows the return type, because some servers otherwise answer with HTML or XML: `application/json, */*;q=0.1` where JSON is expected, `application/x-ndjson, */*;q=0.1` for `Stream[Model]`, and `*/*` elsewhere. Any header set by the author wins, with one exception: a multipart body sets its own `Content-Type`, because the type holds the boundary, unless a `Header` parameter sets it. Forms and bodies with a declared `content_type` win over the defaults of the client and the service, but not over the decorator.
 
 ```python
 class Transport(Protocol):

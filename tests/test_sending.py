@@ -445,7 +445,8 @@ def test_deadline(mock, clock):
         return MockResponse(503)
 
     mock.on("GET", "/x", slow)
-    with pytest.raises(DeadlineExceeded):
+    # The server has answered, so its status counts more than the deadline.
+    with pytest.raises(ServerError):
         make(mock, retry=Retry(attempts=9, backoff=0), deadline=10).get()
     assert len(mock.requests) == 2
     assert mock.requests[0].timeout == (5, 10) and mock.requests[1].timeout == (4, 4)

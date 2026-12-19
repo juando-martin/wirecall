@@ -12,6 +12,7 @@ import decimal
 import enum
 import json
 import math
+import re
 import typing
 import uuid
 from collections.abc import Callable, Mapping
@@ -20,6 +21,7 @@ from typing import Annotated, Any, Literal, Optional, Protocol, TypeVar, Union
 from ._fields import (
     Discriminator,
     Model,
+    bare_key_type,
     build_model,
     is_pydantic,
     literal_tags,
@@ -36,6 +38,7 @@ from ._types import (
     is_union,
     members,
     metadata,
+    original_bases,
     strip,
     type_name,
     unalias,
@@ -117,20 +120,20 @@ class StructureError(ValueError):
         return f"{self.path}: {self.reason}" if self.path else self.reason
 
 
-class _ExactFloat(float):
+class ExactFloat(float):
     """A float that remembers how it was written, to read a ``Decimal`` from."""
 
     text: str
 
-    def __new__(cls, text: str) -> _ExactFloat:
+    def __new__(cls, text: str) -> ExactFloat:
         value = super().__new__(cls, text)
         value.text = text
         return value
 
 
 def _plain(data: Any) -> Any:
-    """Replace `_ExactFloat` by plain floats inside untyped data."""
-    if isinstance(data, _ExactFloat):
+    """Replace `ExactFloat` by plain floats inside untyped data."""
+    if isinstance(data, ExactFloat):
         return float(data)
     if isinstance(data, list):
         return [_plain(item) for item in data]
@@ -140,9 +143,11 @@ def _plain(data: Any) -> Any:
 
 
 def camel_case(name: str) -> str:
-    """Turn ``photo_urls`` into ``photoUrls``, for `Converter`."""
-    first, *rest = name.split("_")
-    return first + "".join(part[:1].upper() + part[1:] for part in rest)
+    """Turn ``photo_urls`` into ``photoUrls``, for `Converter`.
+
+    Underscores at the start stay, so ``_id`` does not change.
+    """
+    return re.sub(r"(?<=[^_])_+([^_]?)", lambda match: match[1].upper(), name)
 
 
 class BaseConverter:
@@ -219,7 +224,7 @@ class BaseConverter:
         if wanted is None:
             wanted = self._decimals[tp] = _mentions_decimal(tp, set())
         if wanted:
-            return json.loads(raw, parse_float=_ExactFloat)
+            return json.loads(raw, parse_float=ExactFloat)
         return json.loads(raw)
 
 
@@ -239,6 +244,10 @@ def _mentions_decimal(tp: Any, seen: set[int]) -> bool:
         except (NameError, TypeError):
             hints = {}
         inner.extend(hints.values())
+        # The bases may fill in type variables, such as Page[Price].
+        inner.extend(original_bases(origin))
+    if is_pydantic(tp):
+        inner.extend(field.annotation for field in tp.model_fields.values())
     return any(_mentions_decimal(item, seen) for item in inner)
 
 
@@ -428,10 +437,12 @@ class Converter(BaseConverter):
 
     def _dump_pydantic(self, obj: Any, partial: bool) -> Any:
         """Let a pydantic model dump itself, with this converter's rule for None."""
+        from ._pydantic import exclusions
+
         options: dict[str, Any] = {"mode": "json", "by_alias": True}
         if partial:
-            return obj.model_dump(exclude_unset=True, **options)
-        exclude = _none_defaults(obj) if self.omit_none else None
+            options["exclude_unset"] = True
+        exclude = exclusions(obj, self.omit_none and not partial)
         return obj.model_dump(exclude=exclude or None, **options)
 
     # -- receiving ------------------------------------------------------------
@@ -508,7 +519,9 @@ class Converter(BaseConverter):
                 raise _mismatch("object", data)
             return JsonObject(_plain(data))
         if is_pydantic(tp):
-            return _read_pydantic(data, tp)
+            from ._pydantic import validate_json
+
+            return validate_json(tp.model_validate_json, data, tp)
         if typing.is_typeddict(origin or tp):
             return self._read_typeddict(data, tp, coerce)
         return self._read_model(data, tp, coerce)
@@ -567,7 +580,7 @@ class Converter(BaseConverter):
                 self._reject_unknown(key)
                 continue
             try:
-                result[key] = self._read(value, _bare_key_type(types[key]), coerce)
+                result[key] = self._read(value, bare_key_type(types[key]), coerce)
             except StructureError as error:
                 raise error.inside(f".{key}") from error.__cause__
         for key in types:
@@ -795,7 +808,7 @@ class Converter(BaseConverter):
         name = origin.__name__
         if typing.is_typeddict(origin):
             keys = model_keys(origin, None)[1]
-            types = {key: _bare_key_type(hint) for key, hint in keys.items()}
+            types = {key: bare_key_type(hint) for key, hint in keys.items()}
         elif hasattr(origin, "_fields") and issubclass(origin, tuple):
             raise TypeError(f"{name} is a NamedTuple; register a hook for it")
         elif hasattr(origin, "__attrs_attrs__"):
@@ -805,7 +818,13 @@ class Converter(BaseConverter):
         elif origin.__module__ in ("builtins", "io", "collections.abc", "typing"):
             raise TypeError(f"cannot convert {type_name(tp)}")
         else:
-            types = {f.name: f.type for f in self._model(tp).fields}
+            model = self._model(tp)
+            if reading and model.missing:
+                raise TypeError(
+                    f"{name}.__init__ needs {model.missing[0]!r}, which is not a "
+                    f"field; give it a default or register a hook"
+                )
+            types = {f.name: f.type for f in model.fields}
         for key, inner in types.items():
             try:
                 self._check(inner, seen, reading=reading)
@@ -867,52 +886,6 @@ class Converter(BaseConverter):
         if first is float:
             return second is int
         return first is datetime.datetime and second is datetime.date
-
-
-def _bare_key_type(tp: Any) -> Any:
-    """Remove ``Required``, ``NotRequired`` and ``ReadOnly`` from a key type."""
-    wrappers: list[Any] = [typing.Required, typing.NotRequired]
-    wrappers.append(getattr(typing, "ReadOnly", None))
-    while typing.get_origin(tp) is not None and typing.get_origin(tp) in wrappers:
-        tp = typing.get_args(tp)[0]
-    return tp
-
-
-def _none_defaults(obj: Any) -> Any:
-    """Return pydantic's ``exclude`` for the fields that are ``None`` by default."""
-    exclude: dict[Any, Any] = {}
-    if is_pydantic(type(obj)):
-        for name, field in type(obj).model_fields.items():
-            value = getattr(obj, name)
-            if value is None:
-                if field.default is None:
-                    exclude[name] = True
-            elif inner := _none_defaults(value):
-                exclude[name] = inner
-    elif isinstance(obj, (list, tuple)):
-        for index, item in enumerate(obj):
-            if inner := _none_defaults(item):
-                exclude[index] = inner
-    elif isinstance(obj, dict):
-        for key, item in obj.items():
-            if inner := _none_defaults(item):
-                exclude[key] = inner
-    return exclude
-
-
-def _read_pydantic(data: Any, tp: Any) -> Any:
-    """Let a pydantic model read itself, with errors of this library."""
-    import pydantic
-
-    try:
-        return tp.model_validate(_plain(data))
-    except pydantic.ValidationError as error:
-        first = error.errors(include_url=False)[0]
-        path = "".join(
-            f"[{step}]" if isinstance(step, int) else f".{step}"
-            for step in first["loc"]
-        )
-        raise StructureError(first["msg"], path) from error
 
 
 SCALAR_TYPES: tuple[type, ...] = (
@@ -977,7 +950,7 @@ def _read_scalar(data: Any, tp: type, coerce: bool) -> Any:
                 return value
         raise _mismatch("float", data)
     if issubclass(tp, decimal.Decimal):
-        if isinstance(data, _ExactFloat):
+        if isinstance(data, ExactFloat):
             return tp(data.text)
         if isinstance(data, str):
             return _parse(tp, data, "Decimal")

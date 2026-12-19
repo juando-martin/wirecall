@@ -1,5 +1,34 @@
 # Changes
 
+## Unreleased
+
+Fixes of problems found in a review of 0.1.1:
+
+- An API key in the query string stays hidden in logs and errors when a redirect
+  or a followed link repeats it.
+- Credentials and headers are sent to a `base_url` with an international host name.
+- Headers given to `client.request()` survive a redirect within another origin.
+- A `deadline` also covers calls that return `None` or `Headers`, and the error
+  responses of streaming calls.
+- `Client.send()` applies the timeout and the deadline of the client to a request
+  that has no timeout of its own.
+- `timeout` and `deadline` given to `client.request()` win over `with_options()`.
+- An error status is reported even if its body is broken or arrives too late.
+- A charset that Python cannot use for text is treated as UTF-8.
+- Uploads, forms and bodies with a declared type keep their own `Content-Type` when
+  the client has a default one.
+- `client.request()` keeps `query` if the URL has a fragment.
+- `camel_case` keeps underscores at the start of a name.
+- `PathParam` can name a placeholder of an enclosing service. A name that does not
+  exist is now reported when the client class is created, not the service class.
+- Pydantic models: strict models can be read, `Decimal` keeps its digits, fields
+  that are `UNSET` are left out, and `validation_alias` is understood in unions.
+- `TypedDict`: `Required` and `NotRequired` work with postponed annotations and in
+  tagged unions.
+- Unions can be told apart by a `Literal` of an enum member.
+- Models can derive from a filled-in generic class, such as `Page[Pet]`.
+- A dataclass with a required `InitVar` is rejected early as a result type.
+
 ## 0.1.1 (2026-12-19)
 
 First version on PyPI. The library itself has not changed.

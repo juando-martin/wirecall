@@ -252,17 +252,19 @@ class HttpxTransport:
                 )
             except (httpx2.HTTPError, httpx2.InvalidURL) as error:
                 raise _translate(error, request) from error
-        # httpcore2 reads this value again when the body is first read. A body
-        # that outlives the deadline must not keep the shortened timeout.
-        later = request._stream_read_timeout
-        timeouts["read"] = read if isinstance(later, Unset) else later
-        return Response(
+        response = Response(
             answer.status_code,
             answer.headers.multi_items(),
             self._body(answer, request),
             request=request,
             close=lambda: self._release(answer),
         )
+        later = request._stream_read_timeout
+        if not isinstance(later, Unset):
+            # httpcore2 reads this value again when the body is first read. A
+            # stream that outlives the deadline gets its own timeout back.
+            response._lift_timeout = lambda: timeouts.update(read=later)
+        return response
 
     def _body(self, answer: httpx2.Response, request: Request) -> Iterator[bytes]:
         """Yield the decompressed body as it arrives."""

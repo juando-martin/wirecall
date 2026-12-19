@@ -434,7 +434,12 @@ def resolve_hints(declaration: Declaration, owner: Any) -> dict[str, Any]:
 
 
 def analyse(
-    declaration: Declaration, owner: type, prefix: str, wire_name: Callable[[str], str]
+    declaration: Declaration,
+    owner: type,
+    prefix: str,
+    wire_name: Callable[[str], str],
+    *,
+    whole: bool = True,
 ) -> Spec:
     """Decide where each parameter goes and how the result is read.
 
@@ -443,6 +448,7 @@ def analyse(
         owner: The class through which it is called.
         prefix: The path in front of the endpoint's own.
         wire_name: Turns a Python name into the one of the API.
+        whole: Whether the prefix is complete, so that every placeholder is known.
 
     Raises:
         TypeError: The declaration is not valid.
@@ -450,7 +456,7 @@ def analyse(
     """
     name = f"{owner.__name__}.{declaration.name}"
     try:
-        return _analyse(declaration, owner, name, prefix, wire_name)
+        return _analyse(declaration, owner, name, prefix, wire_name, whole)
     except TypeError as error:
         raise TypeError(f"{name}: {error}") from error
 
@@ -461,6 +467,7 @@ def _analyse(
     name: str,
     prefix: str,
     wire_name: Callable[[str], str],
+    whole: bool,
 ) -> Spec:
     """Work out the parameters and the result of an endpoint."""
     function, options = declaration.function, declaration.options
@@ -497,7 +504,7 @@ def _analyse(
             marker = markers[0]
             if isinstance(marker, PathParam):
                 wanted = marker.name or parameter.name
-                if wanted not in open_names:
+                if whole and wanted not in open_names:
                     raise TypeError(
                         f"the path {path!r} has no placeholder {{{wanted}}}"
                     )

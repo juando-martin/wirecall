@@ -22,7 +22,6 @@ from ._errors import (
     TransportError,
 )
 from ._messages import (
-    ERROR_BODY_LIMIT,
     Limits,
     Request,
     Response,
@@ -176,6 +175,10 @@ class Sender:
         hops = 0
         while True:
             response = self._authenticated(request, attempt)
+            # A redirect may repeat what auth has added, so keep it hidden.
+            sent = response.request
+            request._secret_query |= sent._secret_query
+            request._secret_headers |= sent._secret_headers
             try:
                 location = response.headers.get("location")
                 if (
@@ -186,7 +189,7 @@ class Sender:
                     hops += 1
                     if hops > MAX_REDIRECTS:
                         raise RedirectError(
-                            f"{original.describe()}: more than {MAX_REDIRECTS} "
+                            f"{request.describe()}: more than {MAX_REDIRECTS} "
                             f"redirects",
                             response,
                         )
@@ -205,7 +208,7 @@ class Sender:
         if self.stream:
             return
         if self.settings.cut_errors and response.status_code >= 400:
-            response._read_start(ERROR_BODY_LIMIT)
+            response._read_error()
         else:
             response.read()
 
@@ -262,7 +265,7 @@ class Sender:
                     f"{request.describe()}: the redirect needs the body again, but "
                     f"it can be read only once"
                 )
-        if here != self.settings.home:
+        if here != old and here != self.settings.home:
             new._trusted_headers = frozenset()
             self._strip(new)
         return new
@@ -324,8 +327,7 @@ class Sender:
                     f"passed"
                 )
             connect, read = split_timeout(request.timeout)
-            if self.stream:
-                request._stream_read_timeout = read
+            request._stream_read_timeout = read
             request.timeout = (_least(connect, left), _least(read, left))
         clock = get_clock()
         start = clock.monotonic()

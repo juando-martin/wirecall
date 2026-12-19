@@ -324,7 +324,6 @@ def declare(decorator, **annotations):
         ("needs a marker", lambda: declare(POST("/"), data=io.BytesIO)),
         ("several markers", lambda: declare(POST("/"), a=Annotated[str, QueryParam(), HeaderParam()])),
         ("placeholder of the path", lambda: declare(GET("/{a}"), a=Query[str])),
-        ("no placeholder", lambda: declare(GET("/"), a=Annotated[str, PathParam()])),
         ("Stream", lambda: declare(GET("/"), returns=Iterator[bytes])),
         ("result type Response", lambda: declare(GET("/", raise_for_status=False), returns=str)),
         ("result type Response", lambda: declare(GET("/", stream=True), returns=str)),

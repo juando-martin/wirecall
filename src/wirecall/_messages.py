@@ -63,6 +63,10 @@ def split_timeout(timeout: Timeout) -> tuple[Optional[float], Optional[float]]:
 def origin_of(url: str) -> tuple[str, str, Optional[int]]:
     """Return the scheme, host and port of a URL."""
     parts = urlsplit(url)
+    if not parts.netloc.isascii():
+        # Requests carry the encoded form of an international host name.
+        host = parts.netloc.rpartition("@")[2]
+        parts = urlsplit(normalize_url(f"{parts.scheme}://{host}"))
     scheme = parts.scheme.lower()
     port = parts.port or {"http": 80, "https": 443}.get(scheme)
     return scheme, (parts.hostname or "").lower(), port
@@ -251,6 +255,8 @@ class Response:
         self._parser: Optional[Callable[[Response, Any], Any]] = None
         self._error_factory: Callable[[Response], HTTPError] = default_error
         self._checks_redirects = True
+        # Set by a transport that had to shorten the read timeout.
+        self._lift_timeout: Optional[Callable[[], None]] = None
 
     @property
     def url(self) -> str:
@@ -331,6 +337,23 @@ class Response:
             self.close()
         return self._content
 
+    def _read_error(self) -> None:
+        """Read the start of an error body, or nothing if it is broken.
+
+        The status is known, and it matters more than the body.
+        """
+        try:
+            self._read_start(ERROR_BODY_LIMIT)
+        except (TransportError, DecodeError):
+            self._content = b""
+
+    def _hand_over(self) -> None:
+        """Give the open response to the caller, and end the deadline."""
+        self._kept = True
+        self._deadline = None
+        if self._lift_timeout is not None:
+            self._lift_timeout()
+
     def _drain(self) -> None:
         """Read a short rest so that the connection can be reused; then close."""
         size = 0
@@ -340,7 +363,7 @@ class Response:
                     size += len(piece)
                     if size > DRAIN_LIMIT:
                         break
-        except TransportError:
+        except (TransportError, DecodeError):
             pass
         finally:
             self.close()
@@ -357,8 +380,11 @@ class Response:
             name, _, value = item.partition("=")
             if name.strip().lower() == "charset":
                 try:
-                    return codecs.lookup(value.strip().strip("\"'")).name
-                except LookupError:
+                    charset = codecs.lookup(value.strip().strip("\"'")).name
+                    # Some codecs, such as hex, do not make text.
+                    b"x".decode(charset, errors="replace")
+                    return charset
+                except (LookupError, ValueError):
                     break
         return "utf-8"
 
@@ -440,11 +466,7 @@ class Response:
     def _check_status(self, *, redirects: bool) -> None:
         """Raise for 4xx and 5xx, and for 3xx if ``redirects`` is true."""
         if self.status_code >= 400 or (redirects and 300 <= self.status_code < 400):
-            try:
-                self._read_start(ERROR_BODY_LIMIT)
-            except TransportError:
-                # The status is known, which matters more than the body.
-                self._content = b""
+            self._read_error()
             raise self._error_factory(self)
 
     def raise_for_status(self) -> None:

@@ -153,6 +153,7 @@ class RequestBuilder:
     _kind: str = ""
     _content: BodyContent = None
     _content_type: Optional[str] = None
+    _typed: bool = False
 
     def add_query(self, name: str, value: str, *, secret: bool = False) -> None:
         """Add a query parameter.
@@ -200,6 +201,7 @@ class RequestBuilder:
         """
         self._claim("raw")
         self._content = as_content(value)
+        self._typed = content_type is not None
         self._content_type = content_type or "application/octet-stream"
 
     def embed(self, name: str, value: Any) -> None:
@@ -218,6 +220,17 @@ class RequestBuilder:
         """Add a file, which makes the body ``multipart/form-data``."""
         self._claim("form")
         self._files.append((name, part))
+
+    @property
+    def own_type(self) -> str:
+        """How firmly the body sets its media type against other headers.
+
+        ``"always"`` for multipart, whose type has the boundary, ``"over
+        defaults"`` for forms and declared types, and ``"if missing"``.
+        """
+        if self._files:
+            return "always"
+        return "over defaults" if self._form or self._typed else "if missing"
 
     def body(self) -> tuple[BodyContent, Optional[str]]:
         """Return the finished body and its media type."""
