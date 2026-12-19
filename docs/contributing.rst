@@ -17,7 +17,8 @@ Releases
 
 Set the version in ``pyproject.toml``, run ``uv lock``, and date the entry in
 ``CHANGES.md``. Then push a tag such as ``v0.1.1``. GitHub Actions runs every
-check, and publishes to PyPI if the tag matches the version.
+check, and publishes to PyPI if the tag matches the version. Then it creates the
+release page on GitHub from the entry in ``CHANGES.md``.
 
 Documentation
 -------------

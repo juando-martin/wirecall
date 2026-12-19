@@ -27,6 +27,8 @@ jobs:
           enable-cache: false
       - name: Check that the tag matches the version
         run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - name: Take the release notes from CHANGES.md
+        run: uv run --no-project python tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
       - run: uv build
       - run: uvx twine check --strict dist/*
       - name: Install the wheel and import it
@@ -35,6 +37,11 @@ jobs:
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
           if-no-files-found: error
 
   publish:
@@ -53,3 +60,22 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    name: Create the release page
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - name: Create the release
+        run: >-
+          gh release create "$GITHUB_REF_NAME" --verify-tag
+          --title "wirecall ${GITHUB_REF_NAME#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
