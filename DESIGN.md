@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 19, 2026 · @Juando · revision 8
+Dec 19, 2026 · @Juando · revision 9
 
 ## Summary and goals
 
@@ -14,7 +14,7 @@ Goals:
 - **Real Python methods.** IDEs and type checkers see the author’s signatures, so the generated client stays discoverable and checkable.
 - **Explicit resource handling.** Streaming results close their connection when exhausted or closed.
 - **Independent of the HTTP backend.** No `httpx2` type appears in the public API.
-- **Safe defaults.** Calls time out, secrets stay out of logs, and only idempotent requests are ever retried automatically.
+- **Safe defaults.** Calls time out, secrets stay out of logs, and by default a request is retried only if it is idempotent or was never sent.
 
 Version 1 is synchronous. Async, pagination, server-sent events and OpenAPI are planned for later; see Scope and roadmap.
 
@@ -49,7 +49,7 @@ Typed stubs, return-type decoding, retries and streaming therefore all exist els
 | Area | Risk | Answer |
 | --- | --- | --- |
 | Static typing | Stubs and generators each break a type-checker rule if designed carelessly. | `response.parse()` and `Stream[T]` (see Typing). The first milestone proves them under mypy and pyright. |
-| Stub detection | Bytecode alone confuses `return 5` with a docstring-only body. | Compare bytecode, names and constants. A body that is neither a stub nor a generator is an import error, so a miss is never silent. |
+| Stub detection | Bytecode alone confuses `return 5` with a docstring-only body. | Compare bytecode, names and constants. A body that does something and is not a generator is an import error. |
 | Backend coupling | Exposing backend types would make a second backend a breaking change. The split of httpx into httpx and httpx2 shows how quickly that can matter. | Own `Request`, `Response` and exceptions behind a `Transport`. |
 | Scope | The core grows with every new return type or parameter kind. | Markers and readers are extension points (see Extension points), so additions can live in separate packages. |
 | Body inference | A POST with only simple parameters sends a query string, which surprises form-based APIs. | One rule based on the type alone; `Form[...]` and `Body[...]` say otherwise. |
@@ -105,7 +105,7 @@ Petstore also has a form endpoint and a file upload, which version 1 covers:
 
 ## Core concepts
 
-These public building blocks cover most of the API. The URL of a call is `base_url + service paths + endpoint path`, where the service paths run from the outermost service to the innermost. Parts are joined with exactly one `/`.
+These public building blocks cover most of the API. The URL of a call is `base_url + service paths + endpoint path`, where the service paths run from the outermost service to the innermost. Parts are joined with exactly one `/`. An empty path adds nothing, so `@GET()` on `/pet` calls `/pet`, while `@GET("/")` calls `/pet/`.
 
 | Name | Kind | Role |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ Decorator options, each overriding the client’s value for that endpoint only:
 - `query`: fixed query parameters, such as `{"format": "json"}`
 - `timeout`: seconds, or a `(connect, read)` tuple
 - `deadline`: seconds allowed for the whole call (see Timeout and deadline)
-- `retry`: a `Retry` policy, or `None` to turn retries off
+- `retry`: a `Retry` policy, or `None` to turn retries off; `with_options()` cannot turn them back on
 - `auth`: an `Auth` object, or `None` for endpoints such as login that must not send credentials
 - `raise_for_status`: `False` is allowed only on endpoints returning `Response`
 - `stream`: `True` streams the body of an endpoint returning `Response`
@@ -157,7 +157,7 @@ Mistakes surface at import time, in two stages:
 1. **When the service class is created:** everything the class alone decides, such as body mode, the placeholders of its own path, conflicting markers and options that do not fit together. The decorator itself only records the method, so a service is always checked as a whole, after generic type variables are filled in.
 2. **When the client class is created:** everything that depends on its converter or on where a service is attached, such as field names, whether a type can be converted, and placeholders of enclosing services. Hooks must be registered before that.
 
-Stage 2 builds one plan for each endpoint, kept per pair of service class and client class, because one service can be attached to clients with different converters. A call finds its plan through the instance’s own class, so `super().get(id)` in a subclass of a generic service uses the subclass’s types.
+Stage 2 builds one plan for each endpoint, service class and client class, because one service can be attached to clients with different converters. A call looks up its plan by the endpoint function itself, together with the classes of the instance and its client, and never by name. `super().get(id)` in a subclass of a generic service therefore uses the subclass’s types, and still calls the parent’s endpoint when the subclass overrides `get`.
 
 In this document, “import time” means one of these two stages.
 
@@ -218,14 +218,14 @@ class Users(Crud[User], path="/user"): ...
 
 - Library state lives under the private attribute `_wirecall`.
 - Only the base exception, `WirecallError`, carries the library’s name. Other names have no prefix, since the module already qualifies them: `wirecall.NotFound`.
-- These names are reserved on every service: `client`, `error_for_response`, `headers`, `timeout`, `deadline` and `retry`. `Client` adds `auth`, `base_url`, `close`, `converter`, `error_body_chars`, `errors`, `max_response_size`, `request`, `resend_body_to`, `send`, `transport` and `with_options`.
+- These names are reserved on every service: `client`, `error_for_response`, `headers`, `timeout`, `deadline` and `retry`. `Client` adds `auth`, `base_url`, `close`, `converter`, `error_body_chars`, `errors`, `max_line_length`, `max_response_size`, `request`, `resend_body_to`, `send`, `transport` and `with_options`.
 - An endpoint or an attached service with a reserved name raises a `TypeError` at import. `auth = service(Auth)` is the likely case; `login` or `sessions` avoids it.
 - `headers`, `timeout`, `deadline` and `retry` may be set as class attributes of a service or client, which is what the “class” columns under Precedence mean.
 - An endpoint named `list` shadows the builtin inside its class, so a later `-> list[Pet]` in the same class fails. The documentation recommends `typing.List`, as above, or a name such as `list_all`.
 
 ### Per-call settings
 
-`api.with_options(timeout=3)` returns a shallow copy of the client with other settings. It accepts `timeout`, `deadline`, `headers`, `retry` and `auth`, and it shares the original’s transport. Closing the copy does not close the transport. The copy starts with no cached services; otherwise `pets` would still belong to the original client and ignore the new settings.
+`api.with_options(timeout=3)` returns a shallow copy of the client with other settings. It accepts `timeout`, `deadline`, `headers`, `retry` and `auth`, and it shares the original’s transport. Closing the copy does not close the transport. The copy starts with no cached services; otherwise `pets` would still belong to the original client and ignore the new settings. An endpoint declared with `retry=None` or `auth=None` keeps that opt-out.
 
 ```python
 api.with_options(timeout=3, retry=None).pets.get(1)
@@ -243,7 +243,7 @@ pets = api.request("GET", "/pet/findByStatus", query={"status": "sold"}, returns
 
 It accepts `query`, `headers`, `json`, `content`, `timeout`, `deadline` and `returns`. Without `returns` it reads the response like an endpoint with no annotation.
 
-The path may also be an absolute URL, to follow a “next page” link from a response. Credentials are sent only if it has the same origin as `base_url` (see Origins and redirects).
+The path may also be an absolute URL, to follow a “next page” link from a response. Credentials are sent only if it has the same origin as `base_url` (see Origins and redirects). Any other path is appended to `base_url`, so a link such as `/v2/pet?page=2` would repeat the `/v2`. `response.resolve(link)` turns a link of any form into an absolute URL, relative to the URL of the response.
 
 ### One place for every send
 
@@ -294,12 +294,12 @@ The library defines its own message types. Generators, auth and errors use only 
 | --- | --- |
 | `Request` | `method`, full `url`, `headers`, `content` (`bytes`, a binary stream, an iterator of `bytes` or `None`), `replayable`, `timeout`, `deadline`, `endpoint`; helpers `set_query(name, value)` and `set_json(obj)`, which keep the content headers right |
 | `Endpoint` | `name` (`Pets.get`), `service`, `method`, the full `path` template and the decorator’s options; `request.endpoint` is `None` for `client.request()` |
-| `Response` | `status_code`, `headers`, `url`, `request`, `content`, `text`, `json()`, `parse(tp)`, `raise_for_status()`, `retry_after(default)`, `read()`, `iter_bytes(chunk_size)`, `iter_lines()`, `close()`; a context manager |
+| `Response` | `status_code`, `headers`, `url`, `request`, `content`, `text`, `json()`, `parse(tp)`, `raise_for_status()`, `retry_after(default)`, `wait(default)`, `resolve(link)`, `read()`, `iter_bytes(chunk_size)`, `iter_lines()`, `close()`; a context manager |
 | `Headers` | Case-insensitive mapping; `get_all(name)` for repeated headers |
 
 A `Request` is complete before any author code sees it: defaults are merged, the URL is encoded and normalized, and the body is serialized. `request.url` is exactly the URL that will be sent.
 
-A signature can therefore cover the exact bytes. Content that is streamed can only be signed if it is `replayable`, that is, if it can be read once to sign and again to send: `bytes`, a `pathlib.Path` or a seekable file. Signing anything else raises an error.
+A signature can therefore cover the exact bytes. Content that is streamed can only be signed if it is `replayable`, that is, if it can be read once to sign and again to send: `bytes`, a `pathlib.Path`, a seekable file, or a multipart body made only of these. Signing anything else raises `BodyNotReplayable`.
 
 On a streamed `Response`, `content`, `text` and `json()` read the rest of the body first. Its `repr()` and that of its `request` hide secrets.
 
@@ -324,15 +324,16 @@ Rules for every transport:
 
 `HttpxTransport` is the first implementation, built on [httpx2](https://pypi.org/project/httpx2/), the fork of httpx maintained by Pydantic. It provides connection pooling, TLS, proxies, optional cookies, decompression and form and multipart encoding, so the library does not reimplement them. One `httpx2.Client` can be shared between threads, and therefore so can a client of this library. It honours proxy environment variables but does not read `.netrc`.
 
-Reading the source of httpx2 2.18.1 showed five places where the transport must not rely on its defaults:
+Reading and testing httpx2 2.18.1 showed six places where the transport must not rely on its defaults:
 
 - `iter_bytes(chunk_size=n)` waits until `n` bytes have arrived. The transport iterates without a size and splits larger pieces itself.
 - `iter_lines()` splits like `str.splitlines()`, including on U+2028. The library splits lines itself.
 - On a redirect to another origin it removes `Authorization` but not custom key headers. The library follows redirects itself.
 - Cookies are added when a request is built, not when it is sent. The transport therefore builds a new `httpx2.Request` for every attempt and redirect.
 - `httpx2.URL` normalizes paths, so `request.url` is normalized with it before signing.
+- It logs the full URL of every request at INFO, including an API key in the query, and httpcore2 logs response headers such as `Set-Cookie` at DEBUG. The transport drops the records of the `httpx2` and `httpcore2.*` loggers while it is sending or reading. The filter covers only its own calls, so an application that also uses httpx2 directly keeps those logs.
 
-The encoded form or multipart body is produced before author code runs, through httpx2’s encoder, so that a signature can cover it. httpx2 is imported in one internal package only; switching to httpx or another backend means replacing that package.
+A form body is encoded before author code runs, through httpx2’s encoder, so that a signature can cover it. For a multipart body, the boundary and the headers are fixed at that point, but the parts are encoded while they are sent, so files are not read into memory. Each replay, including the one that signs, produces the same bytes: a `pathlib.Path` is opened again, and a seekable file returns to the offset it had when the request was built. httpx2’s own multipart encoder returns to offset 0 instead, so the library passes it a wrapper around the file. httpx2 is imported in one internal package only; switching to httpx or another backend means replacing that package.
 
 Connection settings belong to the transport, because each backend has its own: `HttpxTransport(verify=True, proxy=None, limits=None, http2=False, cookies=False)`. `verify` accepts an `ssl.SSLContext`, which is how to configure a private certificate authority or a client certificate. `HttpxTransport(client=...)` uses an `httpx2.Client` that you configured and that you close.
 
@@ -364,10 +365,10 @@ Building requests and decoding bodies does no I/O. Only a thin driver talks to t
 
 Credentials belong to the origin (scheme, host and port) of `base_url`. Requests to any other origin are sent without auth, and:
 
-- After a redirect, or when a generator has changed the URL, only `Accept`, `Accept-*`, `Content-*` and `User-Agent` are kept. A list of safe headers is used because an API key can be in a header with any name.
+- After a redirect to another origin, or when a generator has changed the URL to one, only `Accept`, `Accept-*`, `Content-*`, `Range`, `If-Range` and `User-Agent` are kept. A list of safe headers is used because an API key can be in a header with any name. `Range` and `If-Range` are on it because a resumed download that is redirected to a storage server would otherwise return the whole file.
 - `client.request()` with an absolute URL leaves out the client’s default headers, but sends those passed to that call.
 
-Up to 10 redirects are followed. 307 and 308 repeat the method and body; 303, and 301 or 302 after a POST, continue with GET and no body (a HEAD stays a HEAD). After any other method, 301 and 302 also repeat the method and body. A body that cannot be replayed raises an error instead. A redirect from HTTPS to HTTP raises an error, and so does a redirect that would repeat a body to another origin, unless `resend_body_to` allows it. On the same origin, auth runs again for each redirect, so signatures match the new URL.
+Up to 10 redirects are followed; one more raises `RedirectError`. 307 and 308 repeat the method and body; 303, and 301 or 302 after a POST, continue with GET and no body (a HEAD stays a HEAD). After any other method, 301 and 302 also repeat the method and body. A body that cannot be replayed raises `BodyNotReplayable` instead. A redirect from HTTPS to HTTP raises `RedirectError`, and so does a redirect that would repeat a body to another origin, unless `resend_body_to` allows it. On the same origin, auth runs again for each redirect, so signatures match the new URL.
 
 **Resending a body to another origin.** Some APIs redirect uploads to a storage server. The allowed destinations are listed on the endpoint or on the client:
 
@@ -379,7 +380,7 @@ def upload(self, data: Body[bytes]) -> Result: ...
 - Each entry is an exact origin: scheme, host and port. For hosts that vary, a function that takes the URL and returns a `bool` can be given instead of a set.
 - Only the body is allowed through. Auth and other credentials are still left out, the body must be replayable, and a redirect from HTTPS to HTTP is still an error.
 - There is no value for “any origin”. The destination comes from the server’s response, so a compromised or misconfigured server could send the data anywhere.
-- The error for a blocked redirect names the origin and this option.
+- The `RedirectError` for a blocked redirect names the origin and this option.
 
 A generator can decide case by case instead (see Generator).
 
@@ -392,7 +393,7 @@ The body of the decorated method picks one of two modes.
 | Stub | Body is `...`, `pass`, a docstring only, or a bare `raise NotImplementedError` | No | No | Response read by the return annotation |
 | Generator | Body contains `yield` | Yes, through a `request` parameter | Yes, before any status check | The generator’s return value |
 
-Any other body raises a `TypeError` at import time, with a message that suggests a generator or a plain method.
+Any other body raises a `TypeError` at import time, with a message that suggests a generator or a plain method. An `async def` method, with or without `yield`, raises one that says async is not supported yet.
 
 *Diagram: The body mode only changes what runs around the send (call pipeline · 2 body modes, 1 shared send)*
 
@@ -434,12 +435,12 @@ A generator may yield any number of times, so it can send again after looking at
 def report(self, *, request: Request = INJECTED) -> Generator[Request, Response, Report]:
     response = yield request
     while response.status_code == 202:              # not ready yet
-        time.sleep(response.retry_after(default=1))
+        response.wait(default=1)
         response = yield request
     return response.parse(Report)
 ```
 
-`retry_after()` reads both forms of the header, seconds and a date. The deadline keeps the loop from running forever.
+`response.wait()` sleeps for the time in `Retry-After`, or for `default` seconds without one. It reads both forms of the header, seconds and a date, and treats a date in the past as zero. If the wait is longer than the time left before the deadline, it raises `DeadlineExceeded` at once, so a server that asks for a day cannot hold up the call. `retry_after()` returns the same number without sleeping.
 
 With automatic redirects off, a generator can also follow a redirect itself, for example to inspect the destination before resending a body:
 
@@ -460,12 +461,12 @@ The redirect rules about bodies and HTTPS apply only to automatic redirects, so 
 
 Rules:
 
-- `response.parse(tp)` follows the return-type table. `parse(tp, check=False)` skips the status check, to read error bodies.
+- `response.parse(tp)` follows the return-type table. It rejects an unfollowed 3xx even with `follow_redirects=False`, so a redirect that the generator did not handle is never read as a result. `parse(tp, check=False)` skips the status check, to read error bodies.
 - Returning before the first `yield` skips the call, for example to serve from a cache.
 - Each response is closed when the next request is yielded, and the last one when the generator ends, unless the result is a stream that now owns it.
 - A transport error is raised inside the generator at the `yield`, so `try`/`except` can implement a fallback.
 - The returned value is final. Returning a `Response` from an endpoint whose result type is something else raises a `TypeError` that points to `parse()`.
-- Yielding a request whose body is an iterator or a non-seekable stream for a second time raises an error.
+- Yielding a request whose body is an iterator or a non-seekable stream for a second time raises `BodyNotReplayable`.
 
 ### Plain methods
 
@@ -494,7 +495,9 @@ class Stores(Service, path="/store"):
 
 At import time the library compiles reference stubs and compares each method with them in the same interpreter. Two functions match when their `co_code`, `co_names` and `co_consts` are equal, ignoring the docstring constant. Bytecode alone is not enough: on Python 3.13 `return 5` has the same bytecode as a docstring-only body, and `raise ValueError` the same as `raise NotImplementedError`.
 
-This rule was checked on Python 3.13, with and without `-OO`; CI runs the same cases on every supported version. `raise NotImplementedError("message")` is not recognised, so it needs `stub=True`.
+A body that compiles to the same code as `pass`, such as `return None`, a bare `return` or a lone annotation, also counts as a stub. Nothing is lost, because such a body does nothing. A body with only an `assert` is rejected normally, but under `-O` Python removes the `assert` and leaves a stub.
+
+This rule was checked on Python 3.11 to 3.14, and on 3.13 also with `-O` and `-OO`; CI runs the same cases on every supported version. `raise NotImplementedError("message")` is not recognised, so it needs `stub=True`.
 
 ### Alternatives considered
 
@@ -520,7 +523,7 @@ The HTTP method plays no part, so custom verbs follow the same rules. One conseq
 Checks at import time:
 
 - Every `{field}` in the path, including the service paths, has a parameter.
-- At most one parameter reaches the body by rule 4. Several bodies need `Body[...]` markers (see JSON bodies).
+- At most one parameter reaches the body by rule 4. Several bodies need `Body[...]` markers (see JSON bodies). An unmarked one next to a `Body[...]` is an error too, with a message that says to mark both.
 - JSON, raw and form or file bodies are not combined.
 - An unmarked body on GET or HEAD is an error, because servers often ignore it. `Body[...]` allows it.
 - A model or mapping marked for the path, query, a header or a form is an error, unless the converter has a hook for it.
@@ -545,7 +548,7 @@ Checks at import time:
 
 **Lists in a query.** Repeated keys are the default. `QueryParam(style="csv")` sends `?status=a,b` instead.
 
-**Unsafe path values.** A path value that encodes to an empty string, `.` or `..` raises a `ValueError` before anything is sent. Quoting does not protect against these: an empty ID would turn `DELETE /pet/{pet_id}` into `DELETE /pet/`, and `..` can be normalized into a different endpoint.
+**Unsafe path values.** A path value raises a `ValueError` before anything is sent if it encodes to an empty string, or if any of its segments is `.` or `..`, where both `/` and `\` separate segments. The finished path is checked again after substitution, because `/{a}{b}` with two `.` values also makes `..`. There is no option to turn this off. Quoting does not protect against these: an empty ID would turn `DELETE /pet/{pet_id}` into `DELETE /pet/`, and `..` can be normalized into a different endpoint. `../admin` is rejected as well: it is sent as `..%2Fadmin`, which some servers decode before they normalize the path.
 
 **Paths with several segments.** `/` is encoded by default, so `docs/a.txt` becomes `docs%2Fa.txt`. `PathParam(multi=True)` keeps the slashes and encodes each segment separately. Every segment must pass the unsafe-value check above, so `docs/../x`, `docs//x` and a leading slash are rejected; one trailing slash is allowed, since WebDAV uses it for collections.
 
@@ -609,8 +612,8 @@ The return annotation decides how the response is read and whether it is streame
 - **NDJSON** media types are not checked, for the same reason.
 - **Charset:** the `charset` parameter of Content-Type, else UTF-8. ISO-8859-1 is not assumed for `text/*`.
 - **Empty body:** gives `None` if the annotation allows `None`; otherwise, apart from `str`, `bytes` and `Stream`, it raises `DecodeError`.
-- **Size limit:** `max_response_size` on the client limits bodies read into memory; by default there is no limit. Error bodies are read up to 1 MiB. Streams are not limited.
-- **Status check:** 4xx and 5xx raise `HTTPError`, and so does a 3xx that was not followed, such as `304 Not Modified`, unless `follow_redirects=False`.
+- **Size limit:** `max_response_size` on the client limits bodies read into memory; by default there is no limit. Streams have no total limit, but `max_line_length` (default 10 MiB) limits each line of `Lines`, `Stream[Model]` and `iter_lines()`, so a server that never ends a line cannot exhaust memory. Both count bytes after decompression and raise `ResponseTooLarge`. Error bodies are read up to 1 MiB.
+- **Status check:** 4xx and 5xx raise `HTTPError`, and so does a 3xx that was not followed, such as `304 Not Modified`, unless a stub sets `follow_redirects=False`. In a generator, `parse()` always rejects a 3xx.
 - **HEAD** has no body, so only `Headers`, `Response`, `None` and `WithResponse[None]` are allowed, or `Optional` forms of these with `none_on`.
 - **`none_on`** turns the listed 4xx statuses, or 304, into `None` before the status check and before `errors` applies. The annotation must allow `None`, or it is an import-time error. With `WithResponse[Optional[T]]`, `.data` is `None`. On `-> None` it makes a DELETE of something already gone succeed. It is not allowed on generators, which can test the status themselves. A wrong base URL also answers 404, so the option is never on by default.
 - **Streams own the connection.** They close it when exhausted, on `close()`, at the end of a `with` block, or when garbage-collected.
@@ -724,7 +727,9 @@ A subclass resolver picks the class to build when the annotation is a base class
 
 ### Unions
 
-Members are tried in order and the first that fits wins. That is unsafe for models, since ignoring unknown keys lets a `Dog` fit `Cat`. A union of several models must therefore be distinguishable, or it is rejected at import time. One of these is enough:
+Members are tried in order and the first that fits wins. When reading JSON, an earlier member can therefore hide a later one: `Union[str, datetime]` would always give a `str`. Such a union is rejected at import time, with a message that suggests the other order; `Union[datetime, str]` is fine. Parameters are not affected, since sending follows the runtime type.
+
+Order is not enough for models, since ignoring unknown keys lets a `Dog` fit `Cat`. A union of several models must therefore be distinguishable, or it is rejected at import time. One of these is enough:
 
 - a shared field typed as a different `Literal` in each model, which is detected automatically
 - `Annotated[Union[Cat, Dog], Discriminator("petType")]`
@@ -732,7 +737,7 @@ Members are tried in order and the first that fits wins. That is unsafe for mode
 
 ### Absent and null fields
 
-With `omit_none=True`, model fields that are `None` are left out of request bodies.
+With `omit_none=True`, a model field that is `None` is left out of request bodies if `None` is also its default. Otherwise it is sent as `null`, because leaving it out would change its meaning: with `limit: Optional[int] = 10`, the receiver would read a missing field as `10`, and a required field would be missing.
 
 In a `dict`, keys and `None` values are kept as they are: neither `field_name` nor `omit_none` applies. Its values are still converted, so it may contain dates or models. Keys that are not strings are encoded like query values.
 
@@ -747,7 +752,7 @@ class PetPatch:
 api.pets.update(1, PetPatch(status=None))     # {"status": null}
 ```
 
-For these fields `UNSET` is omitted and `None` is sent as `null`, whatever `omit_none` says. On PATCH (`partial=True`), pydantic models are dumped with `exclude_unset=True` and without `exclude_none`, which has the same effect. On other methods `omit_none` becomes `exclude_none`.
+For these fields `UNSET` is omitted and `None` is sent as `null`, whatever `omit_none` says. On PATCH (`partial=True`), pydantic models are dumped with `exclude_unset=True` and without `exclude_none`, which has the same effect. On other methods they follow the `omit_none` rule above. `exclude_none` is not used, because it ignores the defaults.
 
 ### Adapters
 
@@ -770,7 +775,7 @@ class Auth(Protocol):
 | `BearerAuth(token)` | `Authorization: Bearer ...`; `token` is a string or a callable |
 | `ApiKeyAuth(name, value, location="header")` | API key in a header or, with `location="query"`, in the query |
 | `BasicAuth(user, password)` | HTTP Basic |
-| `RefreshingAuth(get_token)` | Bearer token from `get_token()`, cached; on a 401 it is renewed and the request is sent once more. A lock lets only one thread refresh at a time, and a thread that waited uses the new token instead of refreshing again. |
+| `RefreshingAuth(get_token)` | Bearer token from `get_token()`, cached; on a 401 it is renewed and the request is sent once more. A lock lets only one thread refresh at a time, and a thread that waited uses the new token instead of refreshing again. A thread waits no longer than the time left before its deadline, then raises `DeadlineExceeded`. |
 
 A request whose body cannot be replayed is not sent again; the 401 is returned as it is. OAuth2 grant flows are left for later; `RefreshingAuth` accepts any function that fetches a token. If that function calls an endpoint of the same client, the endpoint needs `auth=None`; otherwise the library raises an error instead of deadlocking.
 
@@ -785,12 +790,13 @@ PetStore(url, retry=Retry(attempts=3))
 `Retry(attempts=3, backoff=0.5, max_delay=30, statuses={429, 502, 503, 504}, unsafe=False)`:
 
 - `attempts` counts the first try.
-- It retries on those statuses, on connection failures and on timeouts.
+- It retries on those statuses, on connection failures, on timeouts, and when the body is cut off before it has been read in full.
+- A `PoolTimeout` is never retried. It means that every connection is in use, most likely because streams were left open, and a retry would not free one.
 - Only idempotent endpoints are retried: GET, HEAD, OPTIONS, PUT and DELETE by default, and any endpoint or verb declared with `idempotent=True`. `idempotent=False` excludes one. Everything else, such as POST and PATCH, needs `unsafe=True`, because a retry can repeat its effect.
-- A `ConnectError` is retried for every method, because the request was never sent.
+- A `ConnectError` is retried for every method if nothing was sent in that attempt, including requests made by auth and earlier redirects. Otherwise the rule for idempotent endpoints applies: after a POST answered with 303, a failure to connect to the next URL must not repeat the POST.
 - With `idempotency_key=True` the endpoint counts as idempotent, so a POST is retried without `unsafe=True`. A UUID is generated when the request is built and sent as `Idempotency-Key` on every attempt, and also if a generator yields the same request again. A string gives another header name, and a `HeaderParam` with that name lets the caller supply the key. Use it only if the API documents support: a server that ignores the header would repeat the effect.
 - The wait is exponential with full jitter. `Retry-After` takes precedence; if it exceeds `max_delay`, the library gives up at once. The same applies to any wait longer than the time left before the deadline.
-- A body that cannot be replayed is never retried, and neither is a stream once its headers have arrived.
+- A body that cannot be replayed is never retried, and neither is a stream once it has been handed to the caller. Until then, a streaming endpoint is retried on a status such as 503 like any other.
 - When attempts run out, the last response or error is handled as usual.
 
 In generator mode the policy applies to each `yield` separately.
@@ -805,17 +811,22 @@ The library raises its own exceptions. Settings resolve from the most specific l
 WirecallError
 ├── TransportError          no response arrived, or its body was cut off
 │   ├── ConnectError
+│   │   └── ConnectTimeout      also a RequestTimeout
 │   ├── RequestTimeout
+│   │   └── PoolTimeout         no free connection in the pool
 │   └── DeadlineExceeded
 ├── HTTPError               4xx, 5xx or an unfollowed 3xx; has .response
 │   ├── ClientError         BadRequest, Unauthorized, Forbidden, NotFound, Conflict,
 │   │                       UnprocessableEntity, TooManyRequests
 │   └── ServerError
-└── DecodeError             body unreadable or not fitting the type; has .response
+├── DecodeError             body unreadable or not fitting the type; has .response
+├── RedirectError           blocked redirect, or too many; has .response
+├── ResponseTooLarge        over max_response_size or max_line_length; has .response
+└── BodyNotReplayable       the body would have to be sent or signed again, but cannot be
 ```
 
 - These do not subclass the backend’s exceptions. The backend’s exception is kept as `__cause__`.
-- The text of an `HTTPError`, `str(error)`, holds the method, the redacted URL, the status and the first 300 characters of the body. The client’s `error_body_chars` changes that limit, and `0` leaves the body out.
+- The text of an `HTTPError`, `str(error)`, holds the method, the redacted URL and the status. It leaves the body out, because exception messages end up in logs and a body can hold tokens or personal data. The client’s `error_body_chars=300` adds the first 300 characters; the default is `0`. The body is always available through `.data`, `.message` and `.response`.
 - `HTTPError` also has `.status_code`, `.data` (the decoded JSON body, or `None`) and `.message`, taken from common JSON keys (`message`, `error_description`, `detail`, `error`, `title`) or from a text body.
 - An author can map statuses to their own `HTTPError` subclasses on the client: `errors = {404: PetNotFound}`.
 - For errors identified by the body, override `error_for_response()` on the client or on a service. The service’s version wins, and its default calls the client’s, which applies `errors`:
@@ -834,7 +845,7 @@ class PetStore(Client):
 
 ### Logging and redaction
 
-The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. It never logs bodies.
+The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see Requests, responses and transport).
 
 In logs and exception messages these values become `***`: anything set by auth, parameters marked `secret=True`, the `Authorization`, `Cookie` and `Set-Cookie` headers, user info in the URL, and query parameters with well-known secret names such as `api_key`, `token` and `signature`.
 
@@ -847,7 +858,7 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 - Each attempt’s timeouts are shortened to the time left. When none is left, `DeadlineExceeded` is raised.
 - For a streaming result the deadline ends when the stream is returned.
 - The core reads bodies in pieces and checks the deadline between them, so a server that sends a byte at a time cannot extend the call.
-- It is checked between blocking operations, so a call can overrun by one of them: a DNS lookup, a single read, or a `time.sleep()` in a generator.
+- It is checked between blocking operations, so a call can overrun by one of them: a DNS lookup, a single read, or a `time.sleep()` in a generator. `response.wait()` respects the deadline.
 
 ### Precedence
 
@@ -860,16 +871,16 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 | `raise_for_status` | — | yes | — | — | — |
 | `query`, `follow_redirects`, `none_on`, `idempotency_key` | — | yes | — | — | — |
 | `resend_body_to` | — | yes | — | yes | yes |
-| `max_response_size`, `error_body_chars` | — | — | — | yes | yes |
+| `max_response_size`, `max_line_length`, `error_body_chars` | — | — | — | yes | yes |
 | `converter`, `errors` | — | — | — | — | yes |
 
-The leftmost value wins. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. `with_options(auth=...)` does not add credentials to an endpoint declared with `auth=None`.
+The leftmost value wins. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. There is one exception: `auth=None` and `retry=None` on a decorator always win, so `with_options()` neither adds credentials to such an endpoint nor turns its retries back on.
 
 ## Typing and IDE support
 
 Callers must see the author’s signature and the real result type. Authors must pass mypy and pyright in strict mode without a `type: ignore` on every endpoint. The package ships `py.typed`.
 
-The measures below are designed but not yet run through a type checker. Proving them is the first milestone.
+A sketch of the decorators, generators, generic services and `client` below passes mypy 2.5 and pyright 1.1.414 in strict mode, apart from the `Optional` case described under 3. The first milestone proves the real implementation.
 
 ### 1. Typed decorators with overloads
 
@@ -896,9 +907,9 @@ Written as `*, request: Request = INJECTED`, the parameter is optional for type 
 ### 3. Bodies that match their return type
 
 - **Generators:** `response.parse(tp: type[T]) -> T` returns the declared type. For forms that `type[T]` does not accept, such as `Optional[Pet]`, an overload returns `Any`. Strict mypy rejects returning `Any` directly, so assign it first: `pet: Optional[Pet] = response.parse(Optional[Pet])`. `TypeForm` (PEP 747) should remove this step once type checkers support it.
-- **Services:** declaring `client: "PetStore"` in the class body gives `self.client` its precise type. pyright may reject narrowing a mutable attribute this way; the first milestone checks it, and a read-only property in the base class is the alternative.
+- **Services:** declaring `client: "PetStore"` in the class body gives `self.client` its precise type, so misspelt attributes are errors. The base class declares `client: Any`. With `client: Client` or a read-only property there, pyright rejects the author’s annotation. Without the annotation, `self.client` is not checked.
 - **Markers:** `Form = Annotated[T, FormParam()]` is a generic alias, so `Form[str]` reads as `str` to a type checker.
-- **Generic services:** `self` is typed as `Crud[T]`, so `api.pets.get(1)` should be seen as `Optional[Pet]`. Whether both type checkers carry `T` through the decorator is part of the first milestone.
+- **Generic services:** `self` is typed as `Crud[T]`, so `api.pets.get(1)` is seen as `Optional[Pet]`. Both type checkers carry `T` through the decorator.
 
 ### 4. Empty bodies under mypy
 
@@ -953,14 +964,14 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
         assert next(lines) == "two"
 ```
 
-**`fake_clock()`** replaces the clock that the library uses for retries, `Retry-After` and deadlines, so those tests do not wait. It does not affect socket timeouts or a `time.sleep()` in author code.
+**`fake_clock()`** replaces the clock that the library uses for retries, `Retry-After` and deadlines, so those tests do not wait. `response.wait()` follows it too. The fake clock does not affect socket timeouts or a `time.sleep()` in author code.
 
 ### How the library is tested
 
 | Layer | Covers | Runs |
 | --- | --- | --- |
 | `MockTransport` | Parameters, converters, errors, auth, retries, redirect rules, generators | Always; most of the tests |
-| `ScriptServer` | `HttpxTransport` on a real connection: prompt streaming, chunked uploads, decompression, timeouts, broken connections, TLS | Always |
+| `ScriptServer` | `HttpxTransport` on a real connection: prompt streaming, chunked uploads, decompression, timeouts, broken connections, TLS, no secrets in backend logs | Always |
 | A real API | The complete Petstore client, against a local container | Nightly and before a release; skipped without Docker |
 | mypy and pyright | Sample clients that must pass in strict mode, and wrong ones that must fail | Always |
 
@@ -1004,6 +1015,15 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
 | Retrying a POST | `idempotency_key=True`; `unsafe=True` as a last resort | A key lets the server discard duplicates |
 | Limit on a whole call | `deadline`, off by default | Timeouts alone do not bound retries |
 | Retries | Off by default | Opting in is one argument; hidden retries surprise |
+| Retrying a failed connection | Any method, if nothing was sent in that attempt | A redirect can fail after a POST has taken effect |
+| `retry=None` on an endpoint | Wins over `with_options()` | The author knows that the endpoint must not be repeated |
+| Body in error messages | Left out; `error_body_chars` adds it | Messages end up in logs |
+| `None` in a model field | Omitted only if it is the default | Otherwise leaving it out changes the meaning |
+| `.` and `..` in path values | Always an error, even when encoded | Some servers decode before they normalize |
+| Size limits | `max_line_length` of 10 MiB; no default `max_response_size` | A cap on whole bodies would break legitimate large downloads |
+| One unmarked and one marked body | Import-time error | Adding a parameter must not silently change the body’s shape |
+| 3xx in a generator | `parse()` rejects it | An unhandled redirect is not a result |
+| Type of `Service.client` | `Any`, narrowed by the author | The only tested form that lets authors narrow it with an annotation under strict pyright |
 | Yields per generator | Unlimited | Polling, fallback and resending need it |
 
 ## Scope and roadmap
