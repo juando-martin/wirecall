@@ -7,7 +7,7 @@ name = "wirecall"
 version = "0.2.1"
 description = "Typed, declarative HTTP clients"
 readme = "README.md"
-license = "GPL-3.0-or-later"
+license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Juan Domingo Martín" }]
 requires-python = ">=3.11"

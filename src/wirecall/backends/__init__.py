@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Juan Domingo Martín
 """The HTTP backend. Only this package imports httpx2."""
 

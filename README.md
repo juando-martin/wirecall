@@ -191,4 +191,9 @@ The last one needs Podman or Docker. See [Contributing](https://github.com/juand
 
 ## Licence
 
-[GPL-3.0-or-later](https://github.com/juando-martin/wirecall/blob/main/LICENSE). Copyright (C) 2026 Juan Domingo Martín.
+[Apache-2.0](https://github.com/juando-martin/wirecall/blob/main/LICENSE). Copyright (C) 2026 Juan Domingo Martín.
+Versions up to 0.2.1 were released under GPL-3.0-or-later.
+
+The author of wirecall claims no rights over the code that `wirecall generate` writes. You may
+use it under any terms, without attribution. It still imports wirecall, which keeps its own
+licence, and names and descriptions that come from an API definition may belong to its authors.

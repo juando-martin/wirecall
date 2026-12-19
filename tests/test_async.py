@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Juan Domingo Martín
 """What only asynchronous clients do. The shared rules are in test_sending.py."""
 

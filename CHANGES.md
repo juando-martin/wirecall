@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The licence is now Apache-2.0. Versions up to 0.2.1 stay under GPL-3.0-or-later. The author
+  claims no rights over the code that `wirecall generate` writes.
 - `wirecall generate` writes sync and async clients for an OpenAPI 3 definition, with
   dataclasses for its models. YAML needs the new extra `wirecall[openapi]`.
 - `QueryParam` and `FormParam` can send nested values: the styles `deep`

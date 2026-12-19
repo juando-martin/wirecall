@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Juan Domingo Martín
 """Print the text of a GitHub release, taken from ``CHANGES.md``.
 

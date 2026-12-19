@@ -149,6 +149,13 @@ writes, and it opens no connection. References to other files need ``--external-
 and then only reach files in the folder of the definition or below it. Bundle a definition
 that refers to URLs into one file first.
 
+Licence of the generated code
+-----------------------------
+
+The author of wirecall claims no rights over the code that ``wirecall generate`` writes. You may
+use it under any terms, without attribution. It still imports wirecall, which keeps its own
+licence, and names and descriptions that come from an API definition may belong to its authors.
+
 From Python
 -----------
 
