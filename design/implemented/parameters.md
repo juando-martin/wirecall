@@ -60,6 +60,7 @@ def move(self, pet_id: int, store_id: Body[int], reason: Body[Optional[str]] = N
 
 - Two parameters with the same key are an error, and so are two for one placeholder of the path. An embedded parameter cannot have a media type of its own.
 - Embedded keys follow the converter’s `field_name`, and an embedded `UNSET` is left out. `None` follows the same rule as in model fields (see [Absent and null fields](converter.md#absent-and-null-fields)): with `omit_none=True` it is left out only if it is also the parameter’s default, and otherwise sent as `null`. If the parameter’s type includes `Unset`, `None` is always sent as `null`.
+- The option `json={"stream": True}` of an endpoint puts fixed keys into the object, whatever the arguments say. See [Fixed keys](server-sent-events.md#fixed-keys-in-a-json-body).
 - `BodyParam(content_type="application/xml")` sends `bytes` or `str` raw with that media type. `bytes`, files and iterators are always raw, by default as `application/octet-stream`. An iterator, as in `Body[Iterator[bytes]]`, is uploaded as it is produced, using chunked transfer encoding, and cannot be replayed for a retry. A `str` without a `content_type` is a JSON string.
 
 ## Forms and files

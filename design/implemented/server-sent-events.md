@@ -109,7 +109,8 @@ that is not an object, it is an error. So it is with `GET` and `HEAD`, which hav
    - If the body or the query has a boolean `stream`, both methods fix it, `False` in the first and
      `True` in the second, and neither has it as a parameter. A field of a model stays, but the fixed
      key wins. In a form it stays too, with only one possible value.
-   - If `stream` can only be true, there is only the method for the events.
+   - If `stream` can only be true, there is only the method for the events, and a note if an answer in
+     JSON is left out.
    - Without such a property, the `Accept` header makes the difference.
    - `result_media` in the settings of an operation chooses one, and then there is only one method. It
      is not the setting `media`, which chooses the body of the request.

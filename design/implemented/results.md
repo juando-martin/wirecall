@@ -18,15 +18,17 @@ The return annotation decides how the response is read and whether it is streame
 | `Lines` | Stream of decoded lines | Yes |
 | `Stream[bytes]`, `Stream[str]` | Stream of raw or decoded chunks of `chunk_size` | Yes |
 | `Stream[Model]` | NDJSON: one model per non-empty line | Yes |
+| `Stream[Event[T]]` | [Server-sent events](server-sent-events.md), with their data read as `T` | Yes |
+| `Paginated[T]` | The items of a [list in pages](pagination.md), with the option `pagination`. It sends a request for each page | No |
 | `ByteStream` (`io.BufferedReader`) | File-like object over the decompressed body | Yes |
 | `TextStream` (`io.TextIOWrapper`) | Same, decoded with the response charset | Yes |
 
-[Async clients](async.md#the-two-forms) have `AsyncResponse`, `AsyncLines` and `AsyncStream[T]` instead, and no file-like objects.
+[Async clients](async.md#the-two-forms) have `AsyncResponse`, `AsyncLines`, `AsyncStream[T]` and `AsyncPaginated[T]` instead, and no file-like objects.
 
 ## Rules shared by all rows
 
 - **JSON detection:** `application/json` or any `+json` media type. When the annotation requires JSON, the body is parsed whatever its media type, because many servers mislabel it.
-- **NDJSON** media types are not checked, for the same reason.
+- **NDJSON** media types are not checked, for the same reason. Those of server-sent events are, because a JSON answer would look like a stream without events.
 - **Charset:** the `charset` parameter of Content-Type, else UTF-8. ISO-8859-1 is not assumed for `text/*`.
 - **Empty body:** gives `None` if the annotation allows `None`; otherwise, apart from `str`, `bytes` and `Stream`, it raises `DecodeError`.
 - **Size limit:** `max_response_size` on the client limits bodies read into memory; by default there is no limit. Streams have no total limit, but `max_line_length` (default 10 MiB) limits each line of `Lines`, `Stream[Model]` and `iter_lines()`, so a server that never ends a line cannot exhaust memory. Both count bytes after decompression and raise `ResponseTooLarge`. Error bodies are read up to 1 MiB.
@@ -50,7 +52,7 @@ with api.logs.tail() as lines:
 
 - **Prompt delivery.** `Lines` and `Stream[Model]` yield each line as soon as it has arrived in full. They never wait for a buffer to fill, which live logs depend on.
 - **`chunk_size` is a maximum.** `Stream[bytes]` and `Stream[str]` yield whatever has arrived, up to that size, and never an empty chunk. `Stream[str]` never splits a character between chunks.
-- **Line endings.** `Lines` and `Stream[Model]` split on `\n` and `\r\n` only, and strip them, even when `\r\n` arrives in two pieces. `str.splitlines()` is not used, because it also splits on characters such as U+2028, which may appear inside JSON strings. A last line without a line ending is still yielded. `TextStream` also does not split on a lone `\r`, but it keeps line endings, as files do.
+- **Line endings.** `Lines` and `Stream[Model]` split on `\n` and `\r\n` only (server-sent events also on `\r`, by their standard), and strip them, even when `\r\n` arrives in two pieces. `str.splitlines()` is not used, because it also splits on characters such as U+2028, which may appear inside JSON strings. A last line without a line ending is still yielded. `TextStream` also does not split on a lone `\r`, but it keeps line endings, as files do.
 - **Broken connections.** A stream cut off before the end of the body raises `TransportError`; it never looks like a normal end. Lines completed before the break are yielded first, and a partial last line is discarded. Reading on after any error raises a `RuntimeError`, also in `ByteStream` and `TextStream`, so that code which catches the first one cannot mistake lost data for the end. It is not a `TransportError`, because a loop that catches those and reads on would never end. Only a real end or `close()` ends a stream normally.
 - **Bad items.** A line that is not valid JSON or does not fit the model raises `DecodeError` at that item, with its line number, and closes the stream. The items after it are lost, so reading on raises a `RuntimeError`.
 - **Transfer encoding is invisible.** `Transfer-Encoding: chunked` is decoded by the transport, and its chunk boundaries are not exposed, because proxies may change them.

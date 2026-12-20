@@ -34,6 +34,7 @@ differ only by fixed rules:
 | `def get(...) -> Pet` | `async def get(...) -> Pet` |
 | `def events(...) -> Stream[Pet]` | `def events(...) -> AsyncStream[Pet]`, also a plain `def` |
 | `Lines`, `Response` | `AsyncLines`, `AsyncResponse` |
+| `def all(...) -> Paginated[Pet]` | `def all(...) -> AsyncPaginated[Pet]` |
 | `ByteStream`, `TextStream` | `AsyncStream[bytes]`, `AsyncStream[str]` |
 | `with`, `for`, `api.close()` | `async with`, `async for`, `await api.close()` |
 | `api.request(...)`, `api.send(...)` | The same with `await` |
@@ -97,7 +98,7 @@ That is why async clients have no generator endpoints.
   which the caller must close.
 - **No async generators.** `AsyncItems` is a class with `__anext__`, because Python finishes
   a dropped async generator late. `iter_bytes()` and `iter_lines()` return it too.
-- **Shared decoding.** `BytePieces`, `TextPieces`, `LineSplitter` and `JsonLines` take pieces
+- **Shared decoding.** `BytePieces`, `TextPieces`, `LineSplitter`, `JsonLines` and `Events` take pieces
   and give items, for both kinds of stream.
 
 ## Uploads

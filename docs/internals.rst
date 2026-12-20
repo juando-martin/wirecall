@@ -13,4 +13,7 @@ These modules may change at any time. A call passes through them in this order:
 4. ``backends`` exchanges the bytes. Only this package imports httpx2.
 5. ``_readers`` turns the response into the result, with ``_converter``.
 
+A list in pages takes these steps 3 to 5 again for each page: ``_pages`` has the loop, and
+finds the request for the next page in each answer.
+
 .. wirecall-modules::

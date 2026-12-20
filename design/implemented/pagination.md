@@ -185,12 +185,12 @@ OpenAPI cannot describe pagination, so the generator does not guess. It uses, in
    items = "data"
    ```
 
-   The first entry that fits an endpoint counts. An endpoint fits if it has the parameter, the
-   list and the other places, with the right types. One that is named without a wildcard has to fit,
+   The first entry that fits an endpoint counts. An endpoint fits if it has the parameter, a
+   value that is always a list and the other places, with the right types. One that is named without a wildcard has to fit,
    or it is an error. So is a pattern that fits nothing. `skip = ["..."]` excludes some endpoints from
    an entry.
 2. The extensions `x-speakeasy-pagination` and `x-fern-pagination`, which are checked in the same way.
-   One that cannot be used is noted, and the endpoint stays as it is. Fern's `offset` means an offset or
+   One that cannot be used is noted, and the other one is tried. Fern's `offset` means an offset or
    a page number. With `step` it is an offset, and without it a page number only if the parameter has
    `page` in its name; otherwise it is noted.
 

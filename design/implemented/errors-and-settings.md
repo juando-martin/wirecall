@@ -17,6 +17,7 @@ WirecallError
 │   │                       UnprocessableEntity, TooManyRequests
 │   └── ServerError
 ├── DecodeError             body unreadable or not fitting the type; has .response
+├── PageError               a loop over pages cannot go on; has .response, if one arrived
 ├── RedirectError           blocked redirect, or too many; has .response
 ├── ResponseTooLarge        over max_response_size or max_line_length; has .response
 └── BodyNotReplayable       the body would have to be sent or signed again, but cannot be
@@ -67,7 +68,7 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 | `retry` | yes | yes | yes | yes | yes |
 | `auth` | yes | yes | — | yes | — |
 | `raise_for_status` | — | yes | — | — | — |
-| `query`, `follow_redirects`, `none_on`, `idempotency_key` | — | yes | — | — | — |
+| `query`, `json`, `pagination`, `follow_redirects`, `none_on`, `idempotency_key` | — | yes | — | — | — |
 | `resend_body_to` | — | yes | — | yes | yes |
 | `max_response_size`, `max_line_length`, `error_body_chars` | — | — | — | yes | yes |
 | `error_models` | — | yes | yes | — | yes |

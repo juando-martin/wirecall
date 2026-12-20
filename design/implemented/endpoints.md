@@ -63,6 +63,8 @@ Decorator options, each overriding the client’s value for that endpoint only:
 
 - `headers`: fixed headers added to every call
 - `query`: fixed query parameters, such as `{"format": "json"}`
+- `json`: fixed keys of the JSON object in the body, such as `{"stream": True}` (see [Fixed keys](server-sent-events.md#fixed-keys-in-a-json-body))
+- `pagination`: how the pages of a list are linked, for endpoints returning `Paginated[T]` (see [Pagination](pagination.md))
 - `timeout`: seconds, or a `(connect, read)` tuple
 - `deadline`: seconds allowed for the whole call (see [Timeout and deadline](errors-and-settings.md#timeout-and-deadline))
 - `retry`: a `Retry` policy, or `None` to turn retries off; `with_options()` cannot turn them back on
@@ -223,7 +225,7 @@ class Reader(Protocol):
 ```
 
 - **Markers.** Any `ParamMarker` in `Annotated[...]` works, so `Annotated[str, CookieParam("session")]` needs no change in the core. `RequestBuilder` offers the path values, query, headers and body, and rejects a second body.
-- **Readers.** A type brings its own reader through a class method `__reader__(cls, args)`, where `args` are its type arguments. That is how `Paginated[Pet]` or an event stream would work.
+- **Readers.** A type brings its own reader through a class method `__reader__(cls, args)`, where `args` are its type arguments. `Paginated` and streams of `Event` are built in and do not use it, because a paginated result sends its requests by itself.
 - **Streaming readers** use `response.iter_bytes()` or `response.iter_lines()` and return an object that owns the response. They work only in sync clients. Other readers work in both, because the body has been read before.
 - **Types you do not control** use `Annotated[Feed, ReadWith(AtomReader())]` as the return annotation.
 - `ReadContext` gives a reader the annotation, the converter, the request and the client, so a reader can send more requests.

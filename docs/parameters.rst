@@ -94,6 +94,26 @@ has to name the ``style`` of the API:
 
 `wirecall.QueryParam` lists all the styles. `wirecall.FormParam` has the same ones.
 
+Fixed values
+------------
+
+``query`` and ``json`` are options of an endpoint for what every call sends: parameters of the query,
+and keys of a JSON body. The caller cannot change them.
+
+.. code-block:: python
+
+   class Reports(Client):
+       @GET("/reports", query={"format": "short"})
+       def all(self, page: int) -> bytes: ...
+
+       @POST("/reports", json={"draft": True})
+       def create(self, title: Body[str], author: Body[str]) -> None: ...
+
+   api = Reports("https://api.example.com")
+   assert build_request(api.all, 2).url.endswith("/reports?page=2&format=short")
+   body = build_request(api.create, "June", "Eva").content
+   assert body == b'{"title":"June","author":"Eva","draft":true}'
+
 None and absent values
 ----------------------
 
