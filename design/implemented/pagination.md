@@ -1,6 +1,6 @@
 # Pagination
 
-Dec 20, 2026 · implemented after 0.3.0
+Dec 20, 2026 · implemented in version 0.4.0
 
 Many endpoints return a long list in pages. An endpoint declares how its pages are
 linked, and returns an object to loop over:

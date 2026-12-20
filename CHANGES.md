@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.4.0 (2026-12-20)
 
 - Lists in pages: the option `pagination` with `CursorPages`, `LinkPages`, `OffsetPages` or
   `NumberPages`, and the results `Paginated` and `AsyncPaginated`. A `PageError` says that a loop

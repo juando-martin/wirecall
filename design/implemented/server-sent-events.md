@@ -1,6 +1,6 @@
 # Server-sent events
 
-Dec 20, 2026 · implemented after 0.3.0
+Dec 20, 2026 · implemented in version 0.4.0
 
 APIs send [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html) to
 report progress, and AI services to send an answer while it is written. wirecall reads them as the
