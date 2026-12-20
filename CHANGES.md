@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+- Lists in pages: the option `pagination` with `CursorPages`, `LinkPages`, `OffsetPages` or
+  `NumberPages`, and the results `Paginated` and `AsyncPaginated`. A `PageError` says that a loop
+  cannot go on, for example because the next link leads to another server.
+- Server-sent events: `Stream[Event[Chunk]]` and `AsyncStream[Event[Chunk]]`.
+- The option `json={"stream": True}` puts fixed keys in a JSON body.
+- `wirecall generate` writes paginated endpoints, if `[[pagination]]` in the settings or the extension
+  of Fern or Speakeasy says how the pages are linked. It lists the endpoints that look like it.
+- **Changed:** `wirecall generate` reads server-sent events as `Stream[Event[...]]`, not as `Lines`. An
+  endpoint that answers with JSON or with events gets two methods, such as `create` and
+  `create_stream`. The new settings `result_media` and `events` of an operation adjust this.
+
 ## 0.3.0 (2026-12-20)
 
 - The licence is now Apache-2.0. Versions up to 0.2.1 stay under GPL-3.0-or-later. The author

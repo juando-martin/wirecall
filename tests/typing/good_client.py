@@ -25,6 +25,7 @@ from wirecall import (
     AsyncClient,
     AsyncHttpxTransport,
     AsyncLines,
+    AsyncPaginated,
     AsyncResponse,
     AsyncService,
     AsyncStream,
@@ -32,10 +33,13 @@ from wirecall import (
     BearerAuth,
     Body,
     Client,
+    Event,
     Form,
     Header,
     HTTPError,
     Lines,
+    LinkPages,
+    Paginated,
     RefreshingAuth,
     Request,
     Response,
@@ -219,3 +223,38 @@ async def use_streams(api: AsyncPetStore) -> None:
     AsyncPetStore("", auth=RefreshingAuth(get_token))
     AsyncPetStore("", auth=BearerAuth(get_token))
     RefreshingAuth(lambda: "t")
+
+
+class Lists(Service):
+    @GET("/pets", pagination=LinkPages(items="pets"))
+    def pets(self) -> Paginated[Pet]: ...
+
+
+class Events(Service):
+    @POST("/chat", json={"stream": True})
+    def chat(self, pet: Pet) -> Stream[Event[Pet]]: ...
+
+
+def use_events(api: Events) -> None:
+    with api.chat(Pet(1, "Rex")) as events:
+        for event in events:
+            assert_type(event.data, Pet)
+            assert_type(event.id, Optional[str])
+
+
+class AsyncLists(AsyncService):
+    @GET("/pets", pagination=LinkPages(items="pets"))
+    def pets(self) -> AsyncPaginated[Pet]: ...
+
+
+def use_pages(api: Lists) -> None:
+    assert_type([pet for pet in api.pets()], List[Pet])
+    for page in api.pets().pages(start="/pets?page=2"):
+        assert_type(page.items, List[Pet])
+        assert_type(page.response.parse(Pet), Pet)
+
+
+async def use_async_pages(api: AsyncLists) -> None:
+    assert_type([pet async for pet in api.pets()], List[Pet])
+    async for page in api.pets().pages():
+        assert_type(page.next, str | int | None)

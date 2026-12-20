@@ -59,6 +59,11 @@
 | A missing required field | An error, unless the configuration allows it | Types that say `Optional` everywhere are no help |
 | Other servers of single endpoints | No credentials without `trusted_servers` | The definition may come from anyone |
 | Licence | Apache-2.0 for everything, and no rights claimed over generated code | Generated clients import wirecall, so its licence reaches their users |
+| Result of a paginated endpoint | An object to loop over, with `pages()` | It serves both the simple case and the cursor that is kept for later |
+| Pages in the generator | Only from settings or extensions, with suggestions | A wrong guess would lose items in silence |
+| Next page on another server | An error, and nothing is sent | It is a mistake or an attack, and a test client must not reach the real server |
+| Reconnecting to events | Never by itself | It could pay for an answer twice, or miss events |
+| JSON or events from one operation | Two methods | A method has one result type |
 | Ambiguous unions in generated clients | The model that knows most of the keys | Nobody can change those definitions |
 
 ## Milestones

@@ -222,7 +222,10 @@ def import_line(module: str, names: Iterable[str]) -> str:
 
 
 def render_file(
-    doc: str, body: str, local: Optional[dict[str, set[str]]] = None
+    doc: str,
+    body: str,
+    local: Optional[dict[str, set[str]]] = None,
+    library: Iterable[str] = (),
 ) -> str:
     """Put the header and the imports in front of some code.
 
@@ -230,6 +233,7 @@ def render_file(
         doc: The docstring of the module.
         body: The code.
         local: The names that other generated modules define.
+        library: Names that may come from wirecall, besides the usual ones.
 
     Raises:
         SyntaxError: The code is wrong, which would be a bug of the generator.
@@ -250,8 +254,9 @@ def render_file(
     blocks = ["from __future__ import annotations"]
     if plain:
         blocks.append("\n".join(plain))
-    if used & set(OURS):
-        blocks.append(import_line("wirecall", used & set(OURS)))
+    ours = used & {*OURS, *library}
+    if ours:
+        blocks.append(import_line("wirecall", ours))
     for module, names in (local or {}).items():
         if used & names:
             blocks.append(import_line(module, used & names))

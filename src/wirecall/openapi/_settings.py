@@ -9,9 +9,10 @@ import keyword
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional, get_args
+from typing import Any, Literal, Optional, Union, get_args
 from urllib.parse import urlsplit
 
+from .._pages import _steps
 from ._errors import GenerateError
 
 Form = Literal["sync", "async"]
@@ -26,13 +27,128 @@ class OperationSettings:
         name: The name of the method, as ``service.method`` or ``method``.
         none_on: The statuses that give ``None``.
         media: The media type of the body to use.
+        result_media: The media type of the result to use.
+        events: Whether the schema of server-sent events describes their ``data``, or
+            an ``envelope`` with ``event`` and ``data``.
+        pagination: ``False`` if it must not be paginated.
         multi_segment: The path parameters that may contain slashes.
     """
 
     name: Optional[str] = None
     none_on: list[int] = field(default_factory=list)
     media: Optional[str] = None
+    result_media: Optional[str] = None
+    events: Optional[Literal["data", "envelope"]] = None
+    pagination: bool = True
     multi_segment: list[str] = field(default_factory=list)
+
+
+Place = Union[str, list[Union[int, str]]]
+
+
+@dataclass
+class PageSettings:
+    """A table ``[[pagination]]``, which says how pages are linked.
+
+    It needs one of ``cursor``, ``page``, ``offset`` and ``link``. Places are written
+    like ``data[-1].id``, or as a list of keys and indexes.
+
+    Attributes:
+        operations: The operations that it is for, with ``*`` for any text.
+        skip: Operations that it is not for.
+        cursor: The parameter that gets a cursor.
+        page: The parameter that gets a page number.
+        offset: The parameter that gets an offset.
+        link: The place of the URL of the next page, or ``True`` for the header
+            ``Link``.
+        next: The place of the next cursor.
+        more: The place of a boolean that says whether there are more pages.
+        items: The place of the list, or ``"*"`` for the only list.
+        step: The place of the number of items that a page covers.
+        total: The place of the number of all items.
+        pages: The place of the number of all pages.
+        start: The offset or number of the first page.
+        may_omit_items: Whether the server leaves out an empty list. By default, the
+            definition says so.
+    """
+
+    operations: list[str] = field(default_factory=list)
+    skip: list[str] = field(default_factory=list)
+    cursor: Optional[Place] = None
+    page: Optional[str] = None
+    offset: Optional[str] = None
+    link: Union[bool, Place, None] = None
+    next: Optional[Place] = None
+    more: Optional[Place] = None
+    items: Optional[Place] = None
+    step: Optional[Place] = None
+    total: Optional[Place] = None
+    pages: Optional[Place] = None
+    start: Optional[int] = None
+    may_omit_items: Optional[bool] = None
+
+    def check(self, where: str) -> None:
+        """Raise if the entries do not fit together.
+
+        Raises:
+            GenerateError: They do not.
+        """
+        ways = ("cursor", "page", "offset", "link")
+        given = [way for way in ways if getattr(self, way) is not None]
+        if len(given) != 1 or self.link is False:
+            raise GenerateError(f"{where} needs one of cursor, page, offset and link")
+        if not self.operations:
+            raise GenerateError(f"{where} needs operations")
+        for name, way in (
+            ("next", "cursor"),
+            ("step", "offset"),
+            ("total", "offset"),
+            ("pages", "page"),
+        ):
+            if getattr(self, name) is not None and way not in given:
+                raise GenerateError(f"{where}: {name} is only for {way}")
+        if self.cursor is not None and self.next is None:
+            raise GenerateError(f"{where}: cursor needs next")
+        if self.start is not None:
+            if self.start < 0 or not {"page", "offset"} & set(given):
+                raise GenerateError(f"{where}: start is the number of the first page")
+        for name in (
+            "cursor",
+            "link",
+            "next",
+            "more",
+            "items",
+            "step",
+            "total",
+            "pages",
+        ):
+            place = getattr(self, name)
+            if place is None or place is True or (name == "items" and place == "*"):
+                continue
+            place = as_place(place)
+            setattr(self, name, place)
+            if name == "cursor" and place and isinstance(place, str):
+                # It may be a query parameter, which can have any name.
+                continue
+            try:
+                _steps(tuple(place) if isinstance(place, list) else place)
+            except TypeError as error:
+                raise GenerateError(f"{where}.{name}: {error}") from None
+
+
+def as_place(place: Place) -> Any:
+    """Return a place as a text if it can be one, or else as a tuple."""
+    if isinstance(place, str):
+        return place
+    text = ""
+    for step in place:
+        text += f"[{step}]" if isinstance(step, int) else f".{step}" if text else step
+    try:
+        if _steps(text) == tuple(place):
+            return text
+    except TypeError:
+        pass
+    return tuple(place)
 
 
 @dataclass
@@ -63,6 +179,7 @@ class Settings:
         optional_fields: Fields that may be missing, by model.
         formats: The Python type for a ``format`` of strings.
         operations: Settings of operations, by ``operationId`` or ``GET /path``.
+        pagination: How lists in pages are linked. The first entry that fits counts.
         trusted_servers: Other servers that may get the credentials.
         only: Leaves out everything else.
         skip: Leaves this out.
@@ -77,6 +194,7 @@ class Settings:
     optional_fields: dict[str, list[str]] = field(default_factory=dict)
     formats: dict[str, PythonType] = field(default_factory=dict)
     operations: dict[str, OperationSettings] = field(default_factory=dict)
+    pagination: list[PageSettings] = field(default_factory=list)
     trusted_servers: list[str] = field(default_factory=list)
     only: Optional[Choice] = None
     skip: Choice = field(default_factory=Choice)
@@ -121,6 +239,10 @@ class Settings:
                         f"operations.{key}: none_on accepts 4xx statuses and 304, "
                         f"not {status}"
                     )
+        for number, entry in enumerate(self.pagination, 1):
+            entry.check(f"pagination {number}")
+            self._unused |= {("pagination", pattern) for pattern in entry.operations}
+            self._unused |= {("pagination.skip", pattern) for pattern in entry.skip}
         if not self.forms:
             raise GenerateError("forms cannot be empty")
 
@@ -162,6 +284,26 @@ class Settings:
 
         wanted = self.only is None or listed("only", self.only)
         return not listed("skip", self.skip) and wanted
+
+    def pages(self, entry: PageSettings, keys: list[str]) -> list[str]:
+        """Return the patterns of an entry that mean an operation.
+
+        They count as used only when the entry fits the operation.
+        """
+
+        def matching(patterns: list[str]) -> list[str]:
+            return [
+                pattern
+                for pattern in patterns
+                if pattern in keys
+                or any(fnmatch.fnmatchcase(key, pattern) for key in keys)
+            ]
+
+        if skipped := matching(entry.skip):
+            for pattern in skipped:
+                self.use("pagination.skip", pattern)
+            return []
+        return matching(entry.operations)
 
     def trusts(self, url: str) -> bool:
         """Tell whether a server may get the credentials."""

@@ -122,8 +122,49 @@ What to expect
 - The docstring of the client shows how to pass the credentials.
 
 The command lists everything that it could not express, such as callbacks, parameters in
-cookies, XML, and an optional body that cannot be left out because it has required fields. Add ``--verbose`` to see every place. Server-sent events are read as
-`Lines <wirecall.Lines>` for now.
+cookies, XML, and an optional body that cannot be left out because it has required fields. Add ``--verbose`` to see every place.
+
+Lists in pages
+--------------
+
+A definition cannot say how the pages of a list are linked. Say it in the settings, and the endpoints
+return `wirecall.Paginated`; see :doc:`pagination`:
+
+.. code-block:: toml
+
+   [[pagination]]
+   operations = ["*"]           # operationIds or "GET /pets", with * for any text
+   skip = ["listOldPets"]       # except these
+   cursor = "after"             # the parameter that gets the cursor
+   next = "meta.next"           # where the next cursor is in the answer
+   more = "meta.has_more"       # where a boolean says whether there are more
+   items = "data"               # where the list is
+
+In place of ``cursor`` and ``next``, an entry can have:
+
+- ``link = true`` for the header ``Link``, or ``link = "links.next"`` for a URL in the answer;
+- ``offset = "offset"``, with ``total`` and ``step`` if the answer has them;
+- ``page = "page"``, with ``pages`` if the answer has the number of pages.
+
+Without ``items``, the answer itself is the list, and ``items = "*"`` means its only list. Names with
+dots are written as a list: ``["meta.data"]``.
+
+Each endpoint takes the first entry that fits it. The command checks every place, so an entry for
+``"*"`` leaves other endpoints alone, and one that fits nothing is an error. The command also lists the
+endpoints that look like lists in pages, each with an entry that would fit; ``--verbose`` shows all.
+
+The extensions ``x-fern-pagination`` and ``x-speakeasy-pagination`` of a definition work without
+settings.
+
+Server-sent events
+------------------
+
+Events become a stream of `wirecall.Event`; see :doc:`results`. Many operations answer with JSON or with
+events, depending on a key ``stream`` of the request. They get two methods, such as ``create`` and
+``create_stream``, which set this key by themselves.
+
+Some definitions describe the data of the events, and others the whole events. The command notes when it
+takes a schema for a whole event. If it is wrong, set ``events`` as below.
 
 Settings
 --------
@@ -155,6 +196,9 @@ A TOML file adjusts the result. Pass it with ``--config``. Every entry is option
    name = "pets.find"
    none_on = 404                # return None instead of raising NotFound
    media = "application/json"   # which body to use, if there are several
+   result_media = "text/event-stream"  # which result to use, if there are several
+   events = "data"              # what the schema of events describes: "data" or "envelope"
+   pagination = false           # not in pages, whatever the other settings say
    multi_segment = ["path"]     # path parameters that may contain slashes
 
    [only]                       # leave everything else out

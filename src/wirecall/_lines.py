@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import codecs
+import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Optional, Protocol, TypeVar
 
 T = TypeVar("T", covariant=True)
@@ -28,6 +30,10 @@ class Decoder(Protocol[T]):
 
 class LineTooLong(Exception):
     """A line is over the limit."""
+
+
+class EndOfItems(Exception):
+    """A decoder has seen the last item, although the body may go on."""
 
 
 class BytePieces:
@@ -142,3 +148,97 @@ class LineSplitter:
             # Only the start of the body can have a byte order mark.
             self._charset = "utf-8"
         return text
+
+
+@dataclass(frozen=True)
+class RawEvent:
+    """A server-sent event whose data is still text."""
+
+    data: str
+    event: str
+    id: Optional[str]
+    retry: Optional[int]
+
+
+_ENDING = re.compile(rb"\r\n|\n|\r")
+
+
+class EventSplitter:
+    r"""Splits a body into server-sent events, by the rules of the HTML standard.
+
+    Lines end with ``\n``, ``\r\n`` or ``\r``, and the text is always UTF-8. `feed`
+    raises `LineTooLong` for a line or the data of an event over the limit.
+
+    Args:
+        limit: The longest line, and the longest data of an event, in bytes.
+    """
+
+    def __init__(self, limit: Optional[int]) -> None:
+        self._limit = limit
+        self._pending: list[bytes] = []
+        self._size = 0
+        self._first = True
+        # A line feed that comes next belongs to the ending of the last line.
+        self._after_return = False
+        self._data: list[str] = []
+        self._data_size = 0
+        self._type = ""
+        self._id: Optional[str] = None
+        self._retry: Optional[int] = None
+
+    def feed(self, piece: bytes) -> Iterator[RawEvent]:
+        """Yield the events that a piece completes."""
+        start = 0
+        if self._after_return and piece:
+            start = piece.startswith(b"\n")
+            self._after_return = False
+        for match in _ENDING.finditer(piece, start):
+            self._keep(piece[start : match.start()])
+            start = match.end()
+            line = b"".join(self._pending)
+            self._pending, self._size = [], 0
+            self._after_return = start == len(piece) and match[0] == b"\r"
+            if self._first:
+                line, self._first = line.removeprefix(codecs.BOM_UTF8), False
+            if line:
+                self._field(line)
+            elif (event := self._finished()) is not None:
+                yield event
+        self._keep(piece[start:])
+
+    def finish(self) -> Iterator[RawEvent]:
+        """Yield nothing: an event without its empty line may have been cut off."""
+        return iter(())
+
+    def _keep(self, part: bytes) -> None:
+        """Add a part to the line that has not ended yet."""
+        if part:
+            self._pending.append(part)
+            self._size += len(part)
+            if self._limit is not None and self._size > self._limit:
+                raise LineTooLong(f"a line is over {self._limit} bytes")
+
+    def _field(self, line: bytes) -> None:
+        """Handle a line that is not empty."""
+        name, _, value = line.partition(b":")
+        value = value.removeprefix(b" ")
+        if name == b"data":
+            self._data_size += len(value) + 1
+            if self._limit is not None and self._data_size - 1 > self._limit:
+                raise LineTooLong(f"the data of an event is over {self._limit} bytes")
+            self._data.append(value.decode("utf-8", errors="replace"))
+        elif name == b"event":
+            self._type = value.decode("utf-8", errors="replace")
+        elif name == b"id" and b"\0" not in value:
+            self._id = value.decode("utf-8", errors="replace") or None
+        elif name == b"retry" and value.isdigit() and len(value) < 19:
+            self._retry = int(value)
+
+    def _finished(self) -> Optional[RawEvent]:
+        """Return the event that an empty line ends, if it has data."""
+        event = None
+        if self._data:
+            data = "\n".join(self._data)
+            event = RawEvent(data, self._type or "message", self._id, self._retry)
+        self._data, self._data_size, self._type = [], 0, ""
+        return event

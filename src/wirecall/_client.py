@@ -14,7 +14,8 @@ from ._core import BlockingOperations, run
 from ._endpoint import Declaration, Plan, is_idempotent
 from ._errors import HTTPError, WirecallError
 from ._messages import Request, Response, Timeout
-from ._readers import NO_ANNOTATION, Parser, read_with, result_kind
+from ._pages import Paginated
+from ._readers import NO_ANNOTATION, PagesReader, Parser, read_with, result_kind
 from ._retry import Retry
 from ._send import ResendTo, Sender, SendSettings
 from ._sentinels import UNSET, Unset
@@ -293,6 +294,8 @@ class Client(BaseClient, Service):
     ) -> Any:
         """Call an endpoint."""
         request, bound = self._build(owner, plan, args, kwargs)
+        if isinstance(plan.spec.reader, PagesReader):
+            return Paginated(self._source(plan, request))
         stream = plan.spec.reader.stream or bool(plan.endpoint.options.get("stream"))
         if plan.spec.generator:
             return self._drive(plan, request, bound, stream)
@@ -302,6 +305,15 @@ class Client(BaseClient, Service):
         finally:
             if not response._kept:
                 response.close()
+
+    def _fetch_page(self, request: Request) -> Response:
+        """Send the request for one page, and check the status."""
+        response = self.send(request, stream=False)
+        try:
+            response._check_status(redirects=True)
+            return response
+        finally:
+            response.close()
 
     def _interpret(self, plan: Plan, response: Response) -> Any:
         """Turn the response of a stub into its result."""

@@ -54,6 +54,16 @@ OURS = (
     "camel_case",
     "service",
 )
+#: The same, but only if the client uses them, as many APIs have models called Event.
+LIBRARY = (
+    "AsyncPaginated",
+    "CursorPages",
+    "Event",
+    "LinkPages",
+    "NumberPages",
+    "OffsetPages",
+    "Paginated",
+)
 OTHERS = ("Decimal", "Path", "UUID", "dataclass", "dt")
 SCALARS = ("bool", "bytes", "float", "int", "str")
 

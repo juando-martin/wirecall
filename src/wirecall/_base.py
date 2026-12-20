@@ -56,8 +56,10 @@ from ._messages import (
     Timeout,
     origin_of,
 )
+from ._pages import Source
 from ._readers import (
     DEFAULT_CHUNK,
+    PagesReader,
     Parser,
     Reader,
     WithResponse,
@@ -638,6 +640,7 @@ class BaseClient(BaseService):
             self.converter,
             partial=endpoint.method == "PATCH",
             multipart=options.get("multipart", False),
+            fixed=options.get("json", {}),
         )
         for info, marker in spec.parameters:
             builder.param = info
@@ -674,10 +677,17 @@ class BaseClient(BaseService):
             name = key if isinstance(key, str) else "Idempotency-Key"
             if name not in request.headers:
                 request.headers[name] = str(uuid.uuid4())
+                request._automatic_key = name
         request.endpoint = endpoint
         request._owner = owner
         request._settings = self._settings(options, owner, spec.declaration.idempotent)
         return request, bound
+
+    def _source(self, plan: Plan, request: Request) -> Source:
+        """Return what a paginated result needs."""
+        reader = cast(PagesReader, plan.spec.reader)
+        style = cast(Mapping[str, Any], plan.endpoint.options)["pagination"]
+        return Source(self, request, style, reader.item, request._automatic_key)
 
     # -- reading --------------------------------------------------------------
 

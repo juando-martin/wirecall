@@ -69,6 +69,17 @@ class RedirectError(_ResponseError):
     """
 
 
+class PageError(_ResponseError):
+    """The next page of a list cannot be asked for.
+
+    The link leads to another server, the same page came twice, or the answer
+    contradicts itself. The loop would lose items or never end.
+
+    Attributes:
+        response: The response of the page, if there is one.
+    """
+
+
 class ResponseTooLarge(_ResponseError):
     """The body or one of its lines is over the configured limit.
 

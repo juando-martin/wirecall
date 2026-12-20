@@ -135,7 +135,9 @@ says `Optional`.
 - The types of all 2xx responses, joined in a `Union`. A status without a body adds `Optional`.
 - `default` is the result only if there is no 2xx or 3xx response.
 - JSON lines, and the `itemSchema` of OpenAPI 3.2 for them, give `Stream[T]`. Server-sent
-  events give `Lines` for now.
+  events give `Stream[Event[T]]`; see [their page](server-sent-events.md#in-the-generator).
+- Lists in pages give `Paginated[T]`, if the settings or an extension say how the pages are linked;
+  see [Pagination](pagination.md#in-the-generator).
 - An endpoint that only redirects returns `bytes`, the file behind it.
 - **A 404 is `NotFound`.** A definition does not say whether it means “none”. `none_on` in the
   configuration does.
@@ -185,6 +187,7 @@ An entry that matches nothing is an error, so that a renamed operation is notice
 | `_names` | Python names |
 | `_models` | Schemas to types and dataclasses |
 | `_endpoints` | Operations to services and endpoints |
+| `_pagination` | Which endpoints return lists in pages |
 | `_layout` | Literals, docstrings, long lines and imports |
 
 **The client is worked out twice.** Only the first time shows which models are sent and which
@@ -204,7 +207,7 @@ models of Stripe, 84,000 lines, too complex.
 | --- | --- | --- | --- | --- |
 | GitHub | 1307 | 2122 | 3 s | 882 of 1042, or 1019 with `lenient` |
 | Stripe | 612 | 4503 | 3 s | none given |
-| OpenAI | 437 | 1872 | 2 s | 16 of 16 |
+| OpenAI | 451 | 2096 | 4 s | 16 of 16 |
 | Plaid | 354 | 1760 | 3 s | 344 of 346 |
 | Twilio | 197 | 150 | 1 s | 270 of 286 |
 
@@ -222,6 +225,5 @@ of different models become one list of a union, or the first list would accept e
 
 ## Later
 
-Pagination, server-sent events and polling need new result types in wirecall. Definitions
-describe none of them in a standard way, except the events in 3.2.
+Polling needs a new helper in wirecall, and definitions do not describe it.
 

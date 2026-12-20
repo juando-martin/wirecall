@@ -54,6 +54,7 @@ from ._errors import (
     Forbidden,
     HTTPError,
     NotFound,
+    PageError,
     PoolTimeout,
     RedirectError,
     RequestTimeout,
@@ -90,10 +91,27 @@ from ._markers import (
     Upload,
 )
 from ._messages import AsyncResponse, BaseResponse, Request, Response, Timeout
+from ._pages import (
+    AsyncPaginated,
+    CursorPages,
+    LinkPages,
+    NumberPages,
+    OffsetPages,
+    Page,
+    Paginated,
+)
 from ._readers import ReadContext, Reader, ReadWith, WithResponse
 from ._retry import Retry
 from ._sentinels import INJECTED, UNSET, Unset
-from ._streams import AsyncLines, AsyncStream, ByteStream, Lines, Stream, TextStream
+from ._streams import (
+    AsyncLines,
+    AsyncStream,
+    ByteStream,
+    Event,
+    Lines,
+    Stream,
+    TextStream,
+)
 from ._transport import AsyncTransport, Transport
 from ._version import __version__
 from .backends import AsyncHttpxTransport, HttpxTransport
@@ -114,6 +132,7 @@ __all__ = [
     "AsyncClient",
     "AsyncHttpxTransport",
     "AsyncLines",
+    "AsyncPaginated",
     "AsyncResponse",
     "AsyncService",
     "AsyncStream",
@@ -136,6 +155,7 @@ __all__ = [
     "ConnectError",
     "ConnectTimeout",
     "Converter",
+    "CursorPages",
     "ConverterProtocol",
     "DeadlineExceeded",
     "DecodeError",
@@ -144,6 +164,7 @@ __all__ = [
     "EndpointDecorator",
     "EndpointOptions",
     "ErrorModels",
+    "Event",
     "File",
     "FileParam",
     "FilePart",
@@ -158,8 +179,14 @@ __all__ = [
     "JsonName",
     "JsonObject",
     "Lines",
+    "LinkPages",
     "MultiAuth",
     "NotFound",
+    "NumberPages",
+    "OffsetPages",
+    "Page",
+    "PageError",
+    "Paginated",
     "ParamInfo",
     "ParamMarker",
     "PathParam",

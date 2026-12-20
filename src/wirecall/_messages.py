@@ -35,7 +35,7 @@ from ._errors import (
     default_error,
 )
 from ._headers import Headers, HeaderSource, redact_headers, redact_url
-from ._lines import BytePieces, Decoder, LineSplitter, LineTooLong
+from ._lines import BytePieces, Decoder, EndOfItems, LineSplitter, LineTooLong
 from ._sentinels import UNSET, Unset
 from .backends import normalize_url
 
@@ -128,6 +128,7 @@ class Request:
         self._owner: Any = None
         self._trusted_headers: frozenset[str] = frozenset()
         self._stream_read_timeout: Union[float, Unset, None] = UNSET
+        self._automatic_key: Optional[str] = None
 
     @property
     def url(self) -> str:
@@ -624,6 +625,9 @@ class Response(BaseResponse):
             for piece in self._pieces():
                 yield from decoder.feed(piece)
             yield from decoder.finish()
+        except EndOfItems:
+            # The server may keep the connection open.
+            self.close()
         except LineTooLong as error:
             self.close()
             raise self._line_too_long(error) from None
@@ -863,6 +867,10 @@ class AsyncItems(AsyncIterator[T]):
                     self._ready = self._decoder.finish()
                 else:
                     self._ready = self._decoder.feed(piece)
+        except EndOfItems:
+            # The server may keep the connection open.
+            self._ended, self._ready = True, iter(())
+            await self._response.close()
         except BaseException as error:
             self._failed = True
             await self._response.close()

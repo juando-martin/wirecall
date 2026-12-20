@@ -38,6 +38,7 @@ from ._names import (
     unique,
     words,
 )
+from ._pagination import Paged, Pagination, Subject
 from ._settings import OperationSettings, Settings, server_origin
 
 VERBS = ("get", "put", "post", "delete", "patch", "head", "options", "trace", "query")
@@ -92,6 +93,11 @@ class Operation:
         return f"{self.verb.upper()} {self.path}"
 
     @property
+    def keys(self) -> list[str]:
+        """The names by which the configuration can mean it."""
+        return [self.id, self.place] if self.id else [self.place]
+
+    @property
     def tags(self) -> list[str]:
         """The tags."""
         return [tag for tag in _list(self.data, "tags", str) if tag]
@@ -113,7 +119,8 @@ class Endpoint:
         path: The path with Python names.
         parameters: The parameters.
         result: The code of the result type, for the synchronous form.
-        opens: Whether the result is a stream.
+        opens: Whether the result is a stream or arrives in pages, so that the
+            asynchronous form is not ``async def``.
         options: The options of the decorator, as code.
         errors: The models for error bodies.
         doc: The docstring.
@@ -128,6 +135,24 @@ class Endpoint:
     options: dict[str, str]
     errors: dict[Any, str]
     doc: str
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One of the methods for an operation that can answer with events or without.
+
+    Attributes:
+        events: Whether it reads server-sent events.
+        stream: The value of the key ``stream`` that asks for this answer, or ``None``
+            if the operation has no such key.
+        place: Where this key is: ``"json"``, ``"form"``, ``"query"`` or ``""``.
+        paired: Whether the operation has another method.
+    """
+
+    events: bool = False
+    stream: Optional[bool] = None
+    place: str = ""
+    paired: bool = False
 
 
 @dataclass
@@ -161,6 +186,7 @@ class Api:
         services: The services.
         errors: The models for error bodies that most endpoints share.
         login: How to pass the credentials, as code.
+        pages: The names for ways to link pages that several endpoints share.
     """
 
     name: str
@@ -170,6 +196,7 @@ class Api:
     services: list[ServiceClass]
     errors: dict[Any, str] = field(default_factory=dict)
     login: list[str] = field(default_factory=list)
+    pages: dict[str, str] = field(default_factory=dict)
 
 
 class Endpoints:
@@ -189,6 +216,7 @@ class Endpoints:
         self.settings = settings
         self.models = models
         self.notes = notes
+        self.pagination = Pagination(definition, settings, models, notes)
         info = definition.root.get("info")
         self.info: Json = info if isinstance(info, dict) else {}
 
@@ -242,6 +270,7 @@ class Endpoints:
             services,
             self._share_errors(services),
             self._login(),
+            _share_pages(services),
         )
 
     def _reserve(self, name: str) -> str:
@@ -269,8 +298,7 @@ class Endpoints:
                 if not isinstance(data, dict):
                     continue
                 operation = Operation(verb, path, data, item, OperationSettings())
-                keys = [operation.id, operation.place] if operation.id else []
-                keys = keys or [operation.place]
+                keys = operation.keys
                 operation.settings = self.settings.operation(keys)
                 if not re.fullmatch(r"[A-Za-z][A-Za-z-]*", verb):
                     self.notes.add("method that does not exist", operation.place)
@@ -384,6 +412,7 @@ class Endpoints:
         if reserved := wished & taken:
             raise GenerateError(f"a method cannot be called {sorted(reserved)[0]!r}")
         taken |= wished
+        named = []
         for operation in operations:
             if operation.settings.name:
                 name = operation.settings.name.rpartition(".")[2]
@@ -391,19 +420,90 @@ class Endpoints:
                 verb, path = operation.verb.lower(), operation.path
                 names = method_names(label, path, verb, operation.id)
                 name = unique([n for n in names if n], taken)
+            named.append((name, operation))
+        for name, operation in named:
             base = pascal(singular(label)) + pascal(name)
-            endpoint = self._endpoint(name, base, operation)
-            if endpoint is not None:
+            for variant in self._variants(operation):
+                own = name
+                if variant.events and variant.paired:
+                    own = unique([f"{name}_stream", f"stream_{name}"], taken)
+                endpoint = self._endpoint(own, base, operation, variant)
+                if endpoint is None:
+                    break
                 found.append(endpoint)
         return found
 
+    def _variants(self, operation: Operation) -> list[Variant]:
+        """Return the methods that an operation needs: usually one.
+
+        One that answers with JSON or with server-sent events, usually by a key
+        ``stream`` of the request, gets two, because a method has one result type.
+        """
+        kinds: set[bool] = set()
+        found: set[str] = set()
+        for _, content, _ in self._answers(operation):
+            found |= content.keys()
+            kinds |= {_is_events(media) for media in content}
+        wish = operation.settings.result_media
+        if wish is not None:
+            if wish not in found:
+                raise GenerateError(f"{operation.place} has no result of type {wish!r}")
+            chosen = {_is_events(wish)}
+        else:
+            chosen = kinds
+        if True not in kinds:
+            return [Variant()]
+        place, allowed = self._stream_key(operation)
+        if place and chosen & allowed:
+            if wish is None and chosen - allowed == {False}:
+                what = "answer without events left out, because stream is always true"
+                self.notes.add(what, operation.place)
+            chosen &= allowed
+        return [
+            Variant(events, events if place else None, place, len(chosen) > 1)
+            for events in sorted(chosen)
+        ]
+
+    def _stream_key(self, operation: Operation) -> tuple[str, set[bool]]:
+        """Find the boolean ``stream`` of a request, and the values that it allows."""
+        media, schema = self._chosen_body(operation)
+        if schema is not None:
+            found = self._truths(self.models.shape(schema).flat().properties)
+            if found and _is_form(media):
+                return "form", found
+            if found and _is_json(media) and operation.verb not in ("get", "head"):
+                return "json", found
+        query = self._given(operation)
+        names = {wire: data.get("schema") for (p, wire), (data, _) in query.items()
+                 if p == "query"}  # fmt: skip
+        found = self._truths(names)
+        return ("query", found) if found else ("", set())
+
+    def _truths(self, properties: Json) -> set[bool]:
+        """Return the values of a property ``stream``, if it is a boolean."""
+        schema, _ = self.definition.follow(properties.get("stream"))
+        parts = [schema]
+        for word in ("anyOf", "oneOf", "allOf"):
+            parts += [self.definition.follow(p)[0] for p in _list(schema, word)]
+        found: set[bool] = set()
+        for part in parts:
+            kind = part.get("type")
+            values = part.get("enum", [part["const"]] if "const" in part else None)
+            if isinstance(values, list):
+                found |= {value for value in values if isinstance(value, bool)}
+            elif kind == "boolean" or (isinstance(kind, list) and "boolean" in kind):
+                found |= {True, False}
+        return found
+
     def _endpoint(
-        self, name: str, base: str, operation: Operation
+        self, name: str, base: str, operation: Operation, variant: Variant
     ) -> Optional[Endpoint]:
         """Return an endpoint, or ``None`` if its path cannot be used."""
         taken = {"self"}
         options: dict[str, str] = {}
-        path, parameters, fixed = self._parameters(operation, base, taken)
+        path, parameters, fixed = self._parameters(operation, base, taken, variant)
+        if variant.place == "json":
+            options["json"] = f'{{"stream": {variant.stream}}}'
         if fixed:
             text = ", ".join(f"{literal(k)}: {literal(v)}" for k, v in fixed)
             options["query"] = f"{{{text}}}"
@@ -412,7 +512,7 @@ class Endpoints:
         except TypeError:
             self.notes.add("path that cannot be used, left out", operation.place)
             return None
-        body, media = self._body(operation, base, taken)
+        body, media = self._body(operation, base, taken, variant)
         first = [p for p in parameters if p.positional]
         rest = [p for p in parameters if not p.positional]
         first += [p for p in body if p.positional]
@@ -421,8 +521,20 @@ class Endpoints:
         if body and media.split(";")[0].strip().lower() == "multipart/form-data":
             if not any(p.file for p in body):
                 options["multipart"] = "True"
-        result, opens = self._result(operation, base)
-        if statuses := operation.settings.none_on:
+        result, opens = self._result(operation, base, variant)
+        statuses = operation.settings.none_on
+        if opens and variant.paired:
+            statuses = []
+        more = ""
+        if variant.paired and variant.events:
+            more = "The answer arrives as server-sent events."
+        paged = None if opens or statuses else self._pages(operation, base)
+        if paged is not None:
+            options["pagination"] = paged.style
+            if result.kind == "model":
+                more = f"Each page is read as a ``{result.code}``."
+            result, opens = Type(f"Paginated[{paged.item}]", "raw"), True
+        if statuses:
             if opens:
                 raise GenerateError(f"{operation.place}: a stream has no none_on")
             text = ", ".join(map(str, statuses))
@@ -454,8 +566,43 @@ class Endpoints:
             opens,
             options,
             self._errors(operation, base),
-            self._doc(operation, [*first, *rest], media),
+            self._doc(operation, [*first, *rest], more),
         )
+
+    def _pages(self, operation: Operation, base: str) -> Optional[Paged]:
+        """Return how the result of an operation is cut into pages, if it is."""
+        if operation.verb == "head" or not operation.settings.pagination:
+            return None
+        answers = self._answers(operation)
+        empty = any(not content for _, content, _ in answers)
+        wish = operation.settings.result_media
+        found = []
+        for _, content, response in answers:
+            media = min(content, key=_media_rank) if wish is None and content else wish
+            if media in content and _is_json(media):
+                found.append((content[media].get("schema"), response))
+            elif content:
+                return None
+        if len(found) != 1:
+            return None
+        schema, response = found[0]
+        headers = response.get("headers")
+        headers = headers if isinstance(headers, dict) else {}
+        query = {wire: data.get("schema", {}) for (place, wire), (data, _) in
+                 self._given(operation).items() if place == "query"}  # fmt: skip
+        media, body = self._chosen_body(operation)
+        subject = Subject(
+            operation.place,
+            operation.keys,
+            query,
+            body if _is_json(media) else None,
+            schema,
+            frozenset(name.lower() for name in headers),
+            empty,
+            operation.data,
+            operation.verb == "get" and not operation.settings.none_on,
+        )
+        return self.pagination.find(subject, singular(f"{base}Result"))
 
     def _use_server(
         self, server: str, operation: Operation, options: dict[str, str]
@@ -503,9 +650,15 @@ class Endpoints:
             )
 
     def _doc(
-        self, operation: Operation, parameters: list[Parameter], media: str
+        self, operation: Operation, parameters: list[Parameter], extra: str
     ) -> str:
-        """Write the docstring of an endpoint."""
+        """Write the docstring of an endpoint.
+
+        Args:
+            operation: The operation.
+            parameters: The parameters.
+            extra: A sentence about the result, which the definition does not have.
+        """
         data = operation.data
         summary = sentence(data.get("summary"))
         more = first_paragraph(data.get("description"))
@@ -515,6 +668,10 @@ class Endpoints:
             more = ""
         if data.get("deprecated") is True:
             more = f"Deprecated. {more}".strip()
+        if extra:
+            more = (
+                f"{more if more[-1:] in (*'.!?:', '') else more + '.'} {extra}".strip()
+            )
         entries = [(p.name, p.about) for p in parameters]
         if not self.settings.descriptions:
             more, entries = "", []
@@ -523,16 +680,23 @@ class Endpoints:
 
     # -- parameters ----------------------------------------------------------
 
-    def _parameters(
-        self, operation: Operation, base: str, taken: set[str]
-    ) -> tuple[str, list[Parameter], list[tuple[str, str]]]:
-        """Return the path with Python names, the parameters and the fixed query."""
+    def _given(
+        self, operation: Operation
+    ) -> dict[tuple[str, str], tuple[Json, Optional[str]]]:
+        """Return the parameters in the definition, by place and name."""
         seen: dict[tuple[str, str], tuple[Json, Optional[str]]] = {}
         for holder in (operation.item, operation.data):
             for raw in _list(holder, "parameters"):
                 data, ref = self.definition.follow(raw, operation.place)
                 if isinstance(data.get("name"), str) and "in" in data:
                     seen[str(data["in"]), data["name"]] = data, ref
+        return seen
+
+    def _parameters(
+        self, operation: Operation, base: str, taken: set[str], variant: Variant
+    ) -> tuple[str, list[Parameter], list[tuple[str, str]]]:
+        """Return the path with Python names, the parameters and the fixed query."""
+        seen = self._given(operation)
         # Some definitions tell operations on one path apart with a fragment, which
         # is never sent.
         path, _, query = operation.path.partition("#")[0].partition("?")
@@ -551,6 +715,9 @@ class Endpoints:
             names[wire] = found[-1].name
         path = re.sub(r"\{([^{}]*)\}", lambda match: f"{{{names[match[1]]}}}", path)
         fixed = self._fixed_query(query, operation, seen, used)
+        if variant.place == "query":
+            seen.pop(("query", "stream"), None)
+            fixed.append(("stream", "true" if variant.stream else "false"))
         for wire in operation.settings.multi_segment:
             if wire not in wires:
                 raise GenerateError(f"{operation.place}: no path parameter {wire!r}")
@@ -717,8 +884,21 @@ class Endpoints:
 
     # -- bodies --------------------------------------------------------------
 
+    def _chosen_body(self, operation: Operation) -> tuple[str, Any]:
+        """Return the media type and the schema of the body that will be used."""
+        request, _ = self.definition.follow(operation.data.get("requestBody"))
+        content = request.get("content")
+        content = content if isinstance(content, dict) else {}
+        usable = [k for k, v in content.items() if "/" in k and isinstance(v, dict)]
+        if not usable:
+            return "", None
+        media = operation.settings.media or min(usable, key=_media_rank)
+        if media not in usable:
+            return "", None
+        return media.lower(), content[media].get("schema")
+
     def _body(
-        self, operation: Operation, base: str, taken: set[str]
+        self, operation: Operation, base: str, taken: set[str], variant: Variant
     ) -> tuple[list[Parameter], str]:
         """Return the parameters of the body, and its media type."""
         request, ref = self.definition.follow(
@@ -758,6 +938,11 @@ class Endpoints:
                 what = "optional body, which its fields make necessary"
                 self.notes.add(what, operation.place)
             shape = shape.flat()
+            if variant.place == "form":
+                # A form has no fixed fields, but this one has only one value.
+                only = {"type": "boolean", "enum": [variant.stream]}
+                shape.properties["stream"] = only
+                shape.required["stream"] = None
             found = [
                 self._field(wire, prop, wire in shape.required, files, encoding, base,
                             operation, taken)
@@ -770,14 +955,14 @@ class Endpoints:
             return [p for p in found if p is not None], media
         if _is_json(bare) and not any(word in bare for word in _LINES):
             return self._json_body(
-                schema, media, needed, base, about, operation, taken
+                schema, media, needed, base, about, operation, taken, variant
             ), media
         target, _ = self.definition.follow(schema, operation.place)
         if bare in ("*/*", "application/*") and _says_something(target):
             if target.get("type") != "string":
                 media = "application/json"
                 return self._json_body(
-                    schema, media, needed, base, about, operation, taken
+                    schema, media, needed, base, about, operation, taken, variant
                 ), media
         if "xml" in bare:
             self.notes.add("body in XML, now bytes", operation.place)
@@ -805,6 +990,7 @@ class Endpoints:
         about: str,
         operation: Operation,
         taken: set[str],
+        variant: Variant,
     ) -> list[Parameter]:
         """Return the parameters for a JSON body."""
         options = {}
@@ -821,7 +1007,10 @@ class Endpoints:
                 self._key(wire, prop, wire in shape.required, base, taken)
                 for wire, prop in shape.properties.items()
                 if self.models._one_way(prop) != RECEIVED
+                and not (variant.place == "json" and wire == "stream")
             ]
+            if not found and variant.place == "json":
+                return []
             if len(found) == 1:
                 only, wire = found[0]
                 arguments = [] if self.models.wire(only.name) == wire else [
@@ -946,21 +1135,15 @@ class Endpoints:
 
     # -- results -------------------------------------------------------------
 
-    def _result(self, operation: Operation, base: str) -> tuple[Type, bool]:
-        """Return the result type, and whether it is a stream."""
-        nothing = Type("None", "none")
-        if operation.verb == "head":
-            return Type("Headers", "other"), False
+    def _answers(self, operation: Operation) -> list[tuple[str, Json, Json]]:
+        """Return the good answers: a name for the model, the content and the rest."""
         responses = operation.data.get("responses")
         responses = responses if isinstance(responses, dict) else {}
         good = [s for s in responses if s.startswith("2")]
-        moved = [s for s in responses if s.startswith("3") and s != "304"]
+        moved = any(s.startswith("3") and s != "304" for s in responses)
         if not good and not moved and "default" in responses:
             good = ["default"]
-        found: list[Type] = []
-        sure = True
-        raw: list[tuple[Type, bool]] = []
-        empty = False
+        found = []
         for status in good:
             response, ref = self.definition.follow(responses[status], operation.place)
             content = response.get("content")
@@ -969,10 +1152,37 @@ class Endpoints:
                 if isinstance(content, dict)
                 else {}
             )
-            if not content:
+            name = pascal(ref.rpartition("/")[2]) if ref else ""
+            found.append((name, content, response))
+        return found
+
+    def _result(
+        self, operation: Operation, base: str, variant: Variant
+    ) -> tuple[Type, bool]:
+        """Return the result type, and whether it is a stream."""
+        nothing = Type("None", "none")
+        if operation.verb == "head":
+            return Type("Headers", "other"), False
+        responses = operation.data.get("responses")
+        responses = responses if isinstance(responses, dict) else {}
+        moved = [s for s in responses if s.startswith("3") and s != "304"]
+        wish = operation.settings.result_media
+        found: list[Type] = []
+        sure = True
+        raw: list[tuple[Type, bool]] = []
+        empty = False
+        for name, whole, _ in self._answers(operation):
+            if not whole:
                 empty = True
                 continue
-            hint = pascal(ref.rpartition("/")[2]) if ref else f"{base}Result"
+            content = {
+                k: v for k, v in whole.items() if _is_events(k) == variant.events
+            }
+            if wish in content:
+                content = {wish: content[wish]}
+            if not content:
+                continue
+            hint = name or f"{base}Result"
             tp, opens, media = self._content(content, hint, operation)
             others = [m for m in content if m != media and "xml" not in m]
             if others:
@@ -1013,9 +1223,10 @@ class Endpoints:
         item = content[media].get("itemSchema")
         schema = content[media].get("schema")
         where = operation.place
-        if bare == "text/event-stream":
-            self.notes.add("server-sent events, now lines of text", where)
-            return Type("Lines", "raw"), True, media
+        if _is_events(media):
+            data = self._event_data(content[media], f"{hint}Event", operation)
+            self.models.library.add("Event")
+            return Type(f"Stream[Event[{data}]]", "raw"), True, media
         if any(word in bare for word in _LINES):
             tp = self.models.type(
                 schema if item is None else item, f"{hint}Item", RECEIVED, where=where
@@ -1034,6 +1245,83 @@ class Endpoints:
         elif bare.startswith("text/"):
             return Type("str", "raw"), False, media
         return Type("bytes", "raw"), False, media
+
+    def _event_data(self, content: Json, hint: str, operation: Operation) -> str:
+        """Return the code for the data of server-sent events.
+
+        Some definitions describe the data, and others an object with ``event`` and
+        ``data``. The data ``[DONE]`` only ends the stream, so it is not in the type.
+        """
+        where = operation.place
+        item = content.get("itemSchema")
+        schema = content.get("schema") if item is None else item
+        if not _says_something(schema):
+            return "str"
+        variants = self._alternatives(schema)
+        open_variants = [v for v in variants if not _is_done(v[1])]
+        envelope = operation.settings.events == "envelope" or item is not None
+        if operation.settings.events is None and item is None:
+            envelope = bool(open_variants) and all(
+                self._is_envelope(data) for _, data in open_variants
+            )
+            if envelope:
+                what = "events described as a whole, of which only the data is read"
+                self.notes.add(what, where)
+        elif operation.settings.events == "data":
+            envelope = False
+        found: list[Any] = []
+        texts: set[bool] = set()
+        for raw, _ in open_variants:
+            data = raw
+            if envelope:
+                data = self.models.shape(raw).flat().properties.get("data", {})
+            target, _ = self.definition.follow(data)
+            if _is_done(target):
+                continue
+            if "json" in str(target.get("contentMediaType", "")):
+                data = target.get("contentSchema", {})
+                texts.add(False)
+            else:
+                texts.add(_is_text(target))
+            if data not in found:
+                found.append(data)
+        if not found or True in texts:
+            if False in texts:
+                self.notes.add("events with text and with JSON, now text", where)
+            return "str"
+        if len(found) == 1:
+            whole = found[0]
+        elif [raw for raw, _ in variants] == found:
+            whole = schema
+        else:
+            whole = {"oneOf": found}
+        tp = self.models.type(whole, hint, RECEIVED, where=where)
+        if tp.code in ("str", "bytes"):
+            return f"Json[{tp.optional}]"
+        return tp.optional
+
+    def _alternatives(
+        self, schema: Any, seen: tuple[str, ...] = ()
+    ) -> list[tuple[Any, Json]]:
+        """Return the members of a union and of the unions in it, with their targets."""
+        target, ref = self.definition.follow(schema)
+        if ref in seen or target.keys() & {"properties", "allOf"}:
+            return [(schema, target)]
+        parts = [p for w in ("oneOf", "anyOf") for p in _list(target, w)]
+        if not parts:
+            return [(schema, target)]
+        seen = (*seen, ref) if ref else seen
+        return [found for part in parts for found in self._alternatives(part, seen)]
+
+    def _is_envelope(self, schema: Json) -> bool:
+        """Tell whether a schema describes an event, and not only its data."""
+        properties = self.models.shape(schema).flat().properties
+        if "data" not in properties or not properties.keys() & {"event", "id"}:
+            return False
+        if properties.keys() <= {"event", "data", "id", "retry", "comment"}:
+            return True
+        kind, _ = self.definition.follow(properties.get("event"))
+        return "const" in kind or len(_list(kind, "enum", str)) == 1
 
     # -- errors --------------------------------------------------------------
 
@@ -1132,6 +1420,47 @@ def _media_rank(media: str) -> tuple[int, int]:
     return rank, 0
 
 
+def _is_events(media: str) -> bool:
+    """Tell whether a media type is the one of server-sent events."""
+    return media.split(";")[0].strip().lower() == "text/event-stream"
+
+
+def _is_form(media: str) -> bool:
+    """Tell whether a media type is the one of a form."""
+    bare = media.split(";")[0].strip()
+    return bare in ("multipart/form-data", "application/x-www-form-urlencoded")
+
+
+def _is_done(schema: Json) -> bool:
+    """Tell whether a schema only describes the end of a stream."""
+    data = schema.get("properties")
+    if isinstance(data, dict) and isinstance(data.get("data"), dict):
+        schema = data["data"]
+    return schema.get("const") == "[DONE]" or schema.get("enum") == ["[DONE]"]
+
+
+def _is_text(schema: Json) -> bool:
+    """Tell whether the data of an event is a plain text."""
+    kind = schema.get("type")
+    kinds = [k for k in kind if k != "null"] if isinstance(kind, list) else [kind]
+    return kinds == ["string"] and "json" not in str(schema.get("contentMediaType", ""))
+
+
+def _share_pages(services: list[ServiceClass]) -> dict[str, str]:
+    """Give a name to each way to link pages that several endpoints have."""
+    options = [e.options for s in services for e in s.endpoints]
+    counts = Counter(o["pagination"] for o in options if "pagination" in o)
+    shared = [code for code, count in counts.most_common() if count > 1]
+    names = {
+        code: "_PAGES" if not number else f"_PAGES_{number + 1}"
+        for number, code in enumerate(shared)
+    }
+    for found in options:
+        if found.get("pagination") in names:
+            found["pagination"] = names[found["pagination"]]
+    return {name: code for code, name in names.items()}
+
+
 def _is_json(media: str) -> bool:
     """Tell whether a media type is JSON."""
     bare = media.split(";")[0].strip()
@@ -1224,6 +1553,9 @@ def render_client(api: Api, camel: bool, best: bool, is_async: bool) -> str:
     """
     prefix = "Async" if is_async else ""
     parts = []
+    if api.pages:
+        lines = [wrap(f"{name} = {code}") for name, code in api.pages.items()]
+        parts.append("\n".join(lines) + "\n")
     for service in api.services:
         path = f", path={literal(service.path)}" if service.path else ""
         head = wrap(f"class {prefix}{service.name}({prefix}Service{path}):")

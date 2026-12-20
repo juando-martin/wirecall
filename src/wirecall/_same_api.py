@@ -25,6 +25,7 @@ from ._endpoint import (
 )
 from ._markers import is_raw_type
 from ._messages import AsyncResponse, Response
+from ._pages import AsyncPaginated, Paginated
 from ._readers import NO_ANNOTATION, WithResponse, data_type, result_kind
 from ._streams import AsyncLines, AsyncStream, Lines, Stream
 from ._types import allows_none, is_union, members, strip, type_name, without_none
@@ -320,6 +321,10 @@ def _async_result(spec: Spec) -> tuple[Any, bool]:
             if allows_none(result):
                 expected = Optional[expected]
         return expected, False
+    if kind is Paginated:
+        pages: Any = AsyncPaginated
+        args = typing.get_args(strip(inner))
+        return (pages[args[0]] if args else pages), False
     if kind is Lines:
         return AsyncLines, True
     if kind is io.BufferedReader:

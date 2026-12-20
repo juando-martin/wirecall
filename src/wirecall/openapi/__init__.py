@@ -113,7 +113,8 @@ def _build(source: Definition, settings: Settings) -> Generated:
             is_async = form == "async"
             body = render_client(api, models.camel, models.best, is_async)
             kind = "Asynchronous client" if is_async else "Client"
-            files[name] = render_file(f"{kind} for {title}.", body, local)
+            doc = f"{kind} for {title}."
+            files[name] = render_file(doc, body, local, models.library)
     count = sum(len(service.endpoints) for service in api.services)
     return Generated(
         files, notes.all(), count, len(models.classes), server=api.base_url

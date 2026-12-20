@@ -8,17 +8,27 @@ import io
 import typing
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Generic, Optional, Protocol, TypeVar, Union, cast
+from typing import Any, Generic, Literal, Optional, Protocol, TypeVar, Union, cast
 
 from ._converter import ConverterProtocol, StructureError
 from ._errors import DecodeError, WirecallError
 from ._headers import Headers
-from ._lines import BytePieces, Decoder, LineSplitter, TextPieces
+from ._lines import (
+    BytePieces,
+    Decoder,
+    EndOfItems,
+    EventSplitter,
+    LineSplitter,
+    RawEvent,
+    TextPieces,
+)
 from ._markers import JsonBody
 from ._messages import AsyncResponse, BaseResponse, Request, Response
+from ._pages import AsyncPaginated, Paginated
 from ._streams import (
     AsyncLines,
     AsyncStream,
+    Event,
     Lines,
     Stream,
     byte_stream,
@@ -41,6 +51,7 @@ T = TypeVar("T")
 DEFAULT_CHUNK = 8192
 JSON_ACCEPT = "application/json, */*;q=0.1"
 NDJSON_ACCEPT = "application/x-ndjson, */*;q=0.1"
+EVENT_ACCEPT = "text/event-stream"
 
 
 class _NoAnnotation:
@@ -180,9 +191,14 @@ class BytesReader(BaseReader):
         return response.content or (None if self.optional else b"")
 
 
+def media_type_of(response: BaseResponse) -> str:
+    """Return the media type of a response in small letters, or an empty text."""
+    return response.headers.get("content-type", "").split(";")[0].strip().lower()
+
+
 def is_json(response: Response) -> bool:
     """Tell whether the media type of a response is JSON."""
-    media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    media_type = media_type_of(response)
     return media_type == "application/json" or media_type.endswith("+json")
 
 
@@ -232,6 +248,10 @@ class JsonReader(BaseReader):
 
     def check(self, converter: ConverterProtocol) -> None:
         """Ask the converter whether it can read the type."""
+        if _has_event(self.type):
+            raise TypeError(
+                "Event can only be the item of a stream, as in Stream[Event[Model]]"
+            )
         check = getattr(converter, "check", None)
         if check is not None:
             check(self.type)
@@ -365,6 +385,113 @@ class JsonLines:
                 )
 
 
+def is_event(tp: Any) -> bool:
+    """Tell whether the items of a stream are server-sent events."""
+    bare = strip(tp)
+    return (typing.get_origin(bare) or bare) is Event
+
+
+def _has_event(tp: Any) -> bool:
+    """Tell whether a type is an event, or has one among its arguments."""
+    if is_event(tp):
+        return True
+    args = typing.get_args(strip(tp))
+    return typing.get_origin(strip(tp)) is not Literal and any(map(_has_event, args))
+
+
+class Events:
+    """Converts server-sent events.
+
+    Args:
+        tp: The type of the items, such as ``Event[Chunk]``.
+        response: The response that they come from.
+        context: The converter and the name of the endpoint.
+
+    Raises:
+        DecodeError: The response has another media type.
+    """
+
+    def __init__(self, tp: Any, response: BaseResponse, context: ReadContext) -> None:
+        media_type = media_type_of(response)
+        if media_type not in ("", EVENT_ACCEPT) and response.status_code != 204:
+            raise DecodeError(
+                f"{context.label()}: expected {EVENT_ACCEPT}, but the answer is "
+                f"{media_type}",
+                response,
+            )
+        (self._type,) = typing.get_args(strip(tp))
+        self._text = _is_text(self._type)
+        self._response = response
+        self._context = context
+        self._splitter = EventSplitter(response._limits.max_line_length)
+        self._number = 0
+
+    def feed(self, piece: bytes) -> Iterator[Event[Any]]:
+        """Yield the events that a piece completes."""
+        return self._convert(self._splitter.feed(piece))
+
+    def finish(self) -> Iterator[Event[Any]]:
+        """Yield nothing, because an event without its end may have been cut off."""
+        return iter(())
+
+    def _convert(self, events: Iterator[RawEvent]) -> Iterator[Event[Any]]:
+        """Yield the events with their data read."""
+        for raw in events:
+            self._number += 1
+            data: Any = raw.data
+            if not self._text:
+                if data.strip() == "[DONE]":
+                    raise EndOfItems
+                if data.strip() or not allows_none(self._type):
+                    where = f"event {self._number}: "
+                    body = data.encode("utf-8")
+                    data = decode(
+                        body, self._type, self._response, self._context, where=where
+                    )
+                else:
+                    data = None
+            yield Event(data, raw.event, raw.id, raw.retry)
+
+
+def _is_text(tp: Any) -> bool:
+    """Tell whether the data of an event stays as it is."""
+    return strip(tp) is str and not _wants_json(tp)
+
+
+def check_event(tp: Any, converter: ConverterProtocol) -> None:
+    """Check that the data of an event can be read.
+
+    Raises:
+        TypeError: It has no type, or one that cannot be read.
+    """
+    args = typing.get_args(strip(tp))
+    if not args:
+        raise TypeError("Event needs the type of its data, such as Event[str]")
+    if strip(args[0]) is bytes and not _wants_json(args[0]):
+        raise TypeError("the data of an event is text; use Event[str]")
+    if not _is_text(args[0]):
+        JsonReader(args[0], False).check(converter)
+
+
+class PagesReader(BaseReader):
+    """Describes a paginated result, which sends its requests by itself.
+
+    Args:
+        tp: The result type, such as ``Paginated[Customer]``.
+    """
+
+    accept = JSON_ACCEPT
+
+    def __init__(self, tp: Any) -> None:
+        super().__init__()
+        args = typing.get_args(strip(tp))
+        self.item = args[0] if args else Any
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Ask the converter whether it can read the items."""
+        JsonReader(list[self.item], False).check(converter)  # type: ignore[name-defined]
+
+
 class StreamReader(BaseReader):
     """Base of the readers whose result owns the response."""
 
@@ -420,6 +547,26 @@ class NdjsonReader(StreamReader):
         return Stream(response, response._decoded(decoder))
 
 
+class EventReader(StreamReader):
+    """Returns a stream of server-sent events."""
+
+    accept = EVENT_ACCEPT
+
+    def __init__(self, tp: Any) -> None:
+        super().__init__()
+        self.type = tp
+
+    def check(self, converter: ConverterProtocol) -> None:
+        """Ask the converter whether it can read the data."""
+        check_event(self.type, converter)
+
+    def read(self, response: Response, context: ReadContext) -> Stream[Any]:
+        """Check the media type, then give the response to the stream."""
+        decoder = Events(self.type, response, context)
+        response._hand_over()
+        return Stream(response, response._decoded(decoder))
+
+
 class AsyncStreamReader(BaseReader):
     """Describes an `AsyncStream`, which opens its response by itself.
 
@@ -436,12 +583,17 @@ class AsyncStreamReader(BaseReader):
         self.item = item
         raw = strip(item) in (bytes, str) and not _wants_json(item)
         self.pieces = cls is AsyncLines or raw
-        if not self.pieces:
+        self.events = cls is not AsyncLines and is_event(item)
+        if self.events:
+            self.accept = EVENT_ACCEPT
+        elif not self.pieces:
             self.accept = NDJSON_ACCEPT
 
     def check(self, converter: ConverterProtocol) -> None:
         """Ask the converter whether it can read the items."""
-        if not self.pieces:
+        if self.events:
+            check_event(self.item, converter)
+        elif not self.pieces:
             JsonReader(self.item, False).check(converter)
 
     def decoder(self, response: BaseResponse, context: ReadContext) -> Decoder[Any]:
@@ -450,6 +602,8 @@ class AsyncStreamReader(BaseReader):
             return response._line_splitter()
         if self.pieces:
             return piece_decoder(strip(self.item) is str, response, context)
+        if self.events:
+            return Events(self.item, response, context)
         return JsonLines(self.item, response, context)
 
 
@@ -520,6 +674,8 @@ def build_reader(tp: Any) -> Reader:
             raise TypeError("Stream needs an item type, such as Stream[bytes]")
         if strip(args[0]) in (bytes, str) and not _wants_json(args[0]):
             return ChunkReader(text=strip(args[0]) is str)
+        if is_event(args[0]):
+            return EventReader(args[0])
         return NdjsonReader(args[0])
     if bare is AsyncLines:
         return AsyncStreamReader(AsyncLines, str)
@@ -529,6 +685,11 @@ def build_reader(tp: Any) -> Reader:
                 "AsyncStream needs an item type, such as AsyncStream[bytes]"
             )
         return AsyncStreamReader(AsyncStream, args[0])
+    if origin in (Paginated, AsyncPaginated):
+        raise TypeError(
+            f"{origin.__name__} can only be the whole result of an endpoint with the "
+            f"option pagination"
+        )
     if origin in _ITERATORS:
         wanted = "AsyncStream[...] or AsyncLines"
         if origin not in _ASYNC_ITERATORS:

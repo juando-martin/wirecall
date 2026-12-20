@@ -15,10 +15,12 @@ from ._endpoint import Declaration, Plan, is_idempotent
 from ._errors import HTTPError
 from ._lines import Decoder
 from ._messages import AsyncResponse, BaseResponse, Request, Timeout
+from ._pages import AsyncPaginated
 from ._readers import (
     DEFAULT_CHUNK,
     NO_ANNOTATION,
     AsyncStreamReader,
+    PagesReader,
     Parser,
     Reader,
     read_with,
@@ -66,10 +68,12 @@ class AsyncService(BaseService):
     def _call(
         self, declaration: Declaration, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> Any:
-        """Prepare an endpoint that ``async with`` opens."""
+        """Prepare an endpoint that ``async with`` or ``async for`` sends."""
         client: AsyncClient = self.client
         plan = client._plan(declaration, self)
         request, _ = client._build(self, plan, args, kwargs)
+        if isinstance(plan.spec.reader, PagesReader):
+            return AsyncPaginated(client._source(plan, request))
         return client._opening(
             request, plan.spec.reader, plan.spec.result, plan.endpoint.options
         )
@@ -431,6 +435,15 @@ class AsyncClient(BaseClient, AsyncService):
             return self._read(plan, response)
         finally:
             # Only close: after a cancellation nothing more may be read.
+            await response.close()
+
+    async def _fetch_page(self, request: Request) -> AsyncResponse:
+        """Send the request for one page, and check the status."""
+        response = await self.send(request, stream=False)
+        try:
+            await self._check(response, redirects=True)
+            return response
+        finally:
             await response.close()
 
     async def _check(self, response: AsyncResponse, *, redirects: bool) -> None:

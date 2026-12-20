@@ -15,7 +15,10 @@ A model, ``List[Pet]``, ``Dict[str, int]``     JSON, converted
 `Headers <wirecall.Headers>`                   The header fields
 `WithResponse <wirecall.WithResponse>`         A result with its status and headers
 `Lines <wirecall.Lines>`                       A stream of text lines
-`Stream <wirecall.Stream>`                     A stream of bytes, text or JSON lines
+`Stream <wirecall.Stream>`                     A stream of bytes, text, JSON lines or
+                                               server-sent events
+`Paginated <wirecall.Paginated>`               A list that arrives in pages; see
+                                               :doc:`pagination`
 ``ByteStream``, ``TextStream``                 A file object
 =============================================  =====================================
 
@@ -88,3 +91,54 @@ A stream holds its connection until it is exhausted or closed, so use it in a
 If the connection breaks, the stream raises `wirecall.TransportError`. It never looks like a
 normal end. A stream that has failed cannot go on, and reading it again raises a
 `RuntimeError`. To try again, call the endpoint again, which opens a new stream.
+
+Server-sent events
+------------------
+
+Many services report progress with server-sent events, and AI services send their answers with
+them while they write. The items of such a stream are of the type `wirecall.Event`, with the type of
+their data:
+
+.. setup
+
+   mock.on(
+       "POST",
+       "/chat",
+       content=b'event: text\nid: 1\ndata: {"text": "Hi"}\n\ndata: {"text": "!"}\n\ndata: [DONE]\n\n',
+       headers={"Content-Type": "text/event-stream"},
+   )
+
+.. code-block:: python
+
+   @dataclass
+   class Chunk:
+       text: str
+
+   @dataclass
+   class Question:
+       text: str
+
+   class Assistant(Client):
+       @POST("/chat", json={"stream": True}, timeout=(5, 300))
+       def chat(self, question: Question) -> Stream[Event[Chunk]]: ...
+
+   api = Assistant("https://api.example.com")
+   with api.chat(Question("Hello?")) as events:
+       text = "".join(event.data.text for event in events)
+   assert text == "Hi!"
+
+- The data is read as JSON. ``Event[str]`` gives the text as it is, and ``Event[Json[str]]`` a JSON
+  string.
+- ``event.event`` is the type of the event, and ``event.id`` the last id that the server gave.
+- The data ``[DONE]`` ends a stream of JSON, because many services send it last.
+- An answer with another media type is a `wirecall.DecodeError`.
+- An event that was cut off at the end of the body is dropped, as the standard says.
+
+Many services send events only if the body has ``"stream": true``. The option ``json`` puts such fixed
+keys in the body, as ``query`` does in the URL.
+
+wirecall does not connect again by itself, because that could repeat a request that costs money. If the
+API supports it, send the last id in the header ``Last-Event-ID`` to go on from there.
+
+The read timeout also counts between two events. Raise it, as above, for a service that can be
+silent for long.

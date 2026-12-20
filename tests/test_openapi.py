@@ -676,7 +676,7 @@ def test_results(make):
     found = {c.name.removesuffix("Service"): ast.unparse(f.returns) for c in tree.body if isinstance(c, ast.ClassDef) for f in c.body if isinstance(f, ast.FunctionDef)}
     assert found == {
         "Two": "Optional[Union[A, B]]", "Empty": "None", "Default": "A", "Text": "str", "Bytes": "bytes", "Moved": "bytes",
-        "Lines": "Stream[A]", "Events": "Lines", "Head": "Headers", "Star": "A", "Range": "A",
+        "Lines": "Stream[A]", "Events": "Stream[Event[str]]", "Head": "Headers", "Star": "A", "Range": "A",
     }  # fmt: skip
     assert "def list(self) -> AsyncStream[A]" in make.result.files["async_client.py"]
     assert "async def list(self) -> AsyncStream" not in make.result.files["async_client.py"]

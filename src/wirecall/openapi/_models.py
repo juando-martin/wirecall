@@ -357,7 +357,9 @@ class Models:
         self.tags: dict[str, dict[str, list[str]]] = before.tags if before else {}
         self.split = before._find_split() if before else set()
         self.best = False
-        self.taken = set(TYPE_NAMES)
+        # What the client imports besides TYPE_NAMES, which the first time finds out.
+        self.library: set[str] = set(before.library) if before else set()
+        self.taken = {*TYPE_NAMES, *self.library}
         self.classes: list[tuple[tuple[int, int], str, str]] = []
         self.aliases: list[tuple[str, str]] = []
         self._types: dict[tuple[str, Way], Type] = {}

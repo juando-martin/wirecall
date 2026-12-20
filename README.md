@@ -50,7 +50,8 @@ body. The return type says how to read the response.
 - **Your own models.** Dataclasses, annotated classes, `TypedDict` and pydantic
   models work as they are. There are adapters for clients built on pydantic or
   cattrs.
-- **Streams and files.** Lines, JSON lines and bytes are available as they arrive.
+- **Pagination.** Loop over a long list, and each page is requested when it is needed.
+- **Streams and files.** Lines, JSON lines, server-sent events and bytes are available as they arrive.
   Uploads are not read into memory.
 - **Retries and deadlines.** Retries are off by default. When they are on, a request
   is repeated only if that is safe, and a deadline can limit the whole call.

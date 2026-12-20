@@ -36,8 +36,10 @@ from ._markers import (
     QueryParam,
 )
 from ._messages import AsyncResponse, Response, Timeout
+from ._pages import STYLES, AsyncPaginated, Paginated, Pagination
 from ._readers import (
     NO_ANNOTATION,
+    PagesReader,
     Reader,
     WithResponse,
     build_reader,
@@ -52,6 +54,7 @@ from ._types import (
     NoneType,
     allows_none,
     has_typevars,
+    is_list,
     is_simple,
     is_union,
     members,
@@ -88,6 +91,9 @@ class EndpointOptions(TypedDict, total=False):
         headers: Fixed headers. ``None`` removes one set by the service or the
             client.
         query: Fixed query parameters.
+        json: Fixed keys of the JSON object in the body, such as
+            ``{"stream": True}``. They win over the parameters. Without a body
+            parameter, they are the body.
         timeout: Seconds for each wait, or a ``(connect, read)`` pair.
         deadline: Seconds allowed for the whole call.
         retry: A `Retry` policy, or ``None`` to turn retries off for good.
@@ -114,10 +120,14 @@ class EndpointOptions(TypedDict, total=False):
             client and the service, which may have a key. It counts only while the
             client uses the ``base_url`` of its class, so that a client for a test
             server never reaches the real one.
+        pagination: How the pages of a list are linked: `CursorPages`, `LinkPages`,
+            `OffsetPages` or `NumberPages`. The result type is then `Paginated` or
+            `AsyncPaginated`.
     """
 
     headers: Mapping[str, Optional[str]]
     query: Mapping[str, Any]
+    json: Mapping[str, Any]
     timeout: Timeout
     deadline: Optional[float]
     retry: Optional[Retry]
@@ -134,6 +144,7 @@ class EndpointOptions(TypedDict, total=False):
     error_models: ErrorModels
     multipart: bool
     base_url: str
+    pagination: Pagination
 
 
 class EndpointDecorator(Protocol):
@@ -606,11 +617,16 @@ def _analyse(
         result = NoneType
     if generator:
         result = _generator_result(result)
-    reader = build_reader(result) if not generator else _generator_reader(result)
-    opens = is_async and not inspect.iscoroutinefunction(function)
-    check_form(result, reader, is_async, opens=opens)
-    if is_async:
-        _check_opening(opens, result, options)
+    reader: Reader
+    if "pagination" in options or result_kind(result) in (Paginated, AsyncPaginated):
+        _check_pages(result, options, function, is_async)
+        reader = PagesReader(result)
+    else:
+        reader = build_reader(result) if not generator else _generator_reader(result)
+        opens = is_async and not inspect.iscoroutinefunction(function)
+        check_form(result, reader, is_async, opens=opens)
+        if is_async:
+            _check_opening(opens, result, options)
     none_on = _check_options(declaration, result, generator)
     return Spec(
         declaration,
@@ -634,6 +650,40 @@ def _check_keyword(function: Any, is_async: bool, generator: bool) -> None:
         raise TypeError(
             "generator endpoints need Service or Client; here, call endpoints from a "
             "plain `async def` method"
+        )
+
+
+def _check_pages(
+    result: Any, options: EndpointOptions, function: Any, is_async: bool
+) -> None:
+    """Check an endpoint that has ``pagination`` or returns its result type."""
+    wanted, other = Paginated, AsyncPaginated
+    if is_async:
+        wanted, other = other, wanted  # type: ignore[assignment]
+    if inspect.isgeneratorfunction(function):
+        raise TypeError("pagination cannot be used on a generator")
+    if "pagination" not in options:
+        raise TypeError(
+            f"{result_kind(result).__name__} needs the option pagination, such as "
+            f"pagination=LinkPages()"
+        )
+    if not isinstance(options["pagination"], STYLES):
+        raise TypeError(
+            "pagination must be CursorPages, LinkPages, OffsetPages or NumberPages, "
+            "with its arguments"
+        )
+    if result_kind(result) is other:
+        kind = "an asynchronous" if is_async else "a synchronous"
+        raise TypeError(f"{kind} client needs {wanted.__name__}, not {other.__name__}")
+    if result_kind(result) is not wanted or allows_none(result):
+        raise TypeError(
+            f"pagination needs the result type {wanted.__name__}[...], with the type "
+            f"of one item"
+        )
+    if inspect.iscoroutinefunction(function):
+        raise TypeError(
+            "an endpoint that returns AsyncPaginated needs a plain `def`, because "
+            "`async for` sends the requests"
         )
 
 
@@ -822,6 +872,40 @@ def _check_options(
     return statuses
 
 
+def _check_json(
+    declaration: Declaration,
+    parameters: list[tuple[ParamInfo, ParamMarker]],
+    converter: ConverterProtocol,
+) -> None:
+    """Check the option ``json``, and that the body can be a JSON object."""
+    from ._markers import JsonBody, is_raw_type
+
+    keys: Any = declaration.options.get("json")
+    if not isinstance(keys, Mapping) or not all(isinstance(key, str) for key in keys):
+        raise TypeError("json must be a dict with the fixed keys of the body")
+    if declaration.method in ("GET", "HEAD"):
+        raise TypeError(f"json cannot be used with {declaration.method}; use query")
+    converter.dump_json({key: converter.unstructure(keys[key]) for key in keys})
+    for info, marker in parameters:
+        raw = (
+            isinstance(marker, BodyParam)
+            and not isinstance(marker, JsonBody)
+            and not marker.embed
+            and is_raw_type(info.type)
+        )
+        if raw or isinstance(marker, (FormParam, FileParam)):
+            raise TypeError(f"json cannot change the raw body or form of {info.name!r}")
+        if (
+            isinstance(marker, BodyParam)
+            and not marker.embed
+            and all(is_simple(tp) or is_list(tp) for tp in members(info.type))
+        ):
+            raise TypeError(
+                f"json needs a body that is a JSON object; {info.name!r} may need "
+                f"BodyParam(embed=True)"
+            )
+
+
 def finish_wrapper(wrapper: Any, hints: dict[str, Any]) -> None:
     """Show callers the signature that they can use.
 
@@ -925,6 +1009,8 @@ def make_plan(
             isinstance(marker, (FormParam, FileParam)) for _, marker in spec.parameters
         ):
             raise TypeError("multipart needs a Form or File parameter")
+        if "json" in declaration.options:
+            _check_json(declaration, spec.parameters, converter)
     except TypeError as error:
         raise TypeError(f"{spec.name}: {error}") from error
     except NameError as error:

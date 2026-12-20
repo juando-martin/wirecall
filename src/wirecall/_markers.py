@@ -9,7 +9,7 @@ import io
 import re
 import secrets
 import typing
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Annotated, Any, BinaryIO, Literal, Optional, TypeVar, Union
@@ -147,6 +147,7 @@ class RequestBuilder:
         headers: Header fields set by parameters.
         partial: Whether models are sent without the fields that have no value.
         multipart: Whether forms are ``multipart/form-data`` also without a file.
+        fixed: Keys that are put into a JSON body, whatever the parameters say.
     """
 
     converter: ConverterProtocol
@@ -156,6 +157,7 @@ class RequestBuilder:
     headers: Headers = field(default_factory=Headers)
     partial: bool = False
     multipart: bool = False
+    fixed: Mapping[str, Any] = field(default_factory=dict)
     _secret_query: set[str] = field(default_factory=set)
     _secret_headers: set[str] = field(default_factory=set)
     _embedded: Optional[dict[str, Any]] = None
@@ -200,6 +202,10 @@ class RequestBuilder:
         """Set the whole body to a value encoded as JSON."""
         self._claim("json")
         data = self.converter.unstructure(value, partial=self.partial)
+        if self.fixed:
+            if not isinstance(data, dict):
+                raise TypeError("the option json needs a body that is a JSON object")
+            data = {**data, **self._fixed_keys()}
         self._content = self.converter.dump_json(data)
         self._content_type = "application/json"
 
@@ -221,6 +227,13 @@ class RequestBuilder:
         if self._embedded is None:
             self._embedded = {}
         self._embedded[name] = self.converter.unstructure(value, partial=self.partial)
+
+    def _fixed_keys(self) -> dict[str, Any]:
+        """Return the fixed keys as JSON data."""
+        return {
+            name: self.converter.unstructure(value)
+            for name, value in self.fixed.items()
+        }
 
     def add_form(
         self, name: str, value: str, content_type: Optional[str] = None
@@ -258,6 +271,10 @@ class RequestBuilder:
 
     def body(self) -> tuple[BodyContent, Optional[str]]:
         """Return the finished body and its media type."""
+        if self.fixed and self._kind not in ("json", "embedded"):
+            if self._kind:
+                raise TypeError("the option json cannot change a form or a raw body")
+            self._kind, self._embedded = "embedded", {}
         if self._is_multipart:
             multipart = MultipartContent(self._form, self._files)
             return multipart, f"multipart/form-data; boundary={multipart.boundary}"
@@ -266,7 +283,8 @@ class RequestBuilder:
                 [(n, v) for n, v, _ in self._form]
             ), "application/x-www-form-urlencoded"
         if self._embedded is not None:
-            data = self.converter.dump_json(self._embedded)
+            whole = {**self._embedded, **self._fixed_keys()}
+            data = self.converter.dump_json(whole)
             return data, "application/json"
         return self._content, self._content_type
 

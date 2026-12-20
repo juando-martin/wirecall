@@ -178,6 +178,7 @@ Synchronous                                    Asynchronous
 ``def get(...) -> Pet``                        ``async def get(...) -> Pet``
 ``def log(...) -> Lines``                      ``def log(...) -> AsyncLines``
 ``Stream[Pet]``                                ``AsyncStream[Pet]``
+``def all(...) -> Paginated[Pet]``             ``def all(...) -> AsyncPaginated[Pet]``
 ``ByteStream``, ``TextStream``                 ``AsyncStream[bytes]``, ``AsyncStream[str]``
 ``Response``                                   ``AsyncResponse``
 ``Body[Iterable[bytes]]``                      ``Body[AsyncIterable[bytes]]``

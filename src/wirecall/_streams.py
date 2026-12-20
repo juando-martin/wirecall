@@ -6,12 +6,37 @@ from __future__ import annotations
 
 import io
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from typing import Any, Generic, Optional, TypeVar
 
 from ._lines import Decoder
 from ._messages import AsyncItems, AsyncResponse, Response
 
 T = TypeVar("T", covariant=True)
+
+
+@dataclass(frozen=True)
+class Event(Generic[T]):
+    """A server-sent event, as the item of a `Stream` or an `AsyncStream`.
+
+    ``Event[str]`` has the text of the event, and ``Event[Json[str]]`` a JSON string.
+    For any other type, the text is read as JSON. Then the data ``[DONE]`` ends the
+    stream, as many services do.
+
+    Attributes:
+        data: The data.
+        event: The type of the event.
+        id: The last id that the server has given, with this event or before it;
+            ``None`` also after an empty one, which takes it back. Some servers accept
+            it in the header ``Last-Event-ID`` to go on from there.
+        retry: How many milliseconds the server wants you to wait before you connect
+            again, if it has said so.
+    """
+
+    data: T
+    event: str = "message"
+    id: Optional[str] = None
+    retry: Optional[int] = None
 
 
 class Stream(Iterator[T], Generic[T]):

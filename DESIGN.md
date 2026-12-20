@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 20, 2026 · @Juando · revision 16
+Dec 20, 2026 · @Juando · revision 18
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.
@@ -19,11 +19,11 @@ Goals:
 - **Independent of the HTTP backend.** No `httpx2` type appears in the public API.
 - **Safe defaults.** Calls time out, secrets stay out of logs, and by default a request is retried only if it is idempotent or was never sent.
 
-Clients can be synchronous or asynchronous. `wirecall generate` writes readable clients from an OpenAPI definition, which was the final goal. Pagination and server-sent events are planned too; see the [roadmap](design/proposed/roadmap.md).
+Clients can be synchronous or asynchronous. `wirecall generate` writes readable clients from an OpenAPI definition, which was the final goal. See the [roadmap](design/proposed/roadmap.md) for what may come.
 
 ## Implemented
 
-This is how version 0.3.0 works, and why.
+This is how the version after 0.3.0 works, and why.
 
 | Document | What it covers |
 | --- | --- |
@@ -31,6 +31,8 @@ This is how version 0.3.0 works, and why.
 | [Clients, services and endpoints](design/implemented/endpoints.md) | **Start here.** The reference example, the main classes, options, names, checks at import time and extension points |
 | [Parameters and request bodies](design/implemented/parameters.md) | Where each argument goes: path, query, headers, JSON, forms and files |
 | [Results and streams](design/implemented/results.md) | What each return type means |
+| [Pagination](design/implemented/pagination.md) | Lists in pages: how the pages are linked, the loops over them and their limits |
+| [Server-sent events](design/implemented/server-sent-events.md) | Events as items of a stream, and fixed keys in a JSON body |
 | [Converter and models](design/implemented/converter.md) | Dataclasses, pydantic, hooks, unions, and absent or null fields |
 | [Method bodies](design/implemented/bodies.md) | Stubs, generators and plain methods |
 | [Generators or plain methods?](design/implemented/generators.md) | The comparison that kept generators |

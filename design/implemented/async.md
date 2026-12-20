@@ -69,8 +69,8 @@ That is why async clients have no generator endpoints.
 - **`async with` sends what a plain `def` declares:** an `AsyncStream`, `AsyncLines`, or an
   `AsyncResponse` with `stream=True`. Everything else needs `async def`.
 - **Sync result types, `none_on` and `WithResponse` on a stream, and custom readers with
-  `stream = True`** are errors at import time too. Each message names what to use instead. Streaming readers need an
-  async form of `Reader`, which comes with pagination.
+  `stream = True`** are errors at import time too. Each message names what to use instead. Streaming readers would need an
+  async form of `Reader`.
 - **Bodies are read before author code sees them.** A `BaseResponse` whose body has not been
   read raises an error that names `await response.read()`. Before `flow()` of an auth object
   gets a 4xx or 5xx response, the client reads it, because a flow cannot wait.

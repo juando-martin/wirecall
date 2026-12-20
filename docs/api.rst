@@ -155,6 +155,8 @@ Results
 .. autoclass:: wirecall.Stream
    :members:
 
+.. autoclass:: wirecall.Event
+
 .. autoclass:: wirecall.Lines
    :members:
 
@@ -169,6 +171,26 @@ Results
 
 .. autodata:: wirecall.TextStream
    :no-value:
+
+Pagination
+----------
+
+.. autoclass:: wirecall.Paginated
+   :members:
+
+.. autoclass:: wirecall.AsyncPaginated
+   :members:
+
+.. autoclass:: wirecall.Page
+   :members:
+
+.. autoclass:: wirecall.CursorPages
+
+.. autoclass:: wirecall.LinkPages
+
+.. autoclass:: wirecall.OffsetPages
+
+.. autoclass:: wirecall.NumberPages
 
 Conversion
 ----------
@@ -309,6 +331,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.DecodeError
+   :members:
+
+.. autoclass:: wirecall.PageError
    :members:
 
 .. autoclass:: wirecall.RedirectError
