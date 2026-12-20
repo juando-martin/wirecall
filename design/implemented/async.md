@@ -74,7 +74,8 @@ That is why async clients have no generator endpoints.
   async form of `Reader`.
 - **Bodies are read before author code sees them.** A `BaseResponse` whose body has not been
   read raises an error that names `await response.read()`. Before `flow()` of an auth object
-  gets a 4xx or 5xx response, the client reads it, because a flow cannot wait.
+  gets a 4xx or 5xx response, the client reads it, because a flow cannot wait. Sync clients do
+  the same, so that the connection is free while a flow renews a token.
 - **The name `stream` is reserved** in async clients, for `AsyncClient.stream()`. In `Client`
   it would take a name that existing clients may use for an endpoint.
 - **A client belongs to one event loop.** Tasks can share it, but it cannot be kept between two

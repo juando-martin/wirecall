@@ -261,6 +261,15 @@ Retries
 .. autoclass:: wirecall.Retry
    :members:
 
+Rate limits
+-----------
+
+.. autoclass:: wirecall.RateLimit
+   :members:
+
+.. autodata:: wirecall.RateLimits
+   :no-value:
+
 Transport
 ---------
 
@@ -298,6 +307,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.DeadlineExceeded
+   :members:
+
+.. autoclass:: wirecall.RateLimitExceeded
    :members:
 
 .. autoclass:: wirecall.HTTPError

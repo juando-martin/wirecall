@@ -57,6 +57,7 @@ from ._messages import (
     origin_of,
 )
 from ._pages import Source
+from ._rate import RateCount, RateCounts, RateLimits, as_limits
 from ._readers import (
     DEFAULT_CHUNK,
     PagesReader,
@@ -89,6 +90,7 @@ _SERVICE_NAMES = frozenset(
         "timeout",
         "deadline",
         "retry",
+        "request_rate_limit",
     }
 )
 _CLIENT_NAMES = _SERVICE_NAMES | {
@@ -160,6 +162,7 @@ class BaseService:
     timeout: Union[Timeout, Unset] = UNSET
     deadline: Union[float, None, Unset] = UNSET
     retry: Union[Retry, None, Unset] = UNSET
+    request_rate_limit: RateLimits = None
     error_models: ErrorModels = {}
 
     _path: ClassVar[str] = ""
@@ -190,6 +193,11 @@ def _check_names(cls: type[BaseService]) -> None:
                 f"{cls.__name__}.{name}: {value.cls.__name__} cannot be attached "
                 f"here; it must derive from {form}"
             )
+    if "request_rate_limit" in vars(cls):
+        try:
+            as_limits(vars(cls)["request_rate_limit"])
+        except TypeError as error:
+            raise TypeError(f"{cls.__name__}: {error}") from None
 
 
 def _adopt_endpoints(cls: type[BaseService]) -> None:
@@ -354,6 +362,8 @@ class BaseClient(BaseService):
             for origin in self.resend_body_to:
                 check_origin(origin)
         self._overrides: dict[str, Any] = {}
+        as_limits(self.request_rate_limit)
+        self._rate_counts = RateCounts()
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.base_url}>"
@@ -525,7 +535,26 @@ class BaseClient(BaseService):
                 self.max_response_size, self.max_line_length, self.error_body_chars
             ),
             cut_errors=options.get("raise_for_status", True),
+            rates=self._rates(options, owner),
         )
+
+    def _rates(
+        self, options: Mapping[str, Any], owner: Optional[BaseService]
+    ) -> tuple[RateCount, ...]:
+        """Return the counts of every rate limit of a call.
+
+        The limits of the client, the service and the endpoint add up. ``None`` on
+        the endpoint means that none applies, while an endpoint without the option
+        has those of the others.
+        """
+        own = options.get("request_rate_limit", UNSET)
+        if own is None:
+            return ()
+        places = [self.request_rate_limit, None if own is UNSET else own]
+        if owner is not None and owner is not self:
+            places.append(owner.request_rate_limit)
+        limits = (limit for place in places for limit in as_limits(place))
+        return self._rate_counts.of(limits)
 
     def _merged_headers(
         self, options: Mapping[str, Any], owner: Optional[BaseService], accept: str

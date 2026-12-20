@@ -60,6 +60,36 @@ to ignore duplicates. Use it only if the API documents support for it.
 A timeout limits each wait. A ``deadline`` limits the whole call, with its retries
 and redirects.
 
+Rate limits
+-----------
+
+If the API allows a number of requests in a period, the client can wait before it sends,
+in place of being refused with 429:
+
+.. code-block:: python
+
+   class Search(Client):
+       request_rate_limit = RateLimit(30, per=60)  # for every request
+
+       @GET("/reports", request_rate_limit=RateLimit(1, per=5))  # and this one has less
+       def reports(self) -> JsonObject: ...
+
+       @GET("/status", request_rate_limit=None)  # not counted
+       def status(self) -> JsonObject: ...
+
+The limits of the client, the service and the endpoint add up. Several can be given as a
+list, such as ``[RateLimit(10), RateLimit(1000, per=3600)]``. Every request counts: retries,
+redirects on the same origin, pages and each ``yield`` of a generator. Threads and tasks share
+the counts of a client and its copies from ``with_options()``. Each client counts for itself
+unless the limit has ``shared=True``.
+
+After a 429 with ``Retry-After``, every call under the same limits pauses, not only the one
+that was refused. A request that would wait longer than ``max_wait``, 60 s by default, raises
+`wirecall.RateLimitExceeded` without being sent. The wait also counts for the ``deadline``.
+
+The limit holds where requests leave the client. They can arrive closer together, so stay a
+little under the quota of the server.
+
 Settings
 --------
 

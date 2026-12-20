@@ -25,6 +25,9 @@ class Pets(Service, path="/pet"):
     @GET("/x", timeuot=3)  # error
     def misspelt(self) -> None: ...
 
+    @GET("/y", request_rate_limit=10)  # error
+    def unlimited(self) -> None: ...
+
     def helper(self) -> str:
         return str(self.client.new_trace())  # error
 

@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+- Rate limits: `request_rate_limit=RateLimit(10, per=1.0)` on a client, a service or an endpoint
+  makes requests wait in place of being refused with 429. The limits of all three add up. After a
+  429 with `Retry-After`, every call under the same limits pauses. A request that would wait longer
+  than `max_wait` raises the new `RateLimitExceeded` without being sent.
+- **Changed:** `request_rate_limit` is a reserved name on services and clients. An endpoint or a
+  service that has it needs another name.
+- **Changed:** the `flow()` of an auth object in a sync client gets an error response with its body
+  read and its connection released, as in async clients.
+
 ## 0.4.0 (2026-12-20)
 
 - Lists in pages: the option `pagination` with `CursorPages`, `LinkPages`, `OffsetPages` or

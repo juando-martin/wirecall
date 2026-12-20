@@ -56,6 +56,7 @@ from ._errors import (
     NotFound,
     PageError,
     PoolTimeout,
+    RateLimitExceeded,
     RedirectError,
     RequestTimeout,
     ResponseTooLarge,
@@ -100,6 +101,7 @@ from ._pages import (
     Page,
     Paginated,
 )
+from ._rate import RateLimit, RateLimits
 from ._readers import ReadContext, Reader, ReadWith, WithResponse
 from ._retry import Retry
 from ._sentinels import INJECTED, UNSET, Unset
@@ -191,6 +193,9 @@ __all__ = [
     "ParamMarker",
     "PathParam",
     "PoolTimeout",
+    "RateLimit",
+    "RateLimitExceeded",
+    "RateLimits",
     "Query",
     "QueryParam",
     "QueryStyle",

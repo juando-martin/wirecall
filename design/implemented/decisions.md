@@ -33,6 +33,11 @@
 | Retrying a POST | `idempotency_key=True`; `unsafe=True` as a last resort | A key lets the server discard duplicates |
 | Limit on a whole call | `deadline`, off by default | Timeouts alone do not bound retries |
 | Retries | Off by default | Opting in is one argument; hidden retries surprise |
+| Rate limits of several levels | They add up | A quota for one endpoint does not free it from the quota for all |
+| What a rate limit learns from the server | Only a 429 with `Retry-After`, which pauses every call under the same limits | Quota headers differ too much between APIs |
+| Who shares the count of a rate limit | Each client with its copies; `shared=True` for all | A limit on a class lives as long as the program, and would join different users and tests |
+| A request that would wait too long for a rate limit | `RateLimitExceeded` after `max_wait`, 60 s by default | A daily quota would otherwise hang a call for hours without a word |
+| Name of the option for rate limits | `request_rate_limit` | `rate_limit` is a service of GitHub, and `limit` sounds like the size of a page |
 | Retrying a failed connection | Any method, if nothing was sent in that attempt | A redirect can fail after a POST has taken effect |
 | `retry=None` on an endpoint | Wins over `with_options()` | The author knows that the endpoint must not be repeated |
 | Body in error messages | Left out; `error_body_chars` adds it | Messages end up in logs |

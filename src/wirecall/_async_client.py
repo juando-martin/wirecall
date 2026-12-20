@@ -16,6 +16,7 @@ from ._errors import HTTPError
 from ._lines import Decoder
 from ._messages import AsyncResponse, BaseResponse, Request, Timeout
 from ._pages import AsyncPaginated
+from ._rate import RateLimits
 from ._readers import (
     DEFAULT_CHUNK,
     NO_ANNOTATION,
@@ -49,6 +50,8 @@ class AsyncService(BaseService):
         timeout: Seconds for each wait, or a ``(connect, read)`` pair.
         deadline: Seconds allowed for each whole call.
         retry: The retry policy.
+        request_rate_limit: One `RateLimit` or several for its endpoints. They
+            count besides those of the client.
     """
 
     _is_async = True
@@ -105,6 +108,9 @@ class AsyncClient(BaseClient, AsyncService):
         headers: Headers to send with every request.
         auth: The credentials. They are sent only to the origin of ``base_url``.
         retry: The retry policy. Off by default.
+        request_rate_limit: One `RateLimit` or several for every request. They
+            replace those of the class. ``None`` takes them away, but not
+            those of services and endpoints.
         transport: The transport to use instead of a new `AsyncHttpxTransport`. You
             close it.
         resend_body_to: Other origins to which a redirect may send a body again.
@@ -136,6 +142,7 @@ class AsyncClient(BaseClient, AsyncService):
         headers: Optional[HeaderValues] = None,
         auth: Optional[AsyncAuth] = None,
         retry: Union[Retry, None, Unset] = UNSET,
+        request_rate_limit: Union[RateLimits, Unset] = UNSET,
         transport: Optional[AsyncTransport] = None,
         resend_body_to: Union[ResendTo, None, Unset] = UNSET,
         max_response_size: Union[int, None, Unset] = UNSET,
@@ -146,6 +153,7 @@ class AsyncClient(BaseClient, AsyncService):
             "timeout": timeout,
             "deadline": deadline,
             "retry": retry,
+            "request_rate_limit": request_rate_limit,
             "resend_body_to": resend_body_to,
             "max_response_size": max_response_size,
             "max_line_length": max_line_length,

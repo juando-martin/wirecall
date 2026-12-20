@@ -78,8 +78,8 @@ The core has no async generators. Python closes a dropped one late, or on whiche
 1. Build the `Request` from the arguments and start the deadline.
 2. Run a generator up to its `yield`. A stub goes straight to step 3.
 3. Call `Client.send()`, which runs the retry loop. Each attempt is one pass through steps 4 and 5.
-4. For the first URL and for each redirect, auth receives a fresh copy of the request and adds credentials or signs it. Retries and redirects therefore never carry an old signature, and generators never see secrets in their `request`.
-5. The transport sends. The core reads the body, unless the result is a stream.
+4. For the first URL and for each redirect, the request waits for its [rate limits](rate-limiting.md), then auth receives a fresh copy of the request and adds credentials or signs it. Retries and redirects therefore never carry an old signature, and generators never see secrets in their `request`. The request takes its place under the limits only once it is signed.
+5. The transport sends. An error response is read before auth sees it. The core reads the body, unless the result is a stream.
 6. A generator receives the response and may yield again, which returns to step 3.
 7. Apply `none_on`, check the status, then read the result by the return annotation. A generator does this through `parse()`.
 
@@ -122,7 +122,7 @@ class Auth(Protocol):
 | `BasicAuth(user, password)` | HTTP Basic |
 | `RefreshingAuth(get_token)` | Bearer token from `get_token()`, cached; on a 401 it is renewed and the request is sent once more. A lock lets only one thread refresh at a time, and a thread that waited uses the new token instead of refreshing again. A thread waits no longer than the time left before its deadline, then raises `DeadlineExceeded`. |
 
-A request whose body cannot be replayed is not sent again; the 401 is returned as it is. OAuth2 grant flows are left for later; `RefreshingAuth` accepts any function that fetches a token. If that function calls an endpoint of the same client, the endpoint needs `auth=None`; otherwise the library raises an error instead of deadlocking. A context variable finds this, also when the function uses worker threads. For async functions, see [async clients](async.md#tokens).
+A request whose body cannot be replayed is not sent again; the 401 is returned as it is. Before `flow()` gets an error response, the client reads its body, up to the usual limit, and releases the connection, because a flow that renews a token may wait for a rate limit or call a login endpoint. It does not when the caller streams the error. OAuth2 grant flows are left for later; `RefreshingAuth` accepts any function that fetches a token. If that function calls an endpoint of the same client, the endpoint needs `auth=None`; otherwise the library raises an error instead of deadlocking. A context variable finds this, also when the function uses worker threads. For async functions, see [async clients](async.md#tokens).
 
 ## Retries
 
@@ -143,5 +143,6 @@ PetStore(url, retry=Retry(attempts=3))
 - The wait is exponential with full jitter. `Retry-After` takes precedence; if it exceeds `max_delay`, the library gives up at once. The same applies to any wait longer than the time left before the deadline.
 - A body that cannot be replayed is never retried, and neither is a stream once it has been handed to the caller. Until then, a streaming endpoint is retried on a status such as 503 like any other.
 - When attempts run out, the last response or error is handled as usual.
+- A retry also waits for its [rate limits](rate-limiting.md#waiting-too-long). If that wait would be too long, there is no retry, and the last response or error is handled as usual.
 
 In generator mode the policy applies to each `yield` separately.

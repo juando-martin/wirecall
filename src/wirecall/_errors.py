@@ -43,6 +43,14 @@ class DeadlineExceeded(TransportError):
     """The time allowed for the whole call has passed."""
 
 
+class RateLimitExceeded(WirecallError):
+    """A request would wait longer for a `RateLimit` than its ``max_wait``.
+
+    The request was not sent, and is not retried. An earlier request of the same
+    call may have been, such as a POST before a redirect; the message says so.
+    """
+
+
 class _ResponseError(WirecallError):
     """An error that may have a response."""
 

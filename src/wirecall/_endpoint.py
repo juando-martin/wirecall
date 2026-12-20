@@ -37,6 +37,7 @@ from ._markers import (
 )
 from ._messages import AsyncResponse, Response, Timeout
 from ._pages import STYLES, AsyncPaginated, Paginated, Pagination
+from ._rate import RateLimits, as_limits
 from ._readers import (
     NO_ANNOTATION,
     PagesReader,
@@ -97,6 +98,9 @@ class EndpointOptions(TypedDict, total=False):
         timeout: Seconds for each wait, or a ``(connect, read)`` pair.
         deadline: Seconds allowed for the whole call.
         retry: A `Retry` policy, or ``None`` to turn retries off for good.
+        request_rate_limit: One `RateLimit` or several, which count besides
+            those of the service and the client. ``None`` means that no limit
+            applies, for endpoints that the server does not count.
         auth: An `Auth` object, or ``None`` to never send credentials.
         raise_for_status: ``False`` returns error responses; only for endpoints
             that return `Response`.
@@ -131,6 +135,7 @@ class EndpointOptions(TypedDict, total=False):
     timeout: Timeout
     deadline: Optional[float]
     retry: Optional[Retry]
+    request_rate_limit: RateLimits
     auth: Optional[Auth]
     raise_for_status: bool
     stream: bool
@@ -839,6 +844,9 @@ def _check_options(
                 "follow_redirects=False needs a generator, or the result type "
                 "Response, Headers or None"
             )
+    rate_limit = options.get("request_rate_limit")
+    if rate_limit is not None:
+        as_limits(rate_limit)
     chunk_size = options.get("chunk_size", 1)
     if not isinstance(chunk_size, int) or chunk_size < 1:
         raise TypeError("chunk_size must be a positive integer")

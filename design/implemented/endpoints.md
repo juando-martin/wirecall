@@ -68,6 +68,7 @@ Decorator options, each overriding the client’s value for that endpoint only:
 - `timeout`: seconds, or a `(connect, read)` tuple
 - `deadline`: seconds allowed for the whole call (see [Timeout and deadline](errors-and-settings.md#timeout-and-deadline))
 - `retry`: a `Retry` policy, or `None` to turn retries off; `with_options()` cannot turn them back on
+- `request_rate_limit`: one `RateLimit` or several, which count besides those of the service and the client; `None` for endpoints that no limit covers (see [Rate limiting](rate-limiting.md))
 - `auth`: an `Auth` object, or `None` for endpoints such as login that must not send credentials
 - `raise_for_status`: `False` is allowed only on endpoints returning `Response`
 - `stream`: `True` streams the body of an endpoint returning `Response`
@@ -164,14 +165,14 @@ class Users(Crud[User], path="/user"): ...
 
 - Library state lives under the private attribute `_wirecall`.
 - Only the base exception, `WirecallError`, carries the library’s name. Other names have no prefix, since the module already qualifies them: `wirecall.NotFound`.
-- These names are reserved on every service: `client`, `error_for_response`, `headers`, `timeout`, `deadline` and `retry`. `Client` adds `auth`, `base_url`, `close`, `converter`, `error_body_chars`, `errors`, `max_line_length`, `max_response_size`, `request`, `resend_body_to`, `send`, `transport` and `with_options`, and `AsyncClient` also `stream`.
+- These names are reserved on every service: `client`, `error_for_response`, `error_models`, `headers`, `timeout`, `deadline`, `retry` and `request_rate_limit`. `Client` adds `auth`, `base_url`, `close`, `converter`, `error_body_chars`, `errors`, `max_line_length`, `max_response_size`, `request`, `resend_body_to`, `send`, `transport` and `with_options`, and `AsyncClient` also `stream`.
 - An endpoint or an attached service with a reserved name raises a `TypeError` at import. `auth = service(Auth)` is the likely case; `login` or `sessions` avoids it.
-- `headers`, `timeout`, `deadline` and `retry` may be set as class attributes of a service or client, which is what the “class” columns under [Precedence](errors-and-settings.md#precedence) mean.
+- `headers`, `timeout`, `deadline`, `retry`, `request_rate_limit` and `error_models` may be set as class attributes of a service or client, which is what the “class” columns under [Precedence](errors-and-settings.md#precedence) mean.
 - An endpoint named `list` shadows the builtin inside its class, so a later `-> list[Pet]` in the same class fails. The documentation recommends `typing.List`, as above, or a name such as `list_all`.
 
 ## Per-call settings
 
-`api.with_options(timeout=3)` returns a shallow copy of the client with other settings. It accepts `timeout`, `deadline`, `headers`, `retry` and `auth`, and it shares the original’s transport. Closing the copy does not close the transport. The copy starts with no cached services; otherwise `pets` would still belong to the original client and ignore the new settings. An endpoint declared with `retry=None` or `auth=None` keeps that opt-out.
+`api.with_options(timeout=3)` returns a shallow copy of the client with other settings. It accepts `timeout`, `deadline`, `headers`, `retry` and `auth`, and it shares the original’s transport and the counts of its rate limits. Closing the copy does not close the transport. The copy starts with no cached services; otherwise `pets` would still belong to the original client and ignore the new settings. An endpoint declared with `retry=None` or `auth=None` keeps that opt-out.
 
 ```python
 api.with_options(timeout=3, retry=None).pets.get(1)

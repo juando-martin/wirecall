@@ -18,6 +18,7 @@ from ._errors import (
     ConnectError,
     DeadlineExceeded,
     PoolTimeout,
+    RateLimitExceeded,
     RedirectError,
     RequestTimeout,
     TransportError,
@@ -29,6 +30,7 @@ from ._messages import (
     origin_of,
     split_timeout,
 )
+from ._rate import RateCount, Turn
 from ._retry import Retry
 
 logger = logging.getLogger("wirecall")
@@ -60,6 +62,7 @@ class SendSettings:
     resend_body_to: Optional[ResendTo] = None
     limits: Limits = field(default_factory=Limits)
     cut_errors: bool = True
+    rates: tuple[RateCount, ...] = ()
 
 
 class _Attempt:
@@ -102,6 +105,7 @@ class Sender(Generic[ResponseT]):
         self.operations = operations
         self.settings = settings
         self.stream = stream
+        self._sent = False
 
     # -- retries --------------------------------------------------------------
 
@@ -135,6 +139,8 @@ class Sender(Generic[ResponseT]):
                 deadline = request._deadline
                 if deadline is not None and delay is not None:
                     delay = delay if delay < deadline.remaining() else None
+                if delay is not None and not self._fits(request, delay):
+                    delay = None
                 if delay is not None:
                     reason: Any = failure or (response and response.status_code)
                     if response is not None:
@@ -293,23 +299,131 @@ class Sender(Generic[ResponseT]):
         here = origin_of(request.url)
         return any(origin_of(entry) == here for entry in allowed)
 
+    # -- rate limits ----------------------------------------------------------
+
+    def _turn(self, request: Request) -> Turn:
+        """Start the wait of one request; only the home origin has limits."""
+        home = origin_of(request.url) == self.settings.home
+        return Turn(self.settings.rates if home else ())
+
+    def _fits(self, request: Request, delay: float) -> bool:
+        """Tell whether a retry after a delay could wait for its limits."""
+        turn = self._turn(request)
+        more = max(0.0, turn.needs() - delay)
+        deadline = request._deadline
+        in_time = deadline is None or delay + more < deadline.remaining()
+        return in_time and more <= turn.left
+
+    async def _room(self, turn: Turn, request: Request) -> None:
+        """Sleep until every limit seems to have room.
+
+        Raises:
+            DeadlineExceeded: The wait would pass the deadline.
+            RateLimitExceeded: The wait would be longer than ``max_wait``.
+        """
+        clock = get_clock()
+        while (seconds := turn.needs()) > 0:
+            deadline = request._deadline
+            if deadline is not None and seconds >= deadline.remaining():
+                raise DeadlineExceeded(
+                    f"{request.describe()}: waiting {seconds:.1f} s for a rate "
+                    f"limit would pass the deadline of {deadline.seconds:g} s"
+                )
+            # Sleeps end a little late, which must not count against max_wait.
+            if seconds > turn.left + (1e-3 if turn.waited else 0.0):
+                earlier = "; an earlier request of this call was sent" * self._sent
+                raise RateLimitExceeded(
+                    f"{request.describe()}: not sent, because a rate limit would "
+                    f"need {seconds:.1f} s more than its max_wait allows{earlier}"
+                )
+            turn.waited = True
+            logger.debug("%s: waiting %.2f s for a rate limit", _name(request), seconds)
+            start = clock.monotonic()
+            await self.operations.sleep(seconds)
+            turn.left -= clock.monotonic() - start
+
+    def _took(self, turn: Turn, request: Request) -> bool:
+        """Try to take a place, and tell whether it worked.
+
+        Raises:
+            DeadlineExceeded: The deadline has passed. Nothing was taken.
+        """
+        if not turn.take(request._deadline):
+            return False
+        if turn.expired:
+            deadline = request._deadline
+            seconds = deadline.seconds if deadline is not None else 0.0
+            raise DeadlineExceeded(
+                f"{request.describe()}: the deadline of {seconds:g} s passed"
+            )
+        return True
+
+    async def _take(self, turn: Turn, request: Request) -> None:
+        """Wait until the request has a place under every limit."""
+        while not self._took(turn, request):
+            await self._room(turn, request)
+
+    async def _exchange(
+        self, turn: Turn, request: Request, attempt: _Attempt
+    ) -> ResponseT:
+        """Send a request that has its place, and pause the limits after a 429."""
+        response = await self._one(request, attempt, turn)
+        if response.status_code == 429 and "retry-after" in response.headers:
+            seconds = response.retry_after(0.0)
+            if seconds > 0 and turn.pause(seconds):
+                logger.info(
+                    "%s: 429; the requests under its rate limits pause for up to "
+                    "%.0f s",
+                    _name(request),
+                    seconds,
+                )
+        return response
+
     # -- authentication -------------------------------------------------------
 
     async def _authenticated(self, request: Request, attempt: _Attempt) -> ResponseT:
-        """Send a request with credentials, if its origin may have them."""
+        """Send a request with credentials, if its origin may have them.
+
+        The request waits for its rate limits before the flow starts, because a
+        signature or a token could otherwise grow old during the wait. It takes its
+        place only once it is signed. If the place is gone by then, the flow starts
+        again. A flow that sends again, as after a 401, gets an error response with
+        its body read and its connection released, because it may wait too.
+        """
         auth = self.settings.auth
+        turn = self._turn(request)
         if auth is None or origin_of(request.url) != self.settings.home:
-            return await self._one(request.copy(), attempt)
-        steps = AuthSteps(auth, request.copy(), self.operations.waits)
+            await self._take(turn, request)
+            return await self._exchange(turn, request.copy(), attempt)
         response: Optional[ResponseT] = None
+        steps: Optional[AuthSteps] = None
         try:
-            signed = await steps.advance(None)
-            if signed is None:
-                raise TypeError(f"{type(auth).__name__}.flow() must yield the request")
+            restarted = False
+            while True:
+                await self._room(turn, request)
+                steps = AuthSteps(auth, request.copy(), self.operations.waits)
+                signed = await steps.advance(None)
+                if signed is None:
+                    raise TypeError(
+                        f"{type(auth).__name__}.flow() must yield the request"
+                    )
+                if origin_of(signed.url) != origin_of(request.url):
+                    # Auth moved it elsewhere: other limits, or none.
+                    turn = self._turn(signed)
+                if self._took(turn, request):
+                    break
+                if restarted:
+                    # Start again once only. A flow that itself sends under the
+                    # same limit would otherwise take the place every time.
+                    await self._take(turn, request)
+                    break
+                restarted = True
+                await steps.close()
+                steps = None
             while True:
                 _mark_secrets(request, signed)
-                response = await self._one(signed.copy(), attempt)
-                if self.operations.waits and response.status_code >= 400:
+                response = await self._exchange(turn, signed.copy(), attempt)
+                if response.status_code >= 400:
                     await self._read_ahead(response)
                 again = await steps.advance(response)
                 if again is None or not again.replayable:
@@ -318,21 +432,36 @@ class Sender(Generic[ResponseT]):
                 signed = again
                 await response._discard()
                 response = None
+                turn = self._turn(signed)
+                # The deadline of the call, which a new request may not carry.
+                await self._take(turn, request)
         except BaseException:
             if response is not None:
                 await response._shut()
             raise
         finally:
-            await steps.close()
+            if steps is not None:
+                await steps.close()
 
     # -- one exchange ---------------------------------------------------------
 
-    async def _one(self, request: Request, attempt: _Attempt) -> ResponseT:
-        """Send one request and get the headers of one response."""
+    async def _one(
+        self, request: Request, attempt: _Attempt, turn: Optional[Turn] = None
+    ) -> ResponseT:
+        """Send one request and get the headers of one response.
+
+        Args:
+            request: The request.
+            attempt: What happens in this attempt.
+            turn: The place under the rate limits, which is given back if the
+                request is not sent.
+        """
         deadline = request._deadline
         if deadline is not None:
             left = deadline.remaining()
             if left <= 0:
+                if turn is not None:
+                    turn.give_back()
                 raise DeadlineExceeded(
                     f"{request.describe()}: the deadline of {deadline.seconds:g} s "
                     f"passed"
@@ -345,7 +474,7 @@ class Sender(Generic[ResponseT]):
         outcome: Any = "failed"
         try:
             response = await self.operations.send(request)
-            attempt.sent = True
+            attempt.sent = self._sent = True
             outcome = response.status_code
         except (ConnectError, PoolTimeout) as error:
             outcome = type(error).__name__
@@ -353,7 +482,7 @@ class Sender(Generic[ResponseT]):
                 raise DeadlineExceeded(str(error)) from error
             raise
         except TransportError as error:
-            attempt.sent = True
+            attempt.sent = self._sent = True
             outcome = type(error).__name__
             timed_out = isinstance(error, RequestTimeout)
             if timed_out and deadline is not None and deadline.expired():

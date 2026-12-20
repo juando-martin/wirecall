@@ -15,6 +15,7 @@ from ._endpoint import Declaration, Plan, is_idempotent
 from ._errors import HTTPError, WirecallError
 from ._messages import Request, Response, Timeout
 from ._pages import Paginated
+from ._rate import RateLimits
 from ._readers import NO_ANNOTATION, PagesReader, Parser, read_with, result_kind
 from ._retry import Retry
 from ._send import ResendTo, Sender, SendSettings
@@ -42,6 +43,8 @@ class Service(BaseService):
         timeout: Seconds for each wait, or a ``(connect, read)`` pair.
         deadline: Seconds allowed for each whole call.
         retry: The retry policy.
+        request_rate_limit: One `RateLimit` or several for its endpoints. They
+            count besides those of the client.
     """
 
     def error_for_response(self, response: Response) -> HTTPError:
@@ -83,6 +86,9 @@ class Client(BaseClient, Service):
         headers: Headers to send with every request.
         auth: The credentials. They are sent only to the origin of ``base_url``.
         retry: The retry policy. Off by default.
+        request_rate_limit: One `RateLimit` or several for every request. They
+            replace those of the class. ``None`` takes them away, but not
+            those of services and endpoints.
         transport: The transport to use instead of a new `HttpxTransport`. You
             close it.
         resend_body_to: Other origins to which a redirect may send a body again.
@@ -112,6 +118,7 @@ class Client(BaseClient, Service):
         headers: Optional[HeaderValues] = None,
         auth: Optional[Auth] = None,
         retry: Union[Retry, None, Unset] = UNSET,
+        request_rate_limit: Union[RateLimits, Unset] = UNSET,
         transport: Optional[Transport] = None,
         resend_body_to: Union[ResendTo, None, Unset] = UNSET,
         max_response_size: Union[int, None, Unset] = UNSET,
@@ -122,6 +129,7 @@ class Client(BaseClient, Service):
             "timeout": timeout,
             "deadline": deadline,
             "retry": retry,
+            "request_rate_limit": request_rate_limit,
             "resend_body_to": resend_body_to,
             "max_response_size": max_response_size,
             "max_line_length": max_line_length,

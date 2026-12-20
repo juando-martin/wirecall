@@ -40,6 +40,7 @@ from wirecall import (
     Lines,
     LinkPages,
     Paginated,
+    RateLimit,
     RefreshingAuth,
     Request,
     Response,
@@ -74,8 +75,9 @@ class Pets(Crud[Pet], path="/pet"):
     client: "PetStore"
     timeout = 10
     retry = Retry(attempts=2)
+    request_rate_limit = [RateLimit(10), RateLimit(1000, per=3600)]
 
-    @GET("/findByStatus")
+    @GET("/findByStatus", request_rate_limit=RateLimit(1, per=5, max_wait=None))
     def find_by_status(self, status: List[str]) -> List[Pet]: ...
 
     @GET("/{pet_id}", timeout=(1, 2))

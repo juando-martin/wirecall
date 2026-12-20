@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 20, 2026 · @Juando · revision 18
+Dec 20, 2026 · @Juando · revision 19
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.
@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how version 0.4.0 works, and why.
+This is how version 0.4.0 works, and why. Rate limiting is implemented too, but not yet released.
 
 | Document | What it covers |
 | --- | --- |
@@ -37,6 +37,7 @@ This is how version 0.4.0 works, and why.
 | [Method bodies](design/implemented/bodies.md) | Stubs, generators and plain methods |
 | [Generators or plain methods?](design/implemented/generators.md) | The comparison that kept generators |
 | [Sending](design/implemented/sending.md) | Transport, redirects, authentication and retries |
+| [Rate limiting](design/implemented/rate-limiting.md) | Waiting before sending in place of a 429: who counts what, pauses, and waits that are too long |
 | [Async clients](design/implemented/async.md) | How the async form differs from the sync one, streams, tokens and cancellation |
 | [Errors, logging, timeouts and settings](design/implemented/errors-and-settings.md) | Exceptions, hidden secrets, deadlines, and which setting wins |
 | [Generating clients from OpenAPI](design/implemented/openapi.md) | The command, what it writes and why, and its results with 13 public definitions |
@@ -49,8 +50,10 @@ This is how version 0.4.0 works, and why.
 
 | Document | Status |
 | --- | --- |
-| [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried. It waits until somebody needs it |
-| [Roadmap](design/proposed/roadmap.md) | Ideas for later, with no design yet |
+| [Roadmap](design/proposed/roadmap.md) | Everything that may come, in order |
+| [OAuth2 helpers](design/proposed/oauth2.md) | Designed, not tried |
+| [Waiters](design/proposed/waiters.md) | Designed, not tried |
+| [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is
 deleted.

@@ -30,6 +30,11 @@ class Auth(Protocol):
 
     It works like the body of a generator endpoint: it yields the request, gets
     the response, and can yield again.
+
+    The client reads the body of an error response, up to a limit, and releases
+    its connection before the flow gets it, because a flow that renews a token may
+    wait meanwhile. It does not when the caller streams the error, with
+    ``stream=True`` and ``raise_for_status=False``.
     """
 
     def flow(self, request: Request) -> Generator[Request, Response, None]:
@@ -47,7 +52,7 @@ class Auth(Protocol):
 class AsyncAuth(Protocol):
     """Adds credentials to the requests of an asynchronous client.
 
-    It is like `Auth`, but the flow cannot wait for anything. The client therefore
+    It is like `Auth`, but the flow cannot wait for anything. As there, the client
     reads the body of an error response before the flow gets it. The body of any
     other response has not been read, and neither has that of an error which the
     caller streams, with ``stream=True`` and ``raise_for_status=False``. The

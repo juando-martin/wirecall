@@ -25,6 +25,9 @@ sent:
    assert len(transport.requests) == 2
    assert len(clock.sleeps) == 1
 
+Rate limits apply with a mock transport too. Use ``fake_clock()`` so that tests do not
+wait, or turn the client's limit off with ``request_rate_limit=None``.
+
 `wirecall.testing.AsyncMockTransport` does the same for an :doc:`asynchronous client
 <async>`.
 

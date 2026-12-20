@@ -53,8 +53,9 @@ body. The return type says how to read the response.
 - **Pagination.** Loop over a long list, and each page is requested when it is needed.
 - **Streams and files.** Lines, JSON lines, server-sent events and bytes are available as they arrive.
   Uploads are not read into memory.
-- **Retries and deadlines.** Retries are off by default. When they are on, a request
-  is repeated only if that is safe, and a deadline can limit the whole call.
+- **Retries, rate limits and deadlines.** Retries are off by default. When they are on, a
+  request is repeated only if that is safe. A rate limit makes requests wait in place of being
+  refused with 429, and a deadline can limit the whole call.
 - **Safe defaults.** Calls time out, known secrets are hidden in logs, and
   credentials are sent only to the origin of the API.
 - **Sync and async.** An async client has the same decorators, options and models, and

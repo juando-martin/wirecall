@@ -12,6 +12,7 @@ WirecallError
 │   ├── RequestTimeout
 │   │   └── PoolTimeout         no free connection in the pool
 │   └── DeadlineExceeded
+├── RateLimitExceeded       a request would wait longer than max_wait for a RateLimit; not sent
 ├── HTTPError               4xx, 5xx or an unfollowed 3xx; has .response
 │   ├── ClientError         BadRequest, Unauthorized, Forbidden, NotFound, Conflict,
 │   │                       UnprocessableEntity, TooManyRequests
@@ -44,7 +45,7 @@ class PetStore(Client):
 
 ## Logging and redaction
 
-The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see [Requests, responses and transport](sending.md#requests-responses-and-transport)).
+The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. A wait for a [rate limit](rate-limiting.md) adds a DEBUG line, and a pause after a 429 an INFO line. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see [Requests, responses and transport](sending.md#requests-responses-and-transport)).
 
 In logs and exception messages these values become `***`: anything set by auth, parameters marked `secret=True`, the `Authorization`, `Cookie` and `Set-Cookie` headers, user info in the URL, and query parameters with well-known secret names such as `api_key`, `token` and `signature`.
 
@@ -66,6 +67,7 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 | `timeout`, `deadline` | yes | yes | yes | yes | yes |
 | `headers` | merged | merged | merged | merged | merged |
 | `retry` | yes | yes | yes | yes | yes |
+| `request_rate_limit` | — | added | added | replaces the class | yes |
 | `auth` | yes | yes | — | yes | — |
 | `raise_for_status` | — | yes | — | — | — |
 | `query`, `json`, `pagination`, `follow_redirects`, `none_on`, `idempotency_key` | — | yes | — | — | — |
@@ -75,4 +77,4 @@ A timeout limits each wait, not the whole call: with retries and a slow server, 
 | `base_url` | — | yes | — | yes | yes |
 | `converter`, `errors` | — | — | — | — | yes |
 
-The leftmost value wins. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. There is one exception: `auth=None` and `retry=None` on a decorator always win, so `with_options()` neither adds credentials to such an endpoint nor turns its retries back on. The `base_url` of an endpoint is for APIs with several servers. It counts only while the client uses the `base_url` of its class, so that a client for a test server never reaches the real one.
+The leftmost value wins, except for `request_rate_limit`: the limits of the decorator, the service and the client [add up](rate-limiting.md#declaring-a-limit), and `None` on the decorator takes them all away. Headers are merged by name, and a `None` value removes a header set at a less specific level. A `Header[...]` parameter overrides every level. There is one exception: `auth=None` and `retry=None` on a decorator always win, so `with_options()` neither adds credentials to such an endpoint nor turns its retries back on. The `base_url` of an endpoint is for APIs with several servers. It counts only while the client uses the `base_url` of its class, so that a client for a test server never reaches the real one.
