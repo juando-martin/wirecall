@@ -223,7 +223,7 @@ A value of an open enum only suggests a model, because another model may get the
 day. If that model does not fit, the required keys decide, and then the number of known keys. Lists
 of different models become one list of a union, or the first list would accept everything.
 
-## Later
+## Polling
 
-Polling needs a new helper in wirecall, and definitions do not describe it.
+Polling is done with [`wait_until()`](waiters.md) around a generated endpoint. Definitions do not say which status is final, so the generator writes nothing for it.
 

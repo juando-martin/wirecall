@@ -47,7 +47,7 @@ class PetStore(Client):
 
 ## Logging and redaction
 
-The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. A wait for a [rate limit](rate-limiting.md) adds a DEBUG line, and a pause after a 429 an INFO line. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see [Requests, responses and transport](sending.md#requests-responses-and-transport)).
+The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. A wait for a [rate limit](rate-limiting.md) adds a DEBUG line, and a pause after a 429 an INFO line. `wait_until()` adds a DEBUG line for each sleep. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see [Requests, responses and transport](sending.md#requests-responses-and-transport)).
 
 In logs and exception messages these values become `***`: anything set by auth, parameters marked `secret=True`, the `Authorization`, `Cookie` and `Set-Cookie` headers, user info in the URL, and query parameters with well-known secret names such as `api_key`, `token` and `signature`.
 
