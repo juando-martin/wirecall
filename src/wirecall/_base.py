@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import inspect
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from types import MappingProxyType
 from typing import (
@@ -45,7 +45,7 @@ from ._endpoint import (
     make_wrapper,
     resolve_hints,
 )
-from ._errors import HTTPError, default_error
+from ._errors import HTTPError, default_error, read_problem
 from ._headers import Headers
 from ._markers import RequestBuilder, check_segments
 from ._messages import (
@@ -56,6 +56,7 @@ from ._messages import (
     Timeout,
     origin_of,
 )
+from ._middleware import Middleware, check_middleware
 from ._pages import Source
 from ._rate import RateCount, RateCounts, RateLimits, as_limits
 from ._readers import (
@@ -102,6 +103,7 @@ _CLIENT_NAMES = _SERVICE_NAMES | {
     "errors",
     "max_line_length",
     "max_response_size",
+    "middleware",
     "request",
     "resend_body_to",
     "send",
@@ -174,6 +176,12 @@ class BaseService:
         super().__init_subclass__(**kwargs)
         if path is not None:
             cls._path = check_path(path)
+        own = vars(cls).get("middleware")
+        if isinstance(own, (tuple, list, Middleware)) and not hasattr(cls, "base_url"):
+            raise TypeError(
+                f"{cls.__name__}: a service has no middleware of its own; give it to "
+                f"the client, and use request.endpoint to tell endpoints apart"
+            )
         _check_names(cls)
         _adopt_endpoints(cls)
 
@@ -255,12 +263,44 @@ def _tree(
         yield from _tree(child, join_path(prefix, child._path), (*above, cls))
 
 
+def _check_errors(cls: type) -> bool:
+    """Check the keys of ``errors``; tell whether any is a problem type.
+
+    Raises:
+        TypeError: A key is neither a status nor a problem type, or a value is not
+            an `HTTPError` class.
+    """
+    errors = getattr(cls, "errors", {})
+    has_types = False
+    for key, kind in errors.items():
+        if isinstance(key, str) and not isinstance(key, bool):
+            if not key or key == "about:blank":
+                raise TypeError(
+                    f"{cls.__name__}.errors has the key {key!r}; a problem type must "
+                    f"be a URI other than 'about:blank', which means only the status"
+                )
+            has_types = True
+        elif not (isinstance(key, int) and not isinstance(key, bool)) or not (
+            300 <= key <= 599
+        ):
+            raise TypeError(
+                f"{cls.__name__}.errors has the key {key!r}; use a status from 300 "
+                f"to 599 or the type of a problem"
+            )
+        if not (isinstance(kind, type) and issubclass(kind, HTTPError)):
+            raise TypeError(
+                f"{cls.__name__}.errors[{key!r}] must be a subclass of HTTPError"
+            )
+    return has_types
+
+
 class BaseClient(BaseService):
     """What `Client` and `AsyncClient` share."""
 
     base_url: str = ""
     converter: ConverterProtocol = Converter()
-    errors: Mapping[int, type[HTTPError]] = {}
+    errors: Mapping[Union[int, str], type[HTTPError]] = {}
+    middleware: Sequence[Middleware] = ()
     timeout: Union[Timeout, Unset] = (5.0, 30.0)
     deadline: Union[float, None, Unset] = None
     retry: Union[Retry, None, Unset] = None
@@ -274,6 +314,7 @@ class BaseClient(BaseService):
 
     _reserved = _CLIENT_NAMES
     _plans: ClassVar[dict[Any, Plan]] = {}
+    _problem_keys: ClassVar[bool] = False
     _unchecked: ClassVar[list[type[BaseService]]] = []
 
     def __init_subclass__(cls, *, path: Optional[str] = None, **kwargs: Any) -> None:
@@ -282,6 +323,9 @@ class BaseClient(BaseService):
         super().__init_subclass__(**kwargs)
         cls._plans = {}
         cls._unchecked = []
+        cls._problem_keys = _check_errors(cls)
+        if "middleware" in vars(cls):
+            cls.middleware = check_middleware(vars(cls)["middleware"])
         if getattr(cls, "__parameters__", ()):
             return
         for owner, prefix in _tree(cls, ""):
@@ -362,6 +406,7 @@ class BaseClient(BaseService):
             for origin in self.resend_body_to:
                 check_origin(origin)
         self._overrides: dict[str, Any] = {}
+        self.middleware = check_middleware(self.middleware)
         as_limits(self.request_rate_limit)
         self._rate_counts = RateCounts()
 
@@ -379,6 +424,9 @@ class BaseClient(BaseService):
         )
         copy.client = copy
         copy._owns_transport = False
+        middleware = given.pop("middleware", UNSET)
+        if middleware is not UNSET:
+            copy.middleware = check_middleware(middleware)
         copy._overrides = {
             **self._overrides,
             **{name: value for name, value in given.items() if value is not UNSET},
@@ -392,7 +440,13 @@ class BaseClient(BaseService):
 
     def _error(self, response: BaseResponse) -> HTTPError:
         """Return the exception for an error status."""
-        kind = self.errors.get(response.status_code)
+        kind = None
+        if self._problem_keys:
+            problem = read_problem(response)
+            if problem is not None:
+                kind = self.errors.get(problem.type)
+        if kind is None:
+            kind = self.errors.get(response.status_code)
         return kind(response) if kind is not None else default_error(response)
 
     # -- building -------------------------------------------------------------
@@ -536,6 +590,7 @@ class BaseClient(BaseService):
             ),
             cut_errors=options.get("raise_for_status", True),
             rates=self._rates(options, owner),
+            middleware=tuple(self.middleware),
         )
 
     def _rates(

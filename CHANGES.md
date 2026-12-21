@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Problem details: `error.problem` reads an error body of the media type `application/problem+json`
+  (RFC 9457) into a `Problem`, with `type`, `title`, `status`, `detail`, `instance` and
+  `extensions`. `errors` on a client takes problem types as keys, before statuses.
+- `errors` on a client is checked when the class is created: its keys must be statuses from 300
+  to 599 or problem types, and its values `HTTPError` classes.
+- Middleware: subclasses of `Middleware` wrap every call of a client, for sync and async clients
+  alike. `call()` is a generator around the retries, redirects and auth of one call, and may change
+  the request before it is signed; `exchange()` hears each message exchanged with the transport,
+  with copies of the request and of the headers of the response. Set `middleware` on the client
+  class, the constructor or `with_options()`.
+- Query models: a model in `Query[...]` (a dataclass, an attrs class, a pydantic model or a
+  `TypedDict`) sends each field as a query parameter, without naming a style. Fields may carry a
+  `QueryParam` with a name, a list style and `secret=True`, which used to be ignored, so a secret
+  field was sent under its Python name and shown in logs. The default `style` of `QueryParam` is
+  now `None`: `"flat"` for a model and `"repeat"` for anything else.
+- Two parameters of an endpoint that would send one query name are an error when the class is
+  created.
+- A JSON body nested deeper than Python can follow is a `DecodeError` in `parse()` and
+  `response.json()`, and `None` in `error.data`, `error.body` and `error.message`. Before, it
+  raised `RecursionError`, also in place of the `HTTPError` of an error response.
 - Async clients: `RefreshingAuth` runs token functions that block in threads of their own, at most
   64 per event loop, not in those that anyio shares. A `save` that waits for work of the loop could
   otherwise take every shared thread while that work needed one, and both would wait for ever.

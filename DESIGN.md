@@ -37,6 +37,7 @@ This is how version 0.6.0 works, and why.
 | [Method bodies](design/implemented/bodies.md) | Stubs, generators and plain methods |
 | [Generators or plain methods?](design/implemented/generators.md) | The comparison that kept generators |
 | [Sending](design/implemented/sending.md) | Transport, redirects, authentication and retries |
+| [Middleware](design/implemented/middleware.md) | `call()` around every call and `exchange()` for each message, for sync and async clients |
 | [OAuth2 helpers](design/implemented/oauth2.md) | Tokens with client credentials or a refresh token, renewal before expiry, and saving a replaced refresh token |
 | [Webhooks](design/implemented/webhooks.md) | `read_webhook()`: checking the signature of a webhook and reading its body; generated `webhooks.py` |
 | [Waiters](design/implemented/waiters.md) | `wait_until()`: calling until a condition holds, with an interval, a deadline and `Retry-After` |
@@ -54,7 +55,8 @@ This is how version 0.6.0 works, and why.
 | Document | Status |
 | --- | --- |
 | [Roadmap](design/proposed/roadmap.md) | Everything that may come, in order |
-| [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried |
+| [Problem details, middleware and query models](design/proposed/problems-middleware-queries.md) | Designed for 0.7.0, under review |
+| [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried, not reviewed |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is
 deleted.

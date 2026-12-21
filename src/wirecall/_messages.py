@@ -26,6 +26,7 @@ from ._clock import Clock, Deadline, get_clock
 from ._content import BodyContent, Content, as_content
 from ._core import run
 from ._errors import (
+    UNREAD,
     BodyNotReplayable,
     DeadlineExceeded,
     DecodeError,
@@ -230,6 +231,8 @@ class BodyReader:
     """
 
     _content: Optional[bytes]
+    _cut: bool
+    _problem: Any
     _closed: bool
     _finished: bool
     _deadline: Optional[Deadline]
@@ -317,8 +320,12 @@ class BodyReader:
             self._check_open()
             while (piece := await self._fetch_piece()) is not None:
                 # Only what is kept is copied.
-                data += piece[: ERROR_BODY_LIMIT - len(data)]
+                room = ERROR_BODY_LIMIT - len(data)
+                data += piece[:room]
                 if len(data) >= ERROR_BODY_LIMIT:
+                    # Whether more would come is not known; waiting to see could
+                    # hang, so the body counts as cut.
+                    self._cut = True
                     break
             self._content = bytes(data)
             self._finished = True
@@ -369,6 +376,8 @@ class BaseResponse(BodyReader):
         self._closed = False
         self._finished = False
         self._kept = False
+        self._cut = False
+        self._problem: Any = UNREAD
         self._deadline = self.request._deadline
         self._limits = Limits()
         self._parser: Optional[Callable[[BaseResponse, Any], Any]] = None
@@ -460,7 +469,8 @@ class BaseResponse(BodyReader):
         """
         try:
             return json.loads(self.content)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
+            # A body nested deeper than Python can follow is not usable JSON either.
             raise DecodeError(
                 f"{self.describe()}: the body is not JSON: {error}", self
             ) from error

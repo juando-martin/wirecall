@@ -24,6 +24,8 @@ Each row was checked against the code of Dec 21, 2026, most of them with a test.
 | OAuth2, Dec 21 | Terra, design and code reviews of the OAuth2 helpers |
 | Waiters, Dec 21 | Terra, code review of the waiters |
 | Fixes, Dec 21 | Terra and `/code-review`, reviews of the fixes for 0.6.0 |
+| Design 0.7.0, Dec 21 | Terra, design review of problem details, middleware and query models, 12 findings |
+| 0.7.0, Dec 22 | `/code-review` of each feature and Terra of the three together, reviews of the code for 0.7.0 |
 | Risks, Dec 21 | Six `/code-review` rounds and Terra, reviews of the fixes of three open risks after 0.6.0 |
 
 ## Open bugs
@@ -46,6 +48,8 @@ and memory for one huge piece of a body. One is left.
 
 | Area | Flagged | Kept because | Where |
 | --- | --- | --- | --- |
+| Query models | A converter that writes a marked field under its key and also copies it under another key sends the copy unmarked | The check catches a field that a converter renames or drops, which is what hooks do; copying a field on purpose defeats any check short of comparing every value (0.7.0, Dec 22) | [Parameters](implemented/parameters.md) |
+| Middleware | A `call()` that moves a request to another origin sends the query and the body there, secrets in the query included; only credentials and unsafe headers are held back, and `resend_body_to` does not apply | Middleware is the author's code, as a generator body is, and a generator that moves the URL follows the same rule; the middleware wrote the URL it sends (Design 0.7.0 and its `/code-review`, Dec 21) | [Middleware](implemented/middleware.md) |
 | Async | asyncio code that swallows a cancellation without `uncancel()` still counts as cancelled when it closes a response: the wait for the release is limited to 5 s, and an error of the close is logged, not raised | asyncio asks code that swallows a cancellation to call `uncancel()`; `task.cancelling()` is the only way to see a cancellation that was delivered once (Risks, Dec 21) | [Async](implemented/async.md) |
 | OAuth2, async | If 64 token functions each wait for a fetch of another `RefreshingAuth` through `anyio.from_thread.run()`, the inner fetches find no thread and all wait | The cap keeps one auth per signed-in user from starting thousands of threads; 64 nested fetches at once is far from usual use (Risks, Dec 21) | [Async](implemented/async.md) |
 | Lines | For UTF-16 and UTF-32 bodies, a line is copied from the decoded piece before its length is checked | The decoder has already turned the whole piece into text, so the copy at most doubles it, and only for wide charsets (Risks, Dec 21) | [Results](implemented/results.md) |
@@ -89,6 +93,10 @@ and memory for one huge piece of a body. One is left.
 ## Not bugs
 
 Findings that were checked and are wrong, or have no effect:
+
+- **0.7.0, Dec 22:**
+  - A problem body over 1 MiB that a transport gives already in memory is still parsed. It is
+    complete, not cut, so reading it is right; the limit is about what the client reads.
 
 - **Library, Dec 19:**
   - Discarding the rest of a body hides a passed deadline. The result is known by then; the

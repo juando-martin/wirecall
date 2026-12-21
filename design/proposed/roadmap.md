@@ -10,9 +10,9 @@ implemented.
 
 | | Feature | Shape it could take |
 | --- | --- | --- |
-| 1 | Standard error format | Parse `application/problem+json` (RFC 9457) into fields of `HTTPError` |
-| 2 | Middleware | Composable client-level hooks; until then, override `Client.send()` or wrap a `Transport` |
-| 3 | Query models | A dataclass marked `Query[...]` expands into parameters |
+| 1 | Standard error format | Parse `application/problem+json` (RFC 9457) into fields of `HTTPError`. See [problems-middleware-queries.md](problems-middleware-queries.md) |
+| 2 | Middleware | Composable client-level hooks; until then, override `Client.send()` or wrap a `Transport`. Same proposal |
+| 3 | Query models | A dataclass marked `Query[...]` expands into parameters; mostly there already with `style="flat"`. Same proposal |
 | 4 | Example responses | Examples declared on an endpoint, which `MockTransport` returns without setup |
 | 5 | Bound service paths | `api.users(5).orders`, where the service keeps `user_id` for all its endpoints |
 | 6 | Async endpoints with logic | An object that sends, in an ordinary `async def` body. See [async-call.md](async-call.md); the waiters already cover the most common case, polling |

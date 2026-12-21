@@ -56,6 +56,7 @@ from ._errors import (
     NotFound,
     PageError,
     PoolTimeout,
+    Problem,
     RateLimitExceeded,
     RedirectError,
     RequestTimeout,
@@ -95,6 +96,7 @@ from ._markers import (
     Upload,
 )
 from ._messages import AsyncResponse, BaseResponse, Request, Response, Timeout
+from ._middleware import Exchange, Middleware
 from ._oauth2 import ClientCredentials, RefreshToken, Token
 from ._pages import (
     AsyncPaginated,
@@ -183,6 +185,7 @@ __all__ = [
     "EndpointOptions",
     "ErrorModels",
     "Event",
+    "Exchange",
     "File",
     "FileParam",
     "FilePart",
@@ -199,6 +202,7 @@ __all__ = [
     "JsonObject",
     "Lines",
     "LinkPages",
+    "Middleware",
     "MultiAuth",
     "NotFound",
     "NumberPages",
@@ -210,6 +214,7 @@ __all__ = [
     "ParamMarker",
     "PathParam",
     "PoolTimeout",
+    "Problem",
     "RateLimit",
     "RateLimitExceeded",
     "RateLimits",

@@ -18,8 +18,16 @@ from urllib.parse import quote
 from ._content import BodyContent, Content, FileWindow, as_content, is_file, is_raw
 from ._converter import ConverterProtocol
 from ._headers import Headers
-from ._sentinels import UNSET
-from ._types import is_simple, members, strip, type_name, without_none
+from ._sentinels import UNSET, Unset
+from ._types import (
+    is_simple,
+    is_union,
+    members,
+    metadata,
+    strip,
+    type_name,
+    without_none,
+)
 from .backends import encode_form, multipart_stream
 
 T = TypeVar("T")
@@ -357,6 +365,218 @@ def _check_styled(
         check(param.type)
 
 
+_FIELD_STYLES = ("repeat", "csv", "pipe", "space")
+
+
+@dataclass(frozen=True)
+class QueryField:
+    """A field of a query model that carries a `QueryParam`.
+
+    Attributes:
+        attribute: The Python name of the field.
+        key: The key that the converter writes for it.
+        name: The name to send.
+        style: How to send a list.
+        secret: Whether to hide the value.
+    """
+
+    attribute: str
+    key: str
+    name: str
+    style: str
+    secret: bool
+
+
+def is_query_model(tp: Any) -> bool:
+    """Tell whether a type is a model whose fields can each be a parameter.
+
+    A pydantic ``RootModel`` is one value, not fields, so it is not one.
+    """
+    import dataclasses
+
+    from ._fields import is_pydantic
+
+    kinds = [strip(m) for m in members(without_none(tp))]
+    kinds = [m for m in kinds if m is not Unset]
+    if len(kinds) != 1:
+        return False
+    cls = typing.get_origin(kinds[0]) or kinds[0]
+    if not isinstance(cls, type):
+        return False
+    if is_pydantic(cls):
+        return not getattr(cls, "__pydantic_root_model__", False)
+    return (
+        dataclasses.is_dataclass(cls)
+        or hasattr(cls, "__attrs_attrs__")
+        or typing.is_typeddict(cls)
+    )
+
+
+def _model_of(tp: Any) -> Any:
+    """Return the model in an optional type."""
+    kinds = [strip(m) for m in members(without_none(tp))]
+    return next(m for m in kinds if m is not Unset)
+
+
+def _extras(hint: Any) -> list[Any]:
+    """Return the ``Annotated`` extras of a hint, also inside unions and wrappers.
+
+    ``Optional[Annotated[str, QueryParam()]]`` and
+    ``NotRequired[Annotated[str, QueryParam()]]`` carry them deeper than the outside.
+    """
+    from ._fields import bare_key_type
+
+    found: list[Any] = []
+    stack = [hint]
+    while stack:
+        tp = stack.pop()
+        found.extend(metadata(tp))
+        bare = bare_key_type(tp)
+        if bare is not tp:
+            stack.append(bare)
+            continue
+        inner = strip(tp)
+        if inner is not tp:
+            stack.append(inner)
+            continue
+        if is_union(tp):
+            stack.extend(typing.get_args(tp))
+    return found
+
+
+def _pydantic_key(name: str, info: Any) -> str:
+    """Return the key that pydantic writes for a field, with ``by_alias``."""
+    return info.serialization_alias or info.alias or name
+
+
+def _raw_fields(
+    model: Any, converter: ConverterProtocol
+) -> list[tuple[str, str, list[Any]]]:
+    """Return the Python name, the key and the extras of each field of a model.
+
+    Raises:
+        TypeError: The model cannot be described without a hook.
+    """
+    from ._fields import build_model, is_pydantic
+
+    cls = typing.get_origin(model) or model
+    if is_pydantic(cls):
+        return [
+            (
+                name,
+                _pydantic_key(name, info),
+                [*info.metadata, *_extras(info.annotation)],
+            )
+            for name, info in cls.model_fields.items()
+        ]
+    if typing.is_typeddict(cls):
+        hints = typing.get_type_hints(cls, include_extras=True)
+        return [(key, key, _extras(hint)) for key, hint in hints.items()]
+    wire_name = getattr(converter, "wire_name", lambda name: name)
+    return [
+        (item.name, item.key, _extras(item.type))
+        for item in build_model(model, wire_name).fields
+    ]
+
+
+def _declares_markers(cls: type) -> bool:
+    """Tell from the annotations alone whether a field carries a marker."""
+    try:
+        hints = typing.get_type_hints(cls, include_extras=True)
+    except Exception:
+        return False
+    fields = getattr(cls, "model_fields", {})
+    extras = [extra for hint in hints.values() for extra in _extras(hint)]
+    extras += [extra for info in fields.values() for extra in info.metadata]
+    return any(isinstance(extra, ParamMarker) for extra in extras)
+
+
+def query_fields(tp: Any, converter: ConverterProtocol) -> dict[str, QueryField]:
+    """Return the fields of a query model that carry a `QueryParam`, by key.
+
+    A model that the converter writes with a hook of the author, or that cannot
+    be described without one, has none.
+
+    Raises:
+        TypeError: A field has a marker of another place or a nested style, or
+            a model with such a hook has markers, which the hook may lose.
+    """
+    model = _model_of(tp)
+    cls = typing.get_origin(model) or model
+    if _has_own_hook(converter, cls):
+        if _declares_markers(cls):
+            raise TypeError(
+                f"{cls.__name__} has an unstructure hook of its own, which may "
+                f"rename or drop the fields that carry a QueryParam; remove the "
+                f"markers or the hook"
+            )
+        return {}
+    try:
+        found = _raw_fields(model, converter)
+    except TypeError:
+        if _declares_markers(cls):
+            raise
+        return {}
+    fields: dict[str, QueryField] = {}
+    for attribute, key, extras in found:
+        for extra in extras:
+            if isinstance(extra, QueryParam):
+                style = extra.style or "repeat"
+                if style not in _FIELD_STYLES:
+                    raise TypeError(
+                        f"the field {attribute!r} of {cls.__name__} has the style "
+                        f"{style!r}; a field of a query model takes "
+                        f"{', '.join(map(repr, _FIELD_STYLES))}"
+                    )
+                fields[key] = QueryField(
+                    attribute, key, extra.name or key, style, extra.secret
+                )
+            elif isinstance(extra, ParamMarker):
+                raise TypeError(
+                    f"the field {attribute!r} of {cls.__name__} has a "
+                    f"{type(extra).__name__}; a query model takes only QueryParam"
+                )
+    return fields
+
+
+def query_keys(tp: Any, converter: ConverterProtocol) -> list[str]:
+    """Return the names that a flat query model sends, or none if unknown."""
+    model = _model_of(tp)
+    cls = typing.get_origin(model) or model
+    if _has_own_hook(converter, cls):
+        return []
+    try:
+        found = _raw_fields(model, converter)
+    except TypeError:
+        return []
+    fields = query_fields(tp, converter)
+    return [fields[key].name if key in fields else key for _, key, _ in found]
+
+
+def _is_empty(value: Any) -> bool:
+    """Tell whether a value of a field sends nothing."""
+    if value is None or value is UNSET:
+        return True
+    return isinstance(value, (list, tuple, set, frozenset, dict)) and not value
+
+
+def _field_value(value: Any, field: QueryField) -> Any:
+    """Return the value of a field of a model, or of a key of a ``TypedDict``."""
+    if isinstance(value, Mapping):
+        return value.get(field.attribute)
+    return getattr(value, field.attribute, None)
+
+
+def _has_own_hook(converter: ConverterProtocol, cls: Any) -> bool:
+    """Tell whether the converter writes a class with a hook of the author."""
+    hooks = getattr(converter, "_unstructure_hooks", None)
+    if hooks is None:
+        return False
+    from ._converter import _is_hook_for
+
+    return _is_hook_for(cls, hooks) is not None
+
+
 def _styled(
     request: RequestBuilder, name: str, value: Any, style: str
 ) -> list[tuple[str, str]]:
@@ -486,26 +706,103 @@ class QueryParam(ParamMarker):
             ``name[key]=value``, at any depth, and lists as ``name[]=value``.
             ``"flat"`` sends each key of an object as a parameter of its own.
             ``"json"`` sends the value as JSON, and ``"mixed"`` does so only for
-            objects and for lists that contain some.
+            objects and for lists that contain some. ``None``, the default, is
+            ``"flat"`` for a model (a dataclass, an attrs class, a pydantic model
+            or a ``TypedDict``) and ``"repeat"`` for anything else.
         secret: Whether to hide the value in logs and errors.
+
+    The fields of a model sent ``"flat"`` may carry a ``QueryParam`` of their own,
+    in ``Annotated``, with a name, a list style and ``secret``.
     """
 
     name: Optional[str] = None
-    style: QueryStyle = "repeat"
+    style: Optional[QueryStyle] = None
     secret: bool = False
 
     def __post_init__(self) -> None:
-        _check_style(self.style)
+        if self.style is not None:
+            _check_style(self.style)
+
+    def style_for(self, tp: Any, converter: ConverterProtocol) -> str:
+        """Return the style that a parameter of a type is sent in.
+
+        A model that the converter writes as one value, with a hook, is one value.
+        """
+        if self.style is not None:
+            return self.style
+        if not is_query_model(tp) or _has_own_hook(converter, _model_of(tp)):
+            return "repeat"
+        return "flat"
 
     def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
-        """Reject types that cannot be sent in this style."""
-        _check_styled(param, converter, "query", self.style)
+        """Reject types that cannot be sent in this style, and wrong field markers."""
+        style = self.style_for(param.type, converter)
+        _check_styled(param, converter, "query", style)
+        if is_query_model(param.type):
+            fields = query_fields(param.type, converter)
+            if fields and style != "flat":
+                raise TypeError(
+                    f"the parameter {param.name!r} has the style {style!r}, but "
+                    f"fields of its model carry a QueryParam, which only 'flat' "
+                    f"uses; mark the whole parameter secret=True instead"
+                )
+
+    def query_names(self, param: ParamInfo, converter: ConverterProtocol) -> list[str]:
+        """Return the names that the parameter may send, if they are known."""
+        style = self.style_for(param.type, converter)
+        if style == "deep":
+            # It sends name[key], whose keys are not known here.
+            return []
+        if style != "flat":
+            return [self.name or param.wire_name]
+        if not is_query_model(param.type):
+            return []
+        return query_keys(param.type, converter)
 
     def apply(self, request: RequestBuilder, value: Any) -> None:
         """Add the value, or nothing for ``None`` and an empty list."""
         name = self.name or request.param.wire_name
-        for key, text in _styled(request, name, value, self.style):
+        style = self.style_for(request.param.type, request.converter)
+        if style == "flat" and is_query_model(request.param.type):
+            fields = query_fields(request.param.type, request.converter)
+            if fields:
+                self._apply_fields(request, name, value, fields)
+                return
+        for key, text in _styled(request, name, value, style):
             request.add_query(key, text, secret=self.secret)
+
+    def _apply_fields(
+        self,
+        request: RequestBuilder,
+        name: str,
+        value: Any,
+        fields: dict[str, QueryField],
+    ) -> None:
+        """Send a flat model whose fields carry markers."""
+        pairs = _styled(request, name, value, "flat")
+        seen = {key for key, _ in pairs}
+        for marked in fields.values():
+            if marked.key not in seen and not _is_empty(_field_value(value, marked)):
+                # The converter wrote the field under another key: its marker,
+                # maybe secret=True, would be lost.
+                raise TypeError(
+                    f"the field {marked.attribute!r} of the parameter "
+                    f"{request.param.name!r} was not written under the key "
+                    f"{marked.key!r}, so its QueryParam cannot apply"
+                )
+        texts: dict[str, list[str]] = {}
+        for key, text in pairs:
+            texts.setdefault(key, []).append(text)
+        for key, items in texts.items():
+            found = fields.get(key)
+            if found is None:
+                for text in items:
+                    request.add_query(key, text, secret=self.secret)
+                continue
+            if found.style in _JOINERS:
+                items = [_JOINERS[found.style].join(items)]
+            for text in items:
+                request.add_query(found.name, text, secret=self.secret or found.secret)
 
 
 @dataclass(frozen=True)

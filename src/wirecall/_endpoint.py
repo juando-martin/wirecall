@@ -747,6 +747,19 @@ def _check_placeholders(
         )
 
 
+def _check_query_names(
+    parameters: list[tuple[ParamInfo, ParamMarker]], converter: ConverterProtocol
+) -> None:
+    """Raise if two parameters, or fields of query models, send one name."""
+    from ._markers import QueryParam
+
+    names: list[str] = []
+    for info, marker in parameters:
+        if isinstance(marker, QueryParam):
+            names.extend(marker.query_names(info, converter))
+    _check_once(names, "send the query parameter")
+
+
 def _check_once(names: list[str], what: str) -> None:
     """Raise if two parameters have the same name in the request."""
     for name in names:
@@ -1010,6 +1023,7 @@ def make_plan(
     try:
         for info, marker in spec.parameters:
             marker.check(info, converter)
+        _check_query_names(spec.parameters, converter)
         if not spec.generator:
             check_reader(spec.reader, converter)
         check_error_models(declaration.options.get("error_models", {}), converter)

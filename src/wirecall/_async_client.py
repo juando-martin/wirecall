@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional, TypeVar, Union, overload
 
 from ._auth import AsyncAuth
@@ -15,6 +15,7 @@ from ._endpoint import Declaration, Plan, is_idempotent
 from ._errors import HTTPError
 from ._lines import Decoder
 from ._messages import AsyncResponse, BaseResponse, Request, Timeout
+from ._middleware import Middleware
 from ._pages import AsyncPaginated
 from ._rate import RateLimits
 from ._readers import (
@@ -119,6 +120,8 @@ class AsyncClient(BaseClient, AsyncService):
         max_line_length: The longest line of a stream, in bytes.
         error_body_chars: How much of the body to show in the text of an
             `HTTPError`. Bodies can hold secrets, so the default is 0.
+        middleware: Code that wraps every call; see `Middleware`. It replaces
+            the tuple of the class.
 
     Attributes:
         converter: Converts models. Set it in the class.
@@ -148,6 +151,7 @@ class AsyncClient(BaseClient, AsyncService):
         max_response_size: Union[int, None, Unset] = UNSET,
         max_line_length: Union[int, None, Unset] = UNSET,
         error_body_chars: Union[int, Unset] = UNSET,
+        middleware: Union[Sequence[Middleware], Unset] = UNSET,
     ) -> None:
         given = {
             "timeout": timeout,
@@ -158,6 +162,7 @@ class AsyncClient(BaseClient, AsyncService):
             "max_response_size": max_response_size,
             "max_line_length": max_line_length,
             "error_body_chars": error_body_chars,
+            "middleware": middleware,
         }
         self._configure(base_url, auth, headers, given)
         if transport is not None and not hasattr(transport, "__aenter__"):
@@ -189,6 +194,7 @@ class AsyncClient(BaseClient, AsyncService):
         headers: Optional[HeaderValues] = None,
         retry: Union[Retry, None, Unset] = UNSET,
         auth: Union[AsyncAuth, None, Unset] = UNSET,
+        middleware: Union[Sequence[Middleware], Unset] = UNSET,
     ) -> AsyncClientT:
         """Return a copy of the client with other settings.
 
@@ -202,8 +208,16 @@ class AsyncClient(BaseClient, AsyncService):
             headers: Headers to add to every request.
             retry: The retry policy, or ``None`` for none.
             auth: The credentials, or ``None`` for none.
+            middleware: The middleware of the copy, which replaces the tuple of
+                the client; ``(*client.middleware, extra)`` adds one.
         """
-        given = {"timeout": timeout, "deadline": deadline, "retry": retry, "auth": auth}
+        given = {
+            "timeout": timeout,
+            "deadline": deadline,
+            "retry": retry,
+            "auth": auth,
+            "middleware": middleware,
+        }
         return self._copy(headers, given)
 
     # -- sending --------------------------------------------------------------
@@ -228,7 +242,12 @@ class AsyncClient(BaseClient, AsyncService):
         if settings is None:
             settings = self._settings({}, None, is_idempotent(request.method))
             request = self._completed(request)
-        sender = Sender(AsyncOperations(self.transport), settings, stream)
+        sender = Sender(
+            AsyncOperations(self.transport),
+            settings,
+            stream,
+            bind=lambda response: self._bind(response, request),
+        )
         response = await sender.send(request)
         self._bind(response, request)
         return response

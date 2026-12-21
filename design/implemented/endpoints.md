@@ -194,7 +194,7 @@ The path may also be an absolute URL, to follow a “next page” link from a re
 
 ## One place for every send
 
-Every request passes through `Client.send(request, *, stream) -> Response`, which covers auth, retries and redirects. A subclass can override it for tracing or metrics, once per send. To observe each attempt instead, wrap the `Transport`.
+Every request passes through `Client.send(request, *, stream) -> Response`, which covers auth, retries and redirects. [Middleware](middleware.md) is the way to add tracing, metrics or headers to it, written once for sync and async clients; `exchange()` observes each attempt. A subclass can also override `send()`, once per kind of client.
 
 `request.endpoint` says which endpoint a request comes from, so metrics can be grouped by `Pets.get` or `/pet/{pet_id}` rather than by thousands of distinct URLs:
 

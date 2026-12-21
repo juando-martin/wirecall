@@ -14,7 +14,7 @@ The HTTP method plays no part, so a ``POST`` with only simple parameters sends a
 query string.
 
 .. setup
-   from dataclasses import dataclass
+   from dataclasses import dataclass, field
    from typing import Annotated, List, Optional, Union
    from pathlib import Path
    from wirecall import *
@@ -67,11 +67,37 @@ A value marked ``secret=True`` is hidden in logs and error messages. A path valu
 that is empty or contains a ``..`` segment raises a `ValueError`, because it could
 reach another endpoint.
 
+Query models
+------------
+
+A model in ``Query[...]`` sends each of its fields as a query parameter. It suits
+searches with many options. A field may carry a `wirecall.QueryParam` of its own, with
+the name that the API uses, a style for lists and ``secret=True``; ``None`` fields are
+left out:
+
+.. code-block:: python
+
+   @dataclass
+   class Filters:
+       status: Optional[str] = None
+       tags: Annotated[List[str], QueryParam(style="csv")] = field(default_factory=list)
+       token: Annotated[Optional[str], QueryParam("apiToken", secret=True)] = None
+
+   class Shop(Client):
+       @GET("/pets")
+       def pets(self, filters: Query[Filters]) -> bytes: ...
+
+   url = build_request(Shop("https://api.example.com").pets, Filters(tags=["a", "b"])).url
+   assert url.endswith("/pets?tags=a%2Cb")  # tags=a,b
+
+Dataclasses, attrs classes, pydantic models and ``TypedDict`` all work. Two parameters
+that would send one name are an error when the class is created.
+
 Nested values
 -------------
 
-There is no standard way to put an object into a query string or a form, so the marker
-has to name the ``style`` of the API:
+There is no standard way to put a nested object into a query string or a form, so the
+marker has to name the ``style`` of the API:
 
 .. code-block:: python
 

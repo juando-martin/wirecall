@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Optional
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 if TYPE_CHECKING:
     from ._messages import BaseResponse
@@ -171,6 +174,81 @@ class BodyNotReplayable(WirecallError):
 
 _MESSAGE_KEYS = ("message", "error_description", "detail", "error", "title")
 
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+#: The mark of a response whose problem has not been read yet.
+UNREAD: Any = object()
+
+_PROBLEM_MEMBERS = {
+    "type": str,
+    "title": str,
+    "status": int,
+    "detail": str,
+    "instance": str,
+}
+
+
+@dataclass(frozen=True)
+class Problem:
+    """The details of an error, in the format of RFC 9457.
+
+    A server sends them with the media type ``application/problem+json``.
+    `HTTPError.problem` reads them.
+
+    Attributes:
+        type: A URI that names the kind of problem, as the server wrote it.
+            ``"about:blank"`` means that the status says it all.
+        title: A short summary of the kind of problem.
+        status: The status that the server meant, which may differ from the
+            status of the response if a proxy changed it.
+        detail: What went wrong in this case.
+        instance: A URI that names this occurrence.
+        extensions: The other members of the body, as decoded JSON. For typed
+            ones, name a model in ``error_models`` and use `HTTPError.body`.
+    """
+
+    type: str = "about:blank"
+    title: Optional[str] = None
+    status: Optional[int] = None
+    detail: Optional[str] = None
+    instance: Optional[str] = None
+    extensions: Mapping[str, Any] = field(default_factory=dict, hash=False)
+
+
+def is_problem(response: BaseResponse) -> bool:
+    """Tell whether a response says that its body is a problem."""
+    media_type = response.headers.get("content-type", "")
+    return media_type.split(";")[0].strip().lower() == PROBLEM_MEDIA_TYPE
+
+
+def read_problem(response: BaseResponse) -> Optional[Problem]:
+    """Return the problem of an error response, or ``None``.
+
+    The body has been read. A body that is not a problem, that was cut at the
+    limit of error bodies, or that is not a JSON object gives ``None``. The
+    result is kept on the response, so the body is parsed once.
+    """
+    if response._problem is not UNREAD:
+        return cast(Optional[Problem], response._problem)
+    problem = None
+    if is_problem(response) and not response._cut:
+        try:
+            data = json.loads(response.content)
+        except (ValueError, RecursionError, WirecallError):
+            data = None
+        if isinstance(data, dict):
+            known: dict[str, Any] = {}
+            for key, kind in _PROBLEM_MEMBERS.items():
+                value = data.get(key)
+                # RFC 9457 3.1: a member of the wrong type is ignored. A bool is
+                # an int in Python, but not in JSON.
+                if isinstance(value, kind) and not isinstance(value, bool):
+                    known[key] = value
+            others = {k: v for k, v in data.items() if k not in _PROBLEM_MEMBERS}
+            problem = Problem(**known, extensions=MappingProxyType(others))
+    response._problem = problem
+    return problem
+
 
 class HTTPError(WirecallError):
     """The server answered with an error status, or an unfollowed redirect.
@@ -200,7 +278,7 @@ class HTTPError(WirecallError):
         """The decoded JSON body, or ``None`` if it is not JSON."""
         try:
             return json.loads(self.response.content)
-        except (ValueError, WirecallError):
+        except (ValueError, RecursionError, WirecallError):
             return None
 
     @property
@@ -210,6 +288,15 @@ class HTTPError(WirecallError):
         It is ``None`` if there is no model for it, or if the body does not fit.
         """
         return self.response._error_body()
+
+    @property
+    def problem(self) -> Optional[Problem]:
+        """The details of the error, if the server sent them as RFC 9457 says.
+
+        They are read only from a body of the media type
+        ``application/problem+json``; otherwise this is ``None``.
+        """
+        return read_problem(self.response)
 
     @property
     def message(self) -> Optional[str]:

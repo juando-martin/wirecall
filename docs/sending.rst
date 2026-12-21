@@ -8,6 +8,12 @@ Authentication, retries and errors
    mock.on("POST", "/login", json="token").on("GET", "/me", json={"name": "Ana"})
    mock.on("POST", "/orders").on("GET", "/teapot", status=418, json={"message": "short and stout"})
    mock.on("GET", "/exports/7", json={"status": "failed", "reason": "too big"})
+   mock.on(
+       "POST", "/payments", status=403,
+       headers={"content-type": "application/problem+json"},
+       json={"type": "https://example.com/probs/out-of-credit",
+             "detail": "Your balance is 30, but that costs 50.", "balance": 30},
+   )
 
 Authentication
 --------------
@@ -189,11 +195,11 @@ decides, and there the status goes before ``"4XX"`` and ``"default"``:
 .. code-block:: python
 
    @dataclass
-   class Problem:
+   class Fault:
        message: str
 
    class Kitchen(Client):
-       error_models = {"default": Problem}
+       error_models = {"default": Fault}
 
        @GET("/teapot")
        def teapot(self) -> None: ...
@@ -201,15 +207,75 @@ decides, and there the status goes before ``"4XX"`` and ``"default"``:
    try:
        Kitchen("https://api.example.com").teapot()
    except HTTPError as error:
-       assert error.body == Problem("short and stout")
+       assert error.body == Fault("short and stout")
 
 ``error.body`` is ``None`` if the body does not fit the model.
+
+Many APIs describe errors in the format of RFC 9457, with the media type
+``application/problem+json``. ``error.problem`` is then a `wirecall.Problem`, with
+``type``, ``title``, ``status``, ``detail``, ``instance`` and the other members in
+``extensions``; for any other body it is ``None``. ``errors`` takes problem types as keys
+too, and they go before statuses:
+
+.. code-block:: python
+
+   class OutOfCredit(HTTPError):
+       pass
+
+   class Bank(Client):
+       errors = {"https://example.com/probs/out-of-credit": OutOfCredit}
+
+       @POST("/payments")
+       def pay(self, amount: int) -> None: ...
+
+   try:
+       Bank("https://bank.example").pay(50)
+   except OutOfCredit as error:
+       assert error.problem.detail == "Your balance is 30, but that costs 50."
+       assert error.problem.extensions["balance"] == 30
 
 Redirects
 ---------
 
 Up to 10 redirects are followed. A body is not sent to another origin unless the
 endpoint lists it in ``resend_body_to``.
+
+Middleware
+----------
+
+Subclasses of `wirecall.Middleware` add tracing, metrics or headers to every call,
+in sync and async clients alike. ``call()`` is a generator around one call, with its
+retries, redirects and auth: it may change the request before auth signs it, and gets
+the response, whatever its status. ``exchange()`` hears each message sent, with
+copies of the request and of the headers of the response:
+
+.. code-block:: python
+
+   import time
+
+   class Timing(Middleware):
+       def call(self, request, *, stream):
+           start = time.monotonic()
+           request.headers["X-Request-Start"] = str(int(start))
+           try:
+               yield request
+           finally:
+               print("took", round(time.monotonic() - start), "s")
+
+       def exchange(self, exchange):
+           print(exchange.request.describe(), exchange.status_code)
+
+   class Timed(Client):
+       middleware = (Timing(),)
+
+       @GET("/me")
+       def me(self) -> dict: ...
+
+   Timed("https://api.example.com").me()
+
+The first middleware is the outermost. ``with_options(middleware=...)`` replaces the
+tuple of a copy; ``(*api.middleware, Extra())`` adds one. ``request.endpoint`` tells
+endpoints apart. Neither method may block in an async client.
 
 Connections
 -----------

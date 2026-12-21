@@ -269,6 +269,14 @@ OAuth2
 .. autoclass:: wirecall.Token
    :members:
 
+Middleware
+----------
+
+.. autoclass:: wirecall.Middleware
+   :members:
+
+.. autoclass:: wirecall.Exchange
+
 Retries
 -------
 
@@ -369,6 +377,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.HTTPError
+   :members:
+
+.. autoclass:: wirecall.Problem
    :members:
 
 .. autoclass:: wirecall.ClientError

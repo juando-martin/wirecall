@@ -23,12 +23,21 @@ from ._errors import (
     RequestTimeout,
     TransportError,
 )
+from ._headers import Headers
 from ._messages import (
     BaseResponse,
     Limits,
     Request,
     origin_of,
     split_timeout,
+)
+from ._middleware import (
+    Exchange,
+    HookFailed,
+    Middleware,
+    enter,
+    has_exchange,
+    leave,
 )
 from ._rate import RateCount, Turn
 from ._retry import Retry
@@ -63,13 +72,22 @@ class SendSettings:
     limits: Limits = field(default_factory=Limits)
     cut_errors: bool = True
     rates: tuple[RateCount, ...] = ()
+    middleware: tuple[Middleware, ...] = ()
 
 
 class _Attempt:
-    """What happened in one attempt."""
+    """What happened in one attempt.
 
-    def __init__(self) -> None:
+    Attributes:
+        sent: Whether a request of the attempt may have arrived.
+        number: The number of the attempt, from 1.
+        redirects: How many redirects the attempt has followed so far.
+    """
+
+    def __init__(self, number: int = 1) -> None:
         self.sent = False
+        self.number = number
+        self.redirects = 0
 
 
 def is_safe_header(name: str) -> bool:
@@ -100,26 +118,58 @@ class Sender(Generic[ResponseT]):
     """
 
     def __init__(
-        self, operations: Operations[ResponseT], settings: SendSettings, stream: bool
+        self,
+        operations: Operations[ResponseT],
+        settings: SendSettings,
+        stream: bool,
+        bind: Optional[Callable[[ResponseT], None]] = None,
     ) -> None:
         self.operations = operations
         self.settings = settings
         self.stream = stream
+        self.bind = bind
         self._sent = False
 
     # -- retries --------------------------------------------------------------
 
     async def send(self, request: Request) -> ResponseT:
-        """Send a request, again if the retry policy says so.
+        """Send a request through the middleware, again if the retry policy says so.
+
+        The ``call()`` of each middleware wraps the retry loop. An exception of an
+        ``exchange()`` crosses the loop wrapped, so that no retry rule matches it.
 
         Raises:
             TransportError: The last attempt got no complete response.
         """
+        middleware = self.settings.middleware
+        started = enter(middleware, request, self.stream) if middleware else []
+        response: Optional[ResponseT] = None
+        error: Optional[BaseException] = None
+        try:
+            response = await self._retrying(request)
+        except HookFailed as failed:
+            error = failed.error
+        except BaseException as failure:
+            error = failure
+        if started:
+            if response is not None and self.bind is not None:
+                # Middleware may raise for the status, with the client's errors.
+                self.bind(response)
+            error = leave(started, response, error)
+        if error is not None:
+            if response is not None:
+                await _release_quietly(response)
+            raise error
+        assert response is not None
+        return response
+
+    async def _retrying(self, request: Request) -> ResponseT:
+        """Send a request, again if the retry policy says so."""
         policy = self.settings.retry
         number = 0
         while True:
             number += 1
-            attempt = _Attempt()
+            attempt = _Attempt(number)
             response: Optional[ResponseT] = None
             failure: Optional[TransportError] = None
             try:
@@ -199,6 +249,7 @@ class Sender(Generic[ResponseT]):
                     and location is not None
                 ):
                     hops += 1
+                    attempt.redirects = hops
                     if hops > MAX_REDIRECTS:
                         raise RedirectError(
                             f"{request.describe()}: more than {MAX_REDIRECTS} "
@@ -504,9 +555,19 @@ class Sender(Generic[ResponseT]):
         start = clock.monotonic()
         outcome: Any = "failed"
         try:
-            response = await self.operations.send(request)
+            try:
+                response = await self.operations.send(request)
+            except TransportError as error:
+                self._tell(request, None, error, clock.monotonic() - start, attempt)
+                raise
             attempt.sent = self._sent = True
             outcome = response.status_code
+            try:
+                self._tell(request, response, None, clock.monotonic() - start, attempt)
+            except BaseException:
+                # A failure of the release must not take the place of the hook's.
+                await _release_quietly(response)
+                raise
         except (ConnectError, PoolTimeout) as error:
             outcome = type(error).__name__
             if deadline is not None and deadline.expired():
@@ -529,6 +590,49 @@ class Sender(Generic[ResponseT]):
             )
         response._limits = self.settings.limits
         return response
+
+    def _tell(
+        self,
+        request: Request,
+        response: Optional[ResponseT],
+        error: Optional[Exception],
+        seconds: float,
+        attempt: _Attempt,
+    ) -> None:
+        """Give an exchange to each middleware that listens.
+
+        Raises:
+            HookFailed: A middleware raised; it carries the exception.
+        """
+        listeners = [m for m in self.settings.middleware if has_exchange(m)]
+        if not listeners:
+            return
+        exchange = Exchange(
+            request=request.copy(),
+            status_code=None if response is None else response.status_code,
+            headers=None if response is None else Headers(response.headers),
+            error=error,
+            seconds=seconds,
+            attempt=attempt.number,
+            redirects=attempt.redirects,
+        )
+        for listener in listeners:
+            try:
+                listener.exchange(exchange)
+            except BaseException as failure:
+                if not isinstance(failure, Exception):
+                    raise
+                raise HookFailed(failure) from None
+
+
+async def _release_quietly(response: BaseResponse) -> None:
+    """Release a response whose call fails anyway; an error of its own is logged."""
+    try:
+        await response._shut()
+    except Exception as error:
+        logger.debug(
+            "%s: releasing the connection failed: %r", response.describe(), error
+        )
 
 
 def _renews(auth: Any) -> bool:

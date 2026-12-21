@@ -149,11 +149,12 @@ def test_wrong_styles():
         QueryParam(style="other")
     with pytest.raises(ValueError, match="style must be"):
         FormParam(style="other")
-    with pytest.raises(TypeError, match="style"):
+    # A model without a style is sent flat, since 0.7.0.
+    class Plain(Client):
+        @GET("/x")
+        def get(self, f: Annotated[Range, QueryParam()]) -> None: ...
 
-        class Plain(Client):
-            @GET("/x")
-            def get(self, f: Annotated[Range, QueryParam()]) -> None: ...
+    assert build_request(Plain(BASE).get, Range(1, 2)).url.endswith("/x?gte=1&lt=2")
 
     class Flat(Client):
         @GET("/x")

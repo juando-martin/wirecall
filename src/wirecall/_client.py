@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional, TypeVar, Union, overload
 
 from ._auth import Auth, check_sync_auth
@@ -14,6 +14,7 @@ from ._core import BlockingOperations, run
 from ._endpoint import Declaration, Plan, is_idempotent
 from ._errors import HTTPError, WirecallError
 from ._messages import Request, Response, Timeout
+from ._middleware import Middleware
 from ._pages import Paginated
 from ._rate import RateLimits
 from ._readers import NO_ANNOTATION, PagesReader, Parser, read_with, result_kind
@@ -97,6 +98,8 @@ class Client(BaseClient, Service):
         max_line_length: The longest line of a stream, in bytes.
         error_body_chars: How much of the body to show in the text of an
             `HTTPError`. Bodies can hold secrets, so the default is 0.
+        middleware: Code that wraps every call; see `Middleware`. It replaces
+            the tuple of the class.
 
     Attributes:
         converter: Converts models. Set it in the class.
@@ -124,6 +127,7 @@ class Client(BaseClient, Service):
         max_response_size: Union[int, None, Unset] = UNSET,
         max_line_length: Union[int, None, Unset] = UNSET,
         error_body_chars: Union[int, Unset] = UNSET,
+        middleware: Union[Sequence[Middleware], Unset] = UNSET,
     ) -> None:
         given = {
             "timeout": timeout,
@@ -134,6 +138,7 @@ class Client(BaseClient, Service):
             "max_response_size": max_response_size,
             "max_line_length": max_line_length,
             "error_body_chars": error_body_chars,
+            "middleware": middleware,
         }
         self._configure(base_url, auth, headers, given)
         check_sync_auth(auth)
@@ -166,6 +171,7 @@ class Client(BaseClient, Service):
         headers: Optional[HeaderValues] = None,
         retry: Union[Retry, None, Unset] = UNSET,
         auth: Union[Auth, None, Unset] = UNSET,
+        middleware: Union[Sequence[Middleware], Unset] = UNSET,
     ) -> ClientT:
         """Return a copy of the client with other settings.
 
@@ -179,9 +185,17 @@ class Client(BaseClient, Service):
             headers: Headers to add to every request.
             retry: The retry policy, or ``None`` for none.
             auth: The credentials, or ``None`` for none.
+            middleware: The middleware of the copy, which replaces the tuple of
+                the client; ``(*client.middleware, extra)`` adds one.
         """
         check_sync_auth(auth)
-        given = {"timeout": timeout, "deadline": deadline, "retry": retry, "auth": auth}
+        given = {
+            "timeout": timeout,
+            "deadline": deadline,
+            "retry": retry,
+            "auth": auth,
+            "middleware": middleware,
+        }
         return self._copy(headers, given)
 
     # -- sending --------------------------------------------------------------
@@ -205,7 +219,12 @@ class Client(BaseClient, Service):
         if settings is None:
             settings = self._settings({}, None, is_idempotent(request.method))
             request = self._completed(request)
-        sender = Sender(BlockingOperations(self.transport), settings, stream)
+        sender = Sender(
+            BlockingOperations(self.transport),
+            settings,
+            stream,
+            bind=lambda response: self._bind(response, request),
+        )
         response = run(sender.send(request))
         self._bind(response, request)
         return response

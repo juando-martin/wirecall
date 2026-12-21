@@ -296,7 +296,8 @@ def decode(
     converter = context.converter
     try:
         data = converter.load_json(body, tp)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
+        # A body nested deeper than Python can follow is not usable JSON either.
         if not plain_text:
             raise DecodeError(
                 f"{prefix}the body is not JSON: {error}", response
