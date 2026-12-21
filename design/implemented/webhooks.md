@@ -1,6 +1,6 @@
 # Webhooks
 
-Dec 21, 2026 · implemented, not released yet
+Dec 21, 2026 · implemented in 0.6.0
 
 A webhook is a request that the server of an API sends to you when something happens: a payment
 succeeded, a pull request was opened, an export is ready. Your web application receives it. wirecall

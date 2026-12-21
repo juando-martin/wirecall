@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.6.0 (2026-12-21)
 
 - Webhooks: `read_webhook(body, headers, signature=StandardWebhooks(secret), model=Event)` checks
   the signature of a webhook on its raw bytes and reads the body into a model. `HmacSignature`,

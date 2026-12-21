@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 21, 2026 · @Juando · revision 21
+Dec 21, 2026 · @Juando · revision 22
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.
@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how version 0.5.1 works, and why. Webhooks are implemented too, but not yet released.
+This is how version 0.6.0 works, and why.
 
 | Document | What it covers |
 | --- | --- |
@@ -38,7 +38,7 @@ This is how version 0.5.1 works, and why. Webhooks are implemented too, but not 
 | [Generators or plain methods?](design/implemented/generators.md) | The comparison that kept generators |
 | [Sending](design/implemented/sending.md) | Transport, redirects, authentication and retries |
 | [OAuth2 helpers](design/implemented/oauth2.md) | Tokens with client credentials or a refresh token, renewal before expiry, and saving a replaced refresh token |
-| [Webhooks](design/implemented/webhooks.md) | `read_webhook()`: checking the signature of a webhook and reading its body; generated `webhooks.py`. Not released yet |
+| [Webhooks](design/implemented/webhooks.md) | `read_webhook()`: checking the signature of a webhook and reading its body; generated `webhooks.py` |
 | [Waiters](design/implemented/waiters.md) | `wait_until()`: calling until a condition holds, with an interval, a deadline and `Retry-After` |
 | [Rate limiting](design/implemented/rate-limiting.md) | Waiting before sending in place of a 429: who counts what, pauses, and waits that are too long |
 | [Async clients](design/implemented/async.md) | How the async form differs from the sync one, streams, tokens and cancellation |
