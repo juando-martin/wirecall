@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.1 (2026-12-21)
 
 - `RefreshToken`: a call that waited while another fetched a token gets it with the life that it has
   left, or fetches its own if that token expired while it waited. Before, `RefreshingAuth` counted
