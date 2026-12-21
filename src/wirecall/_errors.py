@@ -51,6 +51,40 @@ class RateLimitExceeded(WirecallError):
     """
 
 
+class TokenError(WirecallError):
+    """The token endpoint of OAuth2 gave no token that can be used.
+
+    It is not an `HTTPError`, which is about the API itself. The message holds
+    the URL without its query, the status, and the error code if it is one of
+    those of RFC 6749.
+
+    Args:
+        message: What went wrong.
+        error: The ``error`` code of the answer.
+        description: The ``error_description`` of the answer.
+        response: The answer, whose body has been read.
+
+    Attributes:
+        error: The ``error`` code, such as ``"invalid_grant"``, or ``None``.
+            ``"invalid_grant"`` means that the user has to sign in again.
+        description: The ``error_description`` of the server, or ``None``.
+        response: The answer, or ``None``.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error: Optional[str] = None,
+        description: Optional[str] = None,
+        response: Optional[BaseResponse] = None,
+    ) -> None:
+        super().__init__(message)
+        self.error = error
+        self.description = description
+        self.response = response
+
+
 class _ResponseError(WirecallError):
     """An error that may have a response."""
 

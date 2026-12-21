@@ -3,6 +3,7 @@
 """Generating clients from OpenAPI definitions."""
 
 import ast
+import copy
 import datetime as dt
 import importlib
 import inspect
@@ -1359,3 +1360,30 @@ def test_unset_is_not_sent(make):
     api = sent(make, ref("M"), {"M": obj(a={"type": ["integer", "null"]})})
     assert build_request(api.x.send, make.models.M()).content == b"{}" and make.models.M().a is UNSET
     assert hints(make.models.M)["a"]
+
+
+def test_oauth2_schemes_show_the_helper_that_fits(make):
+    definition = copy.deepcopy(PETS)
+    definition["components"]["securitySchemes"] = {
+        "machine": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "https://auth.example.com/token", "scopes": {}}}},
+        "user": {
+            "type": "oauth2",
+            "flows": {"authorizationCode": {"authorizationUrl": "https://auth.example.com/a", "tokenUrl": "https://auth.example.com/token", "scopes": {}}},
+        },
+        "plain": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "http://auth.example.com/token", "scopes": {}}}},
+    }
+    doc = type(make(definition)).__doc__
+    assert 'auth=RefreshingAuth(ClientCredentials("https://auth.example.com/token", "client id", "client secret"))' in doc
+    assert 'RefreshingAuth(RefreshToken("https://auth.example.com/token", "client id", "client secret", refresh_token="refresh token"))' in doc
+    assert doc.count('auth=BearerAuth("token")') == 1
+    assert "http://auth.example.com" not in doc
+
+
+def test_a_token_url_with_a_fragment_shows_no_helper(make):
+    definition = copy.deepcopy(PETS)
+    definition["components"]["securitySchemes"] = {
+        "machine": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "https://auth.example.com/token#x", "scopes": {}}}},
+        "broken": {"type": "oauth2", "flows": {"clientCredentials": {"tokenUrl": "https://auth.example.com:x/token", "scopes": {}}}},
+    }
+    doc = type(make(definition)).__doc__
+    assert "ClientCredentials" not in doc and 'BearerAuth("token")' in doc

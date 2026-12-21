@@ -1,6 +1,6 @@
 # OAuth2 helpers
 
-Dec 20, 2026 · proposal
+Dec 21, 2026 · implemented, not yet released
 
 `RefreshingAuth` already fetches a token, keeps it, shares it between threads and tasks, and fetches
 another after a 401. For OAuth2 (RFC 6749) it lacks the request that gets the token, renewal before
@@ -45,7 +45,7 @@ There is no new `Auth` class. Keeping and sharing tokens stays in one place.
 @dataclass(frozen=True)
 class Token:
     access_token: str
-    expires_in: Optional[float] = None       # seconds from now
+    expires_in: Union[float, str, None] = None   # seconds from now; text such as "3600" too
     refresh_token: Optional[str] = None
 ```
 
@@ -68,7 +68,7 @@ calls its function for each request and keeps nothing, so it accepts only string
   fetch again.
 - Async clients in two event loops can still fetch once in each, as now. The older token may then be the one that
   is kept. If the server has ended it, the 401 gets a new one.
-- The token is checked for each attempt, after a wait for a [rate limit](../implemented/rate-limiting.md).
+- The token is checked for each attempt, after a wait for a [rate limit](rate-limiting.md).
 
 ## The request
 
@@ -117,7 +117,7 @@ calls its function for each request and keeps nothing, so it accepts only string
 API, not about the login.
 
 - Its text has the URL without its query, the status, and the code if it is one of those in the RFC. Other
-  codes are only in `.error`, and the description only in `.description`, like the [other exceptions](../implemented/errors-and-settings.md#errors).
+  codes are only in `.error`, and the description only in `.description`, like the [other exceptions](errors-and-settings.md#errors).
 - `error.error == "invalid_grant"` tells an application that the user has to sign in again.
 - Failures without an answer stay `TransportError`. So the `retry` policy of the call covers them
   already, because the fetch is part of an attempt. The helpers have no retries of their own.
@@ -162,6 +162,166 @@ that fits: `ClientCredentials` for `clientCredentials`, and `RefreshToken` for `
 `refreshUrl` if there is one. `BearerAuth` stays as another way. This is only text for the reader. The
 code never sends a secret to a URL from a definition by itself.
 
+## Implementation
+
+### Modules
+
+| Module | Change |
+| --- | --- |
+| `_oauth2` | `Token`, `ClientCredentials`, `RefreshToken`, the request they share, and reading the answer |
+| `_auth` | `RefreshingAuth` accepts a `Token`, renews before expiry, and compares fetch numbers |
+| `_errors` | `TokenError(WirecallError)` |
+| `openapi/_endpoints` | The login lines of an OAuth2 scheme name the helper that fits |
+| `__init__` | Exports `Token`, `ClientCredentials`, `RefreshToken` and `TokenError` |
+
+### Types
+
+```python
+@dataclass(frozen=True)
+class Token:
+    access_token: str
+    expires_in: Union[float, str, None] = None
+    refresh_token: Optional[str] = None
+    def __repr__(self) -> str: ...            # Token(access_token='***', expires_in=3600)
+
+TokenFunction = Union[Callable[[], Union[str, Token]], Callable[[], Awaitable[Union[str, Token]]]]
+```
+
+`BearerAuth` keeps its own type, `Union[str, Callable[[], str], ...]`. A `Token` there is a `TypeError`
+that names `RefreshingAuth`.
+
+`Token` is a model like others, so `def log_in(...) -> Token` reads it with the usual converter.
+Its `__post_init__` checks nothing: an endpoint should not fail on an odd answer. `RefreshingAuth` checks
+what it uses: a string that is not empty in `access_token`, and `expires_in` through the same reading as
+an answer of the helpers.
+
+### The state of RefreshingAuth
+
+One tuple replaces `_token`, so that a thread never sees a token with the expiry of another:
+
+```python
+@dataclass(frozen=True)
+class _Kept:
+    token: str
+    number: int                   # 1 for the first fetch, then one more for each
+    renew_at: Optional[float]     # monotonic time of get_clock(), or None
+    clock: Clock                  # the clock that measured renew_at
+```
+
+- Before each fetch it reads `start = get_clock().monotonic()`. With `expires_in = life > 0`,
+  `renew_at = start + max(0.9 * life, life - 60)`.
+- `flow()` reads `kept` once. If it is `None`, or `renew_at <= now` on the same clock, it calls
+  `_refresh(kept.number)`. A token that another clock measured, as before or after `fake_clock()`, counts
+  as one without a known expiry: fetching again would add requests that a test does not expect, and a
+  401 still renews it. The token that a refresh returns is used without looking at its age.
+- `_refresh(number)` fetches only if `self._kept` is still that number, or `None`. Otherwise another
+  thread has fetched, and its token is returned. The 401 path passes the number of the token that it sent.
+- The async path does the same with the shared fetch of each loop.
+- A `Token` with a `refresh_token` is not kept for it: `RefreshingAuth` only sends access tokens. The
+  refresh token is the business of the function, as in `RefreshToken`.
+
+### The request of the helpers
+
+Both helpers call one private function:
+
+```python
+def _ask(self, fields: dict[str, str]) -> Token:
+    with self._client() as client:            # _TokenClient
+        response = client.send(self._request(fields), stream=False)
+    return _read(response)
+```
+
+- `_TokenClient` is a private subclass of `Client` with no endpoints. Its settings come from one place,
+  `_settings()`: no retries, no redirects, no rate limits, no auth, `timeout`, and a deadline of 60 s. It is
+  made for each fetch, with the given `transport` if there is one, which it does not close.
+- The request is built by hand: `POST`, `Content-Type: application/x-www-form-urlencoded`,
+  `Accept: application/json`, and the fields encoded with `urlencode`. With `client_auth="basic"` and a
+  secret, `Authorization: Basic base64(quote_plus(id) ":" quote_plus(secret))`; the header is marked
+  secret. `Authorization` is hidden in logs anyway.
+- The URL is checked when the object is made: scheme `https`, or `http` with `allow_http=True`; a host;
+  no user name or password; no fragment. A query is kept, and all its values are marked secret in the
+  request, so logs and errors hide them. `repr()` and `TokenError` show the URL without its query.
+- `params` cannot name `grant_type`, `scope`, `client_id`, `client_secret` or `refresh_token`. The check
+  is case sensitive, as form names are.
+- The response body is read with the usual limit, `max_response_size`, of the small client.
+
+### Reading the answer
+
+`_read(response)`:
+
+1. A 3xx is a `TokenError` that names the redirect.
+2. If the body is a JSON object, it takes `error`, `error_description`, `access_token`, `expires_in`,
+   `refresh_token` and `token_type`. Any other body, or JSON that is not an object, gives an empty object.
+3. A status that is not 2xx, or `error` without `access_token`, is a `TokenError`. Otherwise a missing
+   or empty `access_token` is one too.
+4. `token_type`, if present, must be `bearer` in any case of letters.
+5. `expires_in` is read by `_seconds(value)`: an `int` or `float` (not `bool`), or a string that
+   `float()` reads, finite and above zero; else `None`.
+6. `refresh_token`: `None` or `""` is missing; a string is kept; anything else is a `TokenError`.
+
+`TokenError(message, error=None, description=None, response=None)`. The message is
+`"POST https://auth.example.com/oauth2/token: 400, invalid_grant"`, with the URL without its query.
+`error` goes into it only if it is one of the six codes of RFC 6749, section 5.2.
+
+### RefreshToken
+
+```python
+class RefreshToken:
+    def __init__(self, token_url, client_id, client_secret=None, *, refresh_token: str,
+                 save: Optional[Callable[[str], object]] = None, scope=None, ...): ...
+    def __call__(self) -> Token:
+        with self._lock:                               # threading.Lock
+            if self._unsaved is not None:
+                self._save(self._unsaved)              # raises again if it still fails
+            if self._number != seen:                  # seen: _number before the lock
+                return self._last                      # a renewal ran meanwhile: use its token
+            answer = self._post({"grant_type": "refresh_token", "refresh_token": self._current, ...})
+            new = _new_refresh_token(answer)           # before anything else is checked
+            if new is not None and new != self._current:
+                self._current = self._unsaved = new
+                self._save(new)
+            token = _read(answer)                      # may raise TokenError
+            self._last, self._number = token, self._number + 1
+            return token
+```
+
+- `_new_refresh_token()` looks at a 2xx answer whose body is a JSON object, and only at its
+  `refresh_token`. A server that has replaced the token has done so even if the rest of the answer is
+  wrong, such as an unknown `token_type`, so the new one is kept and saved before `_read()` can raise.
+- **Renewals are coalesced.** `RefreshingAuth` fetches once in each event loop, and two loops, or two
+  `RefreshingAuth` objects with one helper, may ask together. The second one waits for the lock, sees that
+  `_number` has changed, and returns the token of the first, without asking. So one 401 never uses up
+  two refresh tokens, and the token is not older than the wait.
+- `_save()` calls `save`, then sets `_unsaved = None`. If `save` raises, `_unsaved` stays.
+- `save` that is a coroutine function, or an object whose `__call__` is one, is a `TypeError` in
+  `__init__`. A `save` that returns an awaitable all the same is a `TypeError` at the call, and the
+  awaitable is closed.
+- `refresh_token` that is empty is a `ValueError` in `__init__`.
+- `repr()` of both helpers shows the URL and the client id, not the secret or the refresh token.
+
+### Deadlines
+
+In a sync client the fetch runs inside the flow, so a call can overrun its deadline by the fetch:
+the wait for the lock of `RefreshToken`, one token request of up to 60 s, and `save`. This is how every
+token function behaves today. `save` should therefore return soon. In an async
+client the wait for the fetch ends at the deadline, and the fetch goes on in its worker thread.
+
+### Async clients
+
+Nothing new: `RefreshingAuth._fetch()` already runs a function that is not async in a worker thread
+with `anyio.to_thread`. The small client inside it is a sync `Client`, which runs without an event loop.
+Its `TransportError` reaches the call as before, so the retry policy of the call applies.
+
+### The generator
+
+`_auth()` stays as it is. When a security requirement names one scheme, and it is `oauth2` with a
+`clientCredentials` flow
+whose `tokenUrl` is an absolute `https` URL, it adds
+`RefreshingAuth(ClientCredentials("<tokenUrl>", "client id", "client secret"))` before
+`BearerAuth("token")`. For an `authorizationCode` flow, it adds `RefreshingAuth(RefreshToken("<refreshUrl or
+tokenUrl>", "client id", "client secret", refresh_token="refresh token"))`. A requirement with several
+schemes keeps its `MultiAuth(...)` line with `BearerAuth`. These are lines of a docstring.
+
 ## Tests
 
 - An `http` URL is an error when the object is made, unless `allow_http=True`.
@@ -171,6 +331,9 @@ code never sends a secret to a URL from a definition by itself.
   3xx, HTML and an empty body. No secret in any message, `repr()` or log.
 - With `fake_clock()`: renewal at the right moment, one fetch for many threads and tasks, and a server that
   returns the same token twice.
+- A replaced refresh token in an answer with an unknown `token_type` is saved before the error.
+- Two loops, or two `RefreshingAuth` objects, with one `RefreshToken`: one request, one token.
+- A secret in the query of the token URL appears in no `repr()`, log or error.
 - `save`: called only for a new token, before the access token is used; a failure is raised, and then
   saved before the next request.
 - Two event loops with one `RefreshToken` send the replaced token the second time.
@@ -178,5 +341,6 @@ code never sends a secret to a URL from a definition by itself.
 
 ## Left for later
 
-A store for several processes, client authentication with signed tokens or certificates, the discovery of
+Using the old token while it lasts if a renewal before expiry fails (every call would then ask the
+auth server again), a store for several processes, client authentication with signed tokens or certificates, the discovery of
 URLs (RFC 8414), and the other grants.

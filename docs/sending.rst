@@ -35,6 +35,36 @@ of ``base_url``, also after a redirect.
 
 In an asynchronous client, the function that gets a token can be async; see :doc:`async`.
 
+OAuth2
+~~~~~~
+
+For OAuth2, `wirecall.ClientCredentials` and `wirecall.RefreshToken` send the request for a
+token. Give them to `wirecall.RefreshingAuth`, which also renews the token shortly before it
+expires:
+
+.. code-block:: python
+
+   saved = {"refresh": "r-1"}
+
+   machine = RefreshingAuth(ClientCredentials(
+       "https://auth.example.com/oauth2/token", "client-id", "client-secret", scope="read"
+   ))
+   user = RefreshingAuth(RefreshToken(
+       "https://auth.example.com/oauth2/token", "client-id", "client-secret",
+       refresh_token=saved["refresh"], save=lambda token: saved.update(refresh=token),
+   ))
+
+Some servers replace the refresh token with each answer. `wirecall.RefreshToken` keeps the new
+one and calls ``save`` with it before the access token is used. If ``save`` raises, the call
+raises too. Only one process may use a refresh token, so keep one `wirecall.RefreshingAuth` for
+each user for as long as the user is signed in. The sign-in in a browser, which gives the first
+refresh token, is the business of your web framework.
+
+The token URL must use https unless you pass ``allow_http=True``, and redirects are not followed.
+An answer without a token raises `wirecall.TokenError`. Its ``error`` is ``"invalid_grant"``
+when the user has to sign in again. A function of your own can also return a `wirecall.Token`
+with ``expires_in``, and so can an endpoint.
+
 If an API asks for several credentials at once, put them into a `wirecall.MultiAuth`.
 
 An endpoint on another server has its own ``base_url``, as in

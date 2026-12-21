@@ -933,7 +933,7 @@ def test_task_that_outlives_a_fetch_is_not_recursion(mock):
     async def main():
         async def later():
             await asyncio.sleep(0.02)
-            auth._token = None
+            auth._kept = None
             return await api.get()
 
         async def fetch():
@@ -1108,7 +1108,7 @@ def test_auth_object_works_in_several_loops(mock):
     mock.on("GET", "/x", lambda r: MockResponse(content=b"ok"))
     auth = RefreshingAuth(lambda: "t")
     for _ in range(3):
-        auth._token = None
+        auth._kept = None
         assert go(Feeds(BASE, transport=mock, auth=auth).get) == b"ok"
 
 

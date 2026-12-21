@@ -255,6 +255,20 @@ Authentication
 .. autoclass:: wirecall.RefreshingAuth
    :members:
 
+OAuth2
+------
+
+`wirecall.RefreshingAuth` keeps and renews the token that these functions get.
+
+.. autoclass:: wirecall.ClientCredentials
+   :members:
+
+.. autoclass:: wirecall.RefreshToken
+   :members:
+
+.. autoclass:: wirecall.Token
+   :members:
+
 Retries
 -------
 
@@ -310,6 +324,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.RateLimitExceeded
+   :members:
+
+.. autoclass:: wirecall.TokenError
    :members:
 
 .. autoclass:: wirecall.HTTPError

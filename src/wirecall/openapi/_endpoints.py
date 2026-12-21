@@ -372,6 +372,10 @@ class Endpoints:
         needs = _list(self.definition.root, "security") or [{n: []} for n in schemes]
         found: list[str] = []
         for need in needs:
+            if len(need) == 1:
+                for code in self._oauth2(str(next(iter(need))), schemes):
+                    if code not in found:
+                        found.append(code)
             parts = [self._auth(str(name), schemes.get(name)) for name in need]
             if not parts or None in parts:
                 continue
@@ -379,6 +383,33 @@ class Endpoints:
             code = names[0] if len(names) == 1 else f"MultiAuth({', '.join(names)})"
             if code not in found:
                 found.append(code)
+        return found
+
+    def _oauth2(self, name: str, schemes: dict[str, Any]) -> list[str]:
+        """Return the helpers that fit an OAuth2 scheme with a token URL.
+
+        They are only text for the reader: the code never sends a secret to a URL
+        of the definition by itself.
+        """
+        raw = schemes.get(name)
+        if raw is None:
+            return []
+        scheme, _ = self.definition.follow(raw, name)
+        flows = scheme.get("flows") if scheme.get("type") == "oauth2" else None
+        flows = flows if isinstance(flows, dict) else {}
+        found = []
+        client = _dict(flows.get("clientCredentials"))
+        if url := _https(client.get("tokenUrl")):
+            found.append(
+                f"RefreshingAuth(ClientCredentials({literal(url)}, "
+                f'"client id", "client secret"))'
+            )
+        code = _dict(flows.get("authorizationCode"))
+        if url := _https(code.get("refreshUrl")) or _https(code.get("tokenUrl")):
+            found.append(
+                f"RefreshingAuth(RefreshToken({literal(url)}, "
+                f'"client id", "client secret", refresh_token="refresh token"))'
+            )
         return found
 
     def _auth(self, name: str, raw: Any) -> Optional[str]:
@@ -1585,3 +1616,23 @@ def render_client(api: Api, camel: bool, best: bool, is_async: bool) -> str:
     body = "\n".join(wrap(line, 4) for line in lines)
     parts.append(f"class {name}({prefix}Client):\n{doc}\n{body}\n")
     return "\n\n".join(parts)
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    """Return a value if it is a JSON object, or an empty one."""
+    return value if isinstance(value, dict) else {}
+
+
+def _https(value: Any) -> Optional[str]:
+    """Return a complete https URL, or ``None``."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not parts.hostname or "@" in parts.netloc:
+        return None
+    # The helper refuses a fragment, so the line would not work.
+    return None if parts.fragment or port == 0 else value

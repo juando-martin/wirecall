@@ -1,6 +1,6 @@
 # Async endpoints with logic
 
-Dec 19, 2026 · proposal; fourth in the [roadmap](roadmap.md)
+Dec 19, 2026 · proposal; third in the [roadmap](roadmap.md)
 
 Sync endpoints can be
 [generators](../implemented/bodies.md#generator-full-control-over-request-and-response)

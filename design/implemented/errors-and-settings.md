@@ -13,6 +13,7 @@ WirecallError
 │   │   └── PoolTimeout         no free connection in the pool
 │   └── DeadlineExceeded
 ├── RateLimitExceeded       a request would wait longer than max_wait for a RateLimit; not sent
+├── TokenError              the OAuth2 token endpoint gave no usable token; has .error, .description, .response
 ├── HTTPError               4xx, 5xx or an unfollowed 3xx; has .response
 │   ├── ClientError         BadRequest, Unauthorized, Forbidden, NotFound, Conflict,
 │   │                       UnprocessableEntity, TooManyRequests

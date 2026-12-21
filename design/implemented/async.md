@@ -116,7 +116,7 @@ so it is not sent again. Async files cannot be parts of a form; pass the path in
   token, that is an error which asks for `async_flow()`.
 - Signing a body with `iter_content()` in `flow()` reads files on the event loop. Large files
   can be signed in `async_flow()`, from a worker thread.
-- `RefreshingAuth` awaits async functions and runs others in a worker thread.
+- `RefreshingAuth` awaits async functions and runs others in a worker thread. So the [OAuth2 helpers](oauth2.md), which block, need no async form.
 - **The fetch has its own task**, so a deadline or a cancellation ends the wait of one call
   and not the fetch. Its token is kept, because a login service may accept a refresh token
   only once. Later calls join the running fetch. If it fails, every waiting call gets the

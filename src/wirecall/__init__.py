@@ -61,6 +61,7 @@ from ._errors import (
     RequestTimeout,
     ResponseTooLarge,
     ServerError,
+    TokenError,
     TooManyRequests,
     TransportError,
     Unauthorized,
@@ -92,6 +93,7 @@ from ._markers import (
     Upload,
 )
 from ._messages import AsyncResponse, BaseResponse, Request, Response, Timeout
+from ._oauth2 import ClientCredentials, RefreshToken, Token
 from ._pages import (
     AsyncPaginated,
     CursorPages,
@@ -152,6 +154,7 @@ __all__ = [
     "JsonBody",
     "ByteStream",
     "Client",
+    "ClientCredentials",
     "ClientError",
     "Conflict",
     "ConnectError",
@@ -204,6 +207,7 @@ __all__ = [
     "Reader",
     "RedirectError",
     "RefreshingAuth",
+    "RefreshToken",
     "Request",
     "RequestBuilder",
     "RequestTimeout",
@@ -216,6 +220,8 @@ __all__ = [
     "StructureError",
     "TextStream",
     "Timeout",
+    "Token",
+    "TokenError",
     "TooManyRequests",
     "Transport",
     "TransportError",

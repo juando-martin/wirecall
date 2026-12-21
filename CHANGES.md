@@ -6,6 +6,11 @@
   makes requests wait in place of being refused with 429. The limits of all three add up. After a
   429 with `Retry-After`, every call under the same limits pauses. A request that would wait longer
   than `max_wait` raises the new `RateLimitExceeded` without being sent.
+- OAuth2 helpers: `RefreshingAuth(ClientCredentials(url, id, secret))` and
+  `RefreshingAuth(RefreshToken(url, id, secret, refresh_token=..., save=...))` send the request for
+  a token. `RefreshingAuth` renews a token before it expires if its function returns the new `Token`
+  with `expires_in`. A replaced refresh token is kept and passed to `save`. Errors of the token
+  endpoint raise the new `TokenError`. Generated clients show the helper that fits an OAuth2 scheme.
 - **Changed:** `request_rate_limit` is a reserved name on services and clients. An endpoint or a
   service that has it needs another name.
 - **Changed:** the `flow()` of an auth object in a sync client gets an error response with its body

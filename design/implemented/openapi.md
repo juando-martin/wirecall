@@ -149,7 +149,7 @@ says `Optional`.
   headers of the client, unless `trusted_servers` lists it. A definition may be wrong or
   tampered with, and a failed call is better than a token sent to a stranger. A server without
   encryption next to one with it is refused.
-- **Security:** the docstring of the client shows the credentials to use. `security: []` gives
+- **Security:** the docstring of the client shows the credentials to use. An OAuth2 scheme with an `https` token URL also shows `ClientCredentials` or `RefreshToken`, only as text. `security: []` gives
   `auth=None`.
 - **Errors:** the most common model for each status goes to the client, as `error_models`. An
   endpoint lists its own only if they differ. If all of them are the same, one `"default"`

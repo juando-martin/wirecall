@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import inspect
+import itertools
 import threading
 from collections.abc import (
     AsyncGenerator,
@@ -16,11 +17,14 @@ from collections.abc import (
 )
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
+from dataclasses import dataclass
 from typing import Any, Literal, Optional, Protocol, TypeVar, Union
 from urllib.parse import parse_qsl, urlsplit
 
+from ._clock import Clock, get_clock
 from ._errors import DeadlineExceeded, WirecallError
 from ._messages import BaseResponse, Request, Response
+from ._oauth2 import Token, seconds_of
 
 T = TypeVar("T")
 
@@ -131,7 +135,10 @@ def _async_flow(auth: Any) -> Any:
     return getattr(auth, "async_flow", None)
 
 
-TokenFunction = Union[Callable[[], str], Callable[[], Awaitable[str]]]
+BearerFunction = Union[Callable[[], str], Callable[[], Awaitable[str]]]
+TokenFunction = Union[
+    Callable[[], Union[str, Token]], Callable[[], Awaitable[Union[str, Token]]]
+]
 
 _NEEDS_ASYNC = (
     "the function that returns the token is async, so it needs an AsyncClient"
@@ -166,9 +173,54 @@ def _check_token(token: Any) -> str:
         if inspect.iscoroutine(token):
             token.close()
         raise TypeError(_NEEDS_ASYNC)
+    if isinstance(token, Token):
+        raise TypeError(
+            "BearerAuth sends the token as it is, so it needs a string; give a "
+            "function that returns a Token to RefreshingAuth"
+        )
     if not isinstance(token, str):
         raise TypeError(f"the token must be a string, not {type(token).__name__}")
     return token
+
+
+def _check_fetched(value: Any) -> Union[str, Token]:
+    """Return what a function for `RefreshingAuth` gave, or explain the error."""
+    if isinstance(value, Token):
+        token = value.access_token
+        if not isinstance(token, str) or not token:
+            raise TypeError(
+                "the access_token of a Token must be a string that is not empty"
+            )
+        return value
+    return _check_token(value)
+
+
+@dataclass(frozen=True)
+class _Kept:
+    """The token of `RefreshingAuth`, and when to renew it."""
+
+    token: str
+    # 1 for the first fetch, then one more for each.
+    number: int
+    # A time of `clock`, or None if the expiry is unknown.
+    renew_at: Optional[float]
+    clock: Clock
+
+    def current(self) -> Optional[str]:
+        """Return the token, or None if it should be renewed."""
+        clock = get_clock()
+        # A token measured by another clock has no known expiry here.
+        if self.renew_at is not None and clock is self.clock:
+            if clock.monotonic() >= self.renew_at:
+                return None
+        return self.token
+
+
+def _renew_at(start: float, life: Optional[float]) -> Optional[float]:
+    """Return when to renew: after 90 % of the life, at most 60 s before its end."""
+    if life is None:
+        return None
+    return start + max(0.9 * life, life - 60.0)
 
 
 async def _within(request: Request, work: Callable[[], Awaitable[T]]) -> T:
@@ -195,7 +247,7 @@ class BearerAuth:
             return at once, because it runs on the event loop.
     """
 
-    def __init__(self, token: Union[str, TokenFunction]) -> None:
+    def __init__(self, token: Union[str, BearerFunction]) -> None:
         self._source = token
 
     def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
@@ -421,16 +473,16 @@ class _SharedFetch:
         import anyio
 
         self.done = anyio.Event()
-        self.token: Optional[str] = None
+        self.kept: Optional[_Kept] = None
         self.error: Optional[Exception] = None
 
-    async def wait(self) -> str:
+    async def wait(self) -> _Kept:
         """Return the token, or raise what went wrong."""
         await self.done.wait()
         if self.error is not None:
             raise self.error
-        assert self.token is not None
-        return self.token
+        assert self.kept is not None
+        return self.kept
 
 
 # An event loop keeps only weak references to its tasks.
@@ -469,48 +521,72 @@ class RefreshingAuth:
     Only one thread, or one task of an event loop, fetches at a time; the others
     wait and use its token.
 
+    If the function returns a `Token` with ``expires_in``, the token is also
+    renewed before it expires: when 90 % of its life is over, but at most 60 s
+    before its end. `ClientCredentials` and `RefreshToken` are such functions.
+
     Args:
-        get_token: Returns a new token. If it calls an endpoint of the same
-            client, that endpoint needs ``auth=None``. In an `AsyncClient` it can
-            be async; a function that is not runs in a worker thread. There, a
-            deadline or a cancellation ends the wait of a call, but the fetch goes
-            on and its token is kept. Give the function a timeout of its own.
+        get_token: Returns a new token, as a string or a `Token`. If it calls an
+            endpoint of the same client, that endpoint needs ``auth=None``. In
+            an `AsyncClient` it can be async; a function that is not runs in a
+            worker thread. There, a deadline or a cancellation ends the wait of
+            a call, but the fetch goes on and its token is kept. Give the
+            function a timeout of its own.
     """
 
     def __init__(self, get_token: TokenFunction) -> None:
         self._source = get_token
-        self._token: Optional[str] = None
+        self._kept: Optional[_Kept] = None
+        self._numbers = itertools.count(1)
         self._lock = threading.Lock()
         # Holds a variable with the running fetch of each loop, once it is needed.
         self._loops: dict[str, Any] = {}
 
     def flow(self, request: Request) -> Generator[Request, BaseResponse, None]:
         """Yield the request, and again with a new token after a 401."""
-        token = self._token
-        if token is None:
-            token = self._refresh(None, request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        kept = self._kept
+        token = None if kept is None else kept.current()
+        if kept is None or token is None:
+            kept = self._refresh(kept, request)
+        request.headers["Authorization"] = f"Bearer {kept.token}"
         response = yield request
         if response.status_code == 401:
-            token = self._refresh(token, request)
-            request.headers["Authorization"] = f"Bearer {token}"
+            kept = self._refresh(kept, request)
+            request.headers["Authorization"] = f"Bearer {kept.token}"
             yield request
 
     async def async_flow(
         self, request: Request
     ) -> AsyncGenerator[Request, BaseResponse]:
         """Yield the same as `flow`, but let other tasks run during a fetch."""
-        token = self._token
-        if token is None:
-            token = await self._async_refresh(None, request)
-        request.headers["Authorization"] = f"Bearer {token}"
+        kept = self._kept
+        token = None if kept is None else kept.current()
+        if kept is None or token is None:
+            kept = await self._async_refresh(kept, request)
+        request.headers["Authorization"] = f"Bearer {kept.token}"
         response = yield request
         if response.status_code == 401:
-            token = await self._async_refresh(token, request)
-            request.headers["Authorization"] = f"Bearer {token}"
+            kept = await self._async_refresh(kept, request)
+            request.headers["Authorization"] = f"Bearer {kept.token}"
             yield request
 
-    def _refresh(self, old: Optional[str], request: Request) -> str:
+    def _stale(self, old: Optional[_Kept]) -> bool:
+        """Tell whether no other fetch has replaced the old token."""
+        kept = self._kept
+        return kept is None or (old is not None and kept.number == old.number)
+
+    def _keep(self, value: Union[str, Token], start: float, clock: Clock) -> _Kept:
+        """Keep a fetched token, with a number one higher than the last one."""
+        token, life = value, None
+        if isinstance(value, Token):
+            token, life = value.access_token, seconds_of(value.expires_in)
+        assert isinstance(token, str)
+        # Two event loops may keep a token at the same time.
+        number = next(self._numbers)
+        self._kept = _Kept(token, number, _renew_at(start, life), clock)
+        return self._kept
+
+    def _refresh(self, old: Optional[_Kept], request: Request) -> _Kept:
         """Return a token that is not the old one."""
         self._check_recursion()
         deadline = request._deadline
@@ -521,14 +597,19 @@ class RefreshingAuth:
                 f"was fetching a token"
             )
         try:
-            if self._token is None or self._token == old:
+            if self._stale(old):
                 with self._fetching():
-                    self._token = _check_token(self._source())
-            return self._token
+                    clock = get_clock()
+                    # Life counts from before the request, so a slow answer
+                    # does not make the token look younger.
+                    start = clock.monotonic()
+                    self._keep(_check_fetched(self._source()), start, clock)
+            assert self._kept is not None
+            return self._kept
         finally:
             self._lock.release()
 
-    async def _async_refresh(self, old: Optional[str], request: Request) -> str:
+    async def _async_refresh(self, old: Optional[_Kept], request: Request) -> _Kept:
         """Return a token that is not the old one, without blocking the loop.
 
         The fetch has a task of its own. A deadline or a cancellation ends the wait
@@ -536,7 +617,7 @@ class RefreshingAuth:
         request for a new token only once.
         """
         self._check_recursion()
-        if self._token is None or self._token == old:
+        if self._stale(old):
             running = self._running()
             shared: Optional[_SharedFetch] = running.get(None)
             if shared is None:
@@ -544,13 +625,17 @@ class RefreshingAuth:
                 running.set(shared)
                 _start_task(self._fetch_for_all, shared)
             return await _within(request, shared.wait)
-        return self._token
+        assert self._kept is not None
+        return self._kept
 
     async def _fetch_for_all(self, shared: _SharedFetch) -> None:
         """Fetch a token, keep it, and wake the calls that wait for it."""
         try:
             with self._fetching():
-                self._token = shared.token = await self._fetch()
+                clock = get_clock()
+                start = clock.monotonic()
+                value = await self._fetch()
+                shared.kept = self._keep(value, start, clock)
         except Exception as error:
             # It belongs to the calls that wait. The next one tries again.
             shared.error = error
@@ -561,7 +646,7 @@ class RefreshingAuth:
             self._running().set(None)
             shared.done.set()
 
-    async def _fetch(self) -> str:
+    async def _fetch(self) -> Union[str, Token]:
         """Call the function, in a worker thread if it may block."""
         token: Any
         if _is_async(self._source):
@@ -571,7 +656,7 @@ class RefreshingAuth:
 
             # Only the end of the event loop cancels this. Do not delay it.
             token = await anyio.to_thread.run_sync(self._source, abandon_on_cancel=True)
-        return _check_token(await token if inspect.isawaitable(token) else token)
+        return _check_fetched(await token if inspect.isawaitable(token) else token)
 
     def _running(self) -> Any:
         """Return the variable with the running fetch of each event loop."""

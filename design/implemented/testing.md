@@ -34,7 +34,7 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
         assert next(lines) == "two"
 ```
 
-**`fake_clock()`** replaces the clock that the library uses for retries, `Retry-After`, rate limits and deadlines, so those tests do not wait. Rate limits forget what another clock counted. `response.wait()` follows it too, and so do async clients. The fake clock does not affect socket timeouts or a `time.sleep()` in author code.
+**`fake_clock()`** replaces the clock that the library uses for retries, `Retry-After`, rate limits, the expiry of tokens and deadlines, so those tests do not wait. Rate limits forget what another clock counted. `response.wait()` follows it too, and so do async clients. The fake clock does not affect socket timeouts or a `time.sleep()` in author code.
 
 **`assert_same_api()`** checks that the two forms of a client declare the same; see [Async clients](async.md#comparing-the-two-forms).
 
