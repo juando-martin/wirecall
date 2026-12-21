@@ -10,7 +10,7 @@ import unicodedata
 from typing import Iterable
 
 #: What generated files may import. A model or a service never gets such a name.
-TYPING = ("Annotated", "Any", "Dict", "List", "Literal", "Optional", "Union")
+TYPING = ("Annotated", "Any", "Dict", "List", "Literal", "Optional", "Tuple", "Union")
 OURS = (
     "ApiKeyAuth",
     "AsyncClient",

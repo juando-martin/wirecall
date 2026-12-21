@@ -138,7 +138,8 @@ Many services send events only if the body has ``"stream": true``. The option ``
 keys in the body, as ``query`` does in the URL.
 
 wirecall does not connect again by itself, because that could repeat a request that costs money. If the
-API supports it, send the last id in the header ``Last-Event-ID`` to go on from there.
+API supports it, send ``last_event_id`` of the stream in the header ``Last-Event-ID`` to go on from
+there. It also counts an id that came without data, and so without an event.
 
 The read timeout also counts between two events. Raise it, as above, for a service that can be
 silent for long.

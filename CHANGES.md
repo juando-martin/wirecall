@@ -11,6 +11,23 @@
   event in a header. The set reads with the converter settings of the client.
 - The headers of webhook signatures are hidden in logs and `repr()`, as `Authorization` is, and so is
   the header of an `HmacSignature` in the headers that a check gets.
+- Server-sent events: `Stream.last_event_id` and `AsyncStream.last_event_id` give the id to send as
+  `Last-Event-ID` after a stream breaks, also one that came in a block without data.
+- A dataclass field with `init=False` is read from the data after `__init__`, so a model that was
+  written is read back the same. Before, its value in the data was ignored.
+- `max_line_length` counts the bytes of UTF-16 and UTF-32 lines as they arrive. Before, it counted
+  their UTF-8 form, so a line could be up to twice the limit.
+- After a 401, `RefreshingAuth` fetches the new token after the wait for the rate limit, not before,
+  so that a short-lived token is still valid when it is sent. If the request could not be sent again
+  within `max_wait` or the deadline, the 401 is the result, and no token is fetched.
+- Waiters read a date in `Retry-After` with the clock that they started with, as their deadline.
+- The docstring of `OffsetPages` says that `start` is where the API begins counting, 0 or 1. To skip
+  items, give the offset in the call.
+- Generated clients: `prefixItems` gives `Tuple[...]` when the length is fixed, and `List[Any]` when
+  any items may follow; before, the type was too narrow. An enum of only `null` gives `None`. A
+  relative server of an operation is joined with the server of the client. Error bodies that are not
+  JSON or text get a note. The key `stream` is never sent with a value that its schema forbids, also
+  through `allOf`. Data with a property `data` is not taken for the end of a stream.
 
 ## 0.5.1 (2026-12-21)
 

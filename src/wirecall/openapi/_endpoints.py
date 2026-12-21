@@ -8,7 +8,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any, Optional
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 from .._async_client import AsyncClient
 from .._base import _SERVICE_NAMES
@@ -354,6 +354,18 @@ class Endpoints:
         for name, data in variables.items() if isinstance(variables, dict) else ():
             if isinstance(data, dict) and "default" in data:
                 url = url.replace(f"{{{name}}}", str(data["default"]))
+        base = getattr(self, "base_url", "")
+        try:
+            relative = bool(url) and not urlsplit(url).scheme
+        except ValueError:
+            relative = False
+        if base and relative:
+            # A relative address belongs to the place of the definition, which the
+            # command does not know. Mostly it means the server of the client.
+            url = urljoin(f"{base}/", url)
+            self.notes.add(
+                "relative server, joined with the server of the client", where
+            )
         try:
             parts = urlsplit(url)
             good = parts.scheme in ("http", "https") and bool(parts.hostname)
@@ -499,6 +511,9 @@ class Endpoints:
         if True not in kinds:
             return [Variant()]
         place, allowed = self._stream_key(operation)
+        if place and not chosen & allowed:
+            # The key cannot ask for this answer, so it stays an ordinary parameter.
+            place = ""
         if place and chosen & allowed:
             if wish is None and chosen - allowed == {False}:
                 what = "answer without events left out, because stream is always true"
@@ -526,19 +541,28 @@ class Endpoints:
 
     def _truths(self, properties: Json) -> set[bool]:
         """Return the values of a property ``stream``, if it is a boolean."""
-        schema, _ = self.definition.follow(properties.get("stream"))
-        parts = [schema]
-        for word in ("anyOf", "oneOf", "allOf"):
-            parts += [self.definition.follow(p)[0] for p in _list(schema, word)]
-        found: set[bool] = set()
-        for part in parts:
-            kind = part.get("type")
-            values = part.get("enum", [part["const"]] if "const" in part else None)
-            if isinstance(values, list):
-                found |= {value for value in values if isinstance(value, bool)}
-            elif kind == "boolean" or (isinstance(kind, list) and "boolean" in kind):
-                found |= {True, False}
-        return found
+        return self._allowed(properties.get("stream")) or set()
+
+    def _allowed(self, raw: Any, depth: int = 0) -> Optional[set[bool]]:
+        """Return the booleans that a schema allows, or ``None`` if it does not say.
+
+        Any alternative of anyOf or oneOf may be taken, but every part of allOf
+        holds, also inside each other.
+        """
+        schema, _ = self.definition.follow(raw)
+        if depth > 20 or not isinstance(schema, dict):
+            return None
+        limits = [_booleans(schema)]
+        alternatives = [
+            self._allowed(part, depth + 1)
+            for word in ("anyOf", "oneOf")
+            for part in _list(schema, word)
+        ]
+        if any(found is not None for found in alternatives):
+            limits.append(set().union(*(f for f in alternatives if f is not None)))
+        limits += [self._allowed(part, depth + 1) for part in _list(schema, "allOf")]
+        known = [found for found in limits if found is not None]
+        return set.intersection(*known) if known else None
 
     def _endpoint(
         self, name: str, base: str, operation: Operation, variant: Variant
@@ -1302,7 +1326,8 @@ class Endpoints:
         if not _says_something(schema):
             return "str"
         variants = self._alternatives(schema)
-        open_variants = [v for v in variants if not _is_done(v[1])]
+        entire = operation.settings.events != "data"
+        open_variants = [v for v in variants if not _is_done(v[1], entire)]
         envelope = operation.settings.events == "envelope" or item is not None
         if operation.settings.events is None and item is None:
             envelope = bool(open_variants) and all(
@@ -1320,7 +1345,7 @@ class Endpoints:
             if envelope:
                 data = self.models.shape(raw).flat().properties.get("data", {})
             target, _ = self.definition.follow(data)
-            if _is_done(target):
+            if _is_done(target, False):
                 continue
             if "json" in str(target.get("contentMediaType", "")):
                 data = target.get("contentSchema", {})
@@ -1383,7 +1408,16 @@ class Endpoints:
                 continue
             response, ref = self.definition.follow(raw, operation.place)
             content = response.get("content")
-            for media, body in content.items() if isinstance(content, dict) else ():
+            content = content if isinstance(content, dict) else {}
+            medias = [media.split(";")[0].strip().lower() for media in content]
+            if medias and not any(map(_is_json, medias)):
+                if any(not m.startswith("text/") or "xml" in m for m in medias):
+                    # Plain text needs no model. Anything else has no type.
+                    self.notes.add(
+                        "error body that is not JSON, only in error.response",
+                        f"{operation.place} {status}",
+                    )
+            for media, body in content.items():
                 if not _is_json(media.lower()) or not isinstance(body, dict):
                     continue
                 hint = pascal(ref.rpartition("/")[2]) if ref else (
@@ -1475,12 +1509,24 @@ def _is_form(media: str) -> bool:
     return bare in ("multipart/form-data", "application/x-www-form-urlencoded")
 
 
-def _is_done(schema: Json) -> bool:
-    """Tell whether a schema only describes the end of a stream."""
-    data = schema.get("properties")
-    if isinstance(data, dict) and isinstance(data.get("data"), dict):
-        schema = data["data"]
-    return schema.get("const") == "[DONE]" or schema.get("enum") == ["[DONE]"]
+def _is_done(schema: Any, whole: bool = True) -> bool:
+    """Tell whether a schema only describes the end of a stream.
+
+    Args:
+        schema: The schema of the data, or of a whole event.
+        whole: Whether it may describe a whole event, whose ``data`` counts.
+    """
+    if not isinstance(schema, dict):
+        return False
+    fields = schema.get("properties")
+    if (
+        whole
+        and isinstance(fields, dict)
+        and isinstance(fields.get("data"), dict)
+        and fields.keys() <= {"event", "data", "id", "retry"}
+    ):
+        schema = fields["data"]
+    return bool(schema.get("const") == "[DONE]" or schema.get("enum") == ["[DONE]"])
 
 
 def _is_text(schema: Json) -> bool:
@@ -1503,6 +1549,19 @@ def _share_pages(services: list[ServiceClass]) -> dict[str, str]:
         if found.get("pagination") in names:
             found["pagination"] = names[found["pagination"]]
     return {name: code for code, name in names.items()}
+
+
+def _booleans(schema: Any) -> Optional[set[bool]]:
+    """Return the booleans that a schema allows, or ``None`` if it does not say."""
+    if not isinstance(schema, dict):
+        return None
+    kind = schema.get("type")
+    values = schema.get("enum", [schema["const"]] if "const" in schema else None)
+    if isinstance(values, list):
+        return {value for value in values if isinstance(value, bool)}
+    if kind == "boolean" or (isinstance(kind, list) and "boolean" in kind):
+        return {True, False}
+    return None
 
 
 def _is_json(media: str) -> bool:

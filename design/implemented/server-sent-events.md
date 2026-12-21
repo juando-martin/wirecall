@@ -79,6 +79,16 @@ miss events when the server does not support it. If a stream breaks, the loop ra
 def events(self, *, last_id: Annotated[Optional[str], HeaderParam("Last-Event-ID")] = None) -> Stream[Event[Job]]: ...
 ```
 
+`last_event_id` of the stream is the id to send. It also counts a block with an id and no data,
+which yields no event, as browsers do:
+
+```python
+with api.events() as events:
+    for event in events:
+        ...
+# after a TransportError: api.events(last_id=events.last_event_id)
+```
+
 Retries before the first answer work as in every call.
 
 **Silence:** the read timeout, 30 seconds by default, also applies between events. Comments that

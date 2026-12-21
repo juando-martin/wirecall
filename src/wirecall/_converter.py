@@ -668,33 +668,39 @@ class Converter(BaseConverter):
         model = self._model(tp)
         if not isinstance(data, dict):
             raise _mismatch(model.cls.__name__, data)
-        values = {}
+        values: dict[str, Any] = {}
+        # Fields that the constructor does not take get the data afterwards, as
+        # writing the object gives them.
+        later: dict[str, Any] = {}
         known = set()
         for field in model.fields:
             known.add(field.key)
-            if not field.init:
-                continue
             if field.key not in data:
-                if field.required:
+                if field.required and field.init:
                     raise StructureError("missing", f".{field.name}")
                 continue
             try:
-                values[field.name] = self._read(data[field.key], field.type, coerce)
+                value = self._read(data[field.key], field.type, coerce)
             except StructureError as error:
                 raise error.inside(f".{field.name}") from error.__cause__
+            (values if field.init else later)[field.name] = value
         if self.unknown == "error":
             for key in data:
                 if key not in known:
                     self._reject_unknown(key)
         if model.by_attributes:
             instance: Any = object.__new__(model.cls)
-            for name, value in values.items():
+            for name, value in {**values, **later}.items():
                 setattr(instance, name, value)
             return instance
         try:
-            return model.cls(**values)
+            instance = model.cls(**values)
         except (ValueError, TypeError) as error:
             raise StructureError(f"{model.cls.__name__}: {error}") from error
+        for name, value in later.items():
+            # Frozen classes refuse setattr.
+            object.__setattr__(instance, name, value)
+        return instance
 
     # -- unions ---------------------------------------------------------------
 

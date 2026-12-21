@@ -495,6 +495,8 @@ def test_the_link_header(header, url):
     [
         (CursorPages("after", "next", items="data"), page([1], next="same"), 1),
         (LinkPages("next", items="data"), page([1], next="/items"), 0),
+        # A request has no fragment, so it does not make another page.
+        (LinkPages("next", items="data"), page([1], next="/items#more"), 0),
         (NumberPages("page", items="data"), page([1]), 1),
         (OffsetPages("offset", items="data"), page([1]), 1),
         (OffsetPages("offset", items="data", total="no", more="no"), page([1]), 1),

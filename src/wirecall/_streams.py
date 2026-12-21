@@ -53,6 +53,7 @@ class Stream(Iterator[T], Generic[T]):
     # Set here too, for subclasses that do not call __init__().
     _closed = False
     _failed = False
+    _events: Any = None
 
     def __init__(self, response: Response, items: Iterator[T]) -> None:
         self._response = response
@@ -62,6 +63,16 @@ class Stream(Iterator[T], Generic[T]):
     def response(self) -> Response:
         """The response that it reads, with its status and headers."""
         return self._response
+
+    @property
+    def last_event_id(self) -> Optional[str]:
+        """The last id that a stream of server-sent events has given.
+
+        It also counts the id of a block without data, which yields no event. Send it
+        as ``Last-Event-ID`` to go on after the stream breaks. ``None`` for other
+        streams, and until the server gives an id.
+        """
+        return getattr(self._events, "last_id", None)
 
     def __iter__(self) -> Stream[T]:
         return self
@@ -146,6 +157,7 @@ class AsyncStream(AsyncIterator[T], Generic[T]):
         self._decoder = decoder
         self._response: Optional[AsyncResponse] = None
         self._items: Optional[AsyncItems[T]] = None
+        self._made: Any = None
         self._closed = False
 
     @property
@@ -158,6 +170,16 @@ class AsyncStream(AsyncIterator[T], Generic[T]):
         if self._response is None:
             raise RuntimeError(_UNSENT)
         return self._response
+
+    @property
+    def last_event_id(self) -> Optional[str]:
+        """The last id that a stream of server-sent events has given.
+
+        It also counts the id of a block without data, which yields no event. Send it
+        as ``Last-Event-ID`` to go on after the stream breaks. ``None`` for other
+        streams, and until the server gives an id.
+        """
+        return getattr(self._made, "last_id", None)
 
     def __aiter__(self) -> AsyncStream[T]:
         return self
@@ -181,7 +203,8 @@ class AsyncStream(AsyncIterator[T], Generic[T]):
             raise RuntimeError(_USED)
         response = await opener()
         try:
-            self._items = AsyncItems(response, self._decoder(response))
+            self._made = self._decoder(response)
+            self._items = AsyncItems(response, self._made)
         except BaseException:
             await response.close()
             raise

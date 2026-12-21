@@ -75,6 +75,8 @@ created. It knows names, dots and whole numbers in brackets, and nothing is ever
 
 - **The caller can begin anywhere.** An offset or page number that the call gives is the first one;
   `start` is only for calls without it.
+- **`start` is where the API begins counting**, 0 or 1, not a place to skip to: `total` and `pages`
+  are counted from it. To skip items, give the offset in the call.
 - **A page that is not full is not the last one.** Servers limit the page size and filter items, so
   stopping there would lose data. The price is one more request.
 - **An empty page** without `step` ends `OffsetPages`, whatever `total` says, because the offset could

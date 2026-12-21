@@ -96,27 +96,67 @@ class LineSplitter:
 
     def __init__(self, charset: str, limit: Optional[int]) -> None:
         self._decoder: Optional[codecs.IncrementalDecoder] = None
+        # The bytes of one code unit, in a wide charset.
+        self._unit = 0
         if charset.startswith(("utf-16", "utf-32")):
-            # The line feeds of a wide charset are not one byte.
+            # The line feeds of a wide charset are not one byte, so it is split
+            # as text, and lines are counted in the bytes that arrived.
             self._decoder = codecs.getincrementaldecoder(charset)(errors="replace")
-            charset = "utf-8"
+            self._unit = 2 if charset.startswith("utf-16") else 4
         self._charset = charset
         self._limit = limit
         self._pending: list[bytes] = []
+        self._pending_text: list[str] = []
         self._size = 0
+        # Whether the pending line ends with \r, which may begin its ending.
+        self._cr = False
 
     def feed(self, piece: bytes) -> Iterator[str]:
         """Yield the lines that a piece of any size completes."""
         if self._decoder is not None:
-            piece = self._decoder.decode(piece).encode("utf-8")
-        yield from self._split(piece)
+            yield from self._split_text(self._decoder.decode(piece))
+        else:
+            yield from self._split(piece)
 
     def finish(self) -> Iterator[str]:
         """Yield the last line, if it has no ending."""
         if self._decoder is not None:
-            yield from self._split(self._decoder.decode(b"", final=True).encode())
-        if self._size:
+            yield from self._split_text(self._decoder.decode(b"", final=True))
+            if self._size:
+                yield "".join(self._pending_text)
+        elif self._size:
             yield self._text(b"".join(self._pending))
+
+    def _width(self, text: str) -> int:
+        """Return the bytes that a text took in a wide charset."""
+        if self._unit == 4:
+            return 4 * len(text)
+        # Characters beyond U+FFFF take two units of UTF-16.
+        return 2 * len(text) + 2 * sum(1 for c in text if ord(c) > 0xFFFF)
+
+    def _split_text(self, piece: str) -> Iterator[str]:
+        """Do what `_split` does, for the text of a wide charset."""
+        first, *others = piece.split("\n")
+        self._pending_text.append(first)
+        self._size += self._width(first)
+        cr = self._unit
+        if not others:
+            # A piece without text leaves the end of the line as it was.
+            self._cr = first.endswith("\r") if first else self._cr
+            self._check(self._size - cr * self._cr)
+            return
+        lines = ("".join(self._pending_text), *others[:-1])
+        sizes = (self._size, *(self._width(line) for line in others[:-1]))
+        for line, size in zip(lines, sizes, strict=True):
+            if line.endswith("\r"):
+                line, size = line[:-1], size - cr
+            self._check(size)
+            yield line
+        last = others[-1]
+        self._pending_text = [last]
+        self._size = self._width(last)
+        self._cr = last.endswith("\r")
+        self._check(self._size - cr * self._cr)
 
     def _split(self, piece: bytes) -> Iterator[str]:
         """Yield the lines that end in a piece, and keep the rest."""
@@ -124,8 +164,10 @@ class LineSplitter:
         self._pending.append(first)
         self._size += len(first)
         if not others:
-            # The \r may belong to the ending, which does not count.
-            self._check(self._size - first.endswith(b"\r"))
+            # The \r may belong to the ending, which does not count. An empty
+            # piece leaves the end of the line as it was.
+            self._cr = first.endswith(b"\r") if first else self._cr
+            self._check(self._size - self._cr)
             return
         for line in (b"".join(self._pending), *others[:-1]):
             line = line.removesuffix(b"\r")
@@ -134,7 +176,8 @@ class LineSplitter:
         last = others[-1]
         self._pending = [last]
         self._size = len(last)
-        self._check(self._size - last.endswith(b"\r"))
+        self._cr = last.endswith(b"\r")
+        self._check(self._size - self._cr)
 
     def _check(self, length: int) -> None:
         """Raise if a line is too long."""
@@ -185,6 +228,8 @@ class EventSplitter:
         self._type = ""
         self._id: Optional[str] = None
         self._retry: Optional[int] = None
+        #: The id of the last block that has ended, also one without data.
+        self.last_id: Optional[str] = None
 
     def feed(self, piece: bytes) -> Iterator[RawEvent]:
         """Yield the events that a piece completes."""
@@ -236,6 +281,8 @@ class EventSplitter:
 
     def _finished(self) -> Optional[RawEvent]:
         """Return the event that an empty line ends, if it has data."""
+        # The standard takes the id of every block that ends, as browsers do.
+        self.last_id = self._id
         event = None
         if self._data:
             data = "\n".join(self._data)

@@ -426,6 +426,11 @@ class Events:
         self._splitter = EventSplitter(response._limits.max_line_length)
         self._number = 0
 
+    @property
+    def last_id(self) -> Optional[str]:
+        """The id of the last block of the stream, also one without data."""
+        return self._splitter.last_id
+
     def feed(self, piece: bytes) -> Iterator[Event[Any]]:
         """Yield the events that a piece completes."""
         return self._convert(self._splitter.feed(piece))
@@ -564,7 +569,9 @@ class EventReader(StreamReader):
         """Check the media type, then give the response to the stream."""
         decoder = Events(self.type, response, context)
         response._hand_over()
-        return Stream(response, response._decoded(decoder))
+        stream = Stream(response, response._decoded(decoder))
+        stream._events = decoder
+        return stream
 
 
 class AsyncStreamReader(BaseReader):

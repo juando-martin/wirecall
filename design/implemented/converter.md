@@ -58,8 +58,9 @@ Sending reads each field from the instance. Receiving converts each value and ca
 1. Fields are the public annotated attributes, including inherited ones. `ClassVar` attributes and names starting with `_` are skipped.
 2. If the class has an `__init__`, every field must be one of its arguments, and every other argument must have a default. The library never bypasses an `__init__` that does not match, since that could build an invalid object.
 3. If the class has no `__init__`, an empty instance is created and its attributes are set. A missing field falls back to its class-level default, or fails if it has none.
-4. A class with no annotated fields is never converted by guesswork. It raises a `TypeError` that names the class and suggests a hook.
-5. A registered hook always wins.
+4. A dataclass field with `init=False` is sent like any other, and read back after `__init__`, by `object.__setattr__`, so frozen classes work too. Without it in the data, it keeps what `__init__` gave it.
+5. A class with no annotated fields is never converted by guesswork. It raises a `TypeError` that names the class and suggests a hook.
+6. A registered hook always wins.
 
 The documentation recommends `@dataclass` for new models: it costs one line and adds `__repr__` and `__eq__`. Annotated classes are for code that has its own `__init__` or cannot be edited. The documentation also warns that every public annotated attribute is sent, including one such as `password`. Types that map to a single JSON value, such as `Money` to `"10 EUR"`, need a hook.
 

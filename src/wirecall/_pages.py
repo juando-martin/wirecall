@@ -367,7 +367,9 @@ class OffsetPages(_Counted):
             Without it, the items are counted, which repeats some if the server
             filters a page after cutting it.
         total: Where the number of all items is.
-        start: The offset of the first page, if the call does not give one.
+        start: The offset of the first item of the list, 0 or 1 as the API counts.
+            It is the offset of the first page if the call does not give one, and
+            ``total`` is counted from it. To skip items, give the offset in the call.
         items: Where the list is. ``None`` means that the body is the list.
         more: Where a boolean says whether there are more pages. If it is in the
             answer, it decides.

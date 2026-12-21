@@ -21,6 +21,7 @@ from wirecall import (
     Body,
     Client,
     DeadlineExceeded,
+    HTTPError,
     NumberPages,
     Paginated,
     RateLimit,
@@ -89,6 +90,7 @@ class Api(Client):
 SYNC_ONLY = {
     "test_clients_of_one_class_count_apart": "compares two clients of one class",
     "test_a_flow_that_logs_in_each_time_ends": "the token function calls the client",
+    "test_both_waits_around_a_new_token_count_against_max_wait": "the token function calls the client",
 }
 form = "sync"
 
@@ -354,6 +356,39 @@ def test_the_request_after_a_401_waits(mock, clock):
     assert api.get() == b"ok"
     assert waited(clock) == 10
     assert mock.requests[-1].headers["Authorization"] == "Bearer new"
+
+
+def test_the_token_after_a_401_is_fetched_after_the_wait(mock, clock):
+    mock.on("GET", "/x", [MockResponse(401), OK])
+    fetched = []
+
+    def fetch():
+        fetched.append(clock.monotonic())
+        return f"t{len(fetched)}"
+
+    api = make(mock, request_rate_limit=ONE, auth=RefreshingAuth(fetch))
+    start = clock.monotonic()
+    assert api.get() == b"ok"
+    # A short-lived token would otherwise age during the wait.
+    assert [t - start for t in fetched] == [0, 10]
+
+
+def test_a_second_401_is_returned_at_once(mock, clock):
+    mock.on("GET", "/x", MockResponse(401))
+    tokens = iter(["old", "new"])
+    api = make(mock, request_rate_limit=ONE, auth=RefreshingAuth(lambda: next(tokens)))
+    with pytest.raises(HTTPError):
+        api.get()
+    # One wait, for the request with the new token; none for the final 401.
+    assert waited(clock) == 10
+
+
+def test_a_401_without_a_new_token_does_not_wait(mock, clock):
+    mock.on("GET", "/x", MockResponse(401))
+    api = make(mock, request_rate_limit=ONE, auth=BearerAuth("tok"))
+    with pytest.raises(HTTPError):
+        api.get()
+    assert waited(clock) == 0
 
 
 def test_a_slow_flow_takes_no_place_when_the_deadline_passes(mock, clock):
@@ -678,3 +713,36 @@ def test_a_huge_retry_after_is_capped(mock, clock, seconds):
         api.get()
     api.other()
     assert waited(clock) == 86400
+
+
+def test_a_401_that_cannot_be_sent_again_in_time_is_the_result(mock, clock):
+    mock.on("GET", "/x", [MockResponse(401), OK])
+    fetched = []
+
+    def fetch():
+        fetched.append(1)
+        return f"t{len(fetched)}"
+
+    api = make(mock, request_rate_limit=RateLimit(1, per=10, max_wait=0), auth=RefreshingAuth(fetch))
+    with pytest.raises(HTTPError) as caught:
+        api.get()
+    assert caught.value.response.status_code == 401
+    # No token is fetched for a request that could not be sent.
+    assert fetched == [1]
+
+
+def test_both_waits_around_a_new_token_count_against_max_wait(mock, clock):
+    mock.on("GET", "/x", [MockResponse(401), OK])
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        # The second token comes from a login under the same limit, which takes
+        # the place that the first wait found.
+        return "t1" if len(calls) == 1 else api.login()
+
+    api = make(mock, request_rate_limit=RateLimit(1, per=10, max_wait=15), auth=RefreshingAuth(fetch))
+    with pytest.raises(RateLimitExceeded):
+        api.get()
+    # 10 s before the token, and not another 10 s after it.
+    assert waited(clock) == 10

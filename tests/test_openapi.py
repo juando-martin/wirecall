@@ -539,6 +539,9 @@ def test_open_objects_and_arrays(make):
             nulls={"type": "array", "items": {"type": ["integer", "null"]}},
             floats={"enum": [1.5, 2.5]},
             yes={"const": True},
+            closed={"type": "array", "prefixItems": [INT, STR], "items": False, "minItems": 2},
+            shorter={"type": "array", "prefixItems": [INT, STR], "items": False},
+            nothing={"enum": [None]},
         )
     }
     result_of(make, ref("M"), schemas)
@@ -547,11 +550,14 @@ def test_open_objects_and_arrays(make):
         "Optional[Dict[str, int]]",
         "Optional[Dict[str, str]]",
         "Optional[List[int]]",
-        "Optional[List[Union[int, str]]]",
+        "Optional[List[Any]]",
         "Optional[List[Any]]",
         "Optional[List[Optional[int]]]",
         "Optional[float]",
         "Optional[Literal[True]]",
+        "Optional[Tuple[int, str]]",
+        "Optional[List[Union[int, str]]]",
+        "None",
     ]
 
 

@@ -112,6 +112,8 @@ class PetStore(Client):
 | Required `readOnly` or `writeOnly` fields, in a model used both ways | Two classes, `Pet` and `PetInput`. Otherwise one |
 | `date-time`, `date`, `time`, `uuid`, `byte`, `decimal` | `datetime`, `date`, `time`, `UUID`, `bytes`, `Decimal` |
 | Discriminator | The tag of each model becomes its `Literal`, also from a `mapping` or a base class |
+| `prefixItems` | `Tuple[int, str]` if no other items may follow and all must be there. Otherwise a `List` of all the types that may come, or `List[Any]` if `items` allows anything |
+| An enum of only `null` | `None` |
 | No type, or a recursive type that is not an object | `Any` |
 
 A missing required field is an error when reading. `optional_fields` in the configuration
@@ -149,12 +151,16 @@ says `Optional`.
   always shows it. An endpoint on another origin gets `auth=None`, and so neither credentials nor
   headers of the client, unless `trusted_servers` lists it. A definition may be wrong or
   tampered with, and a failed call is better than a token sent to a stranger. A server without
-  encryption next to one with it is refused.
+  encryption next to one with it is refused. A relative address, such as `/v2` for one
+  operation, is joined with the server of the client, with a note: by the standard it is
+  relative to the place of the definition, which the command does not know. A relative server
+  of the whole definition gives no `base_url`; the client then needs `base_url=`.
 - **Security:** the docstring of the client shows the credentials to use. An OAuth2 scheme with an `https` token URL also shows `ClientCredentials` or `RefreshToken`, only as text. `security: []` gives
   `auth=None`.
 - **Errors:** the most common model for each status goes to the client, as `error_models`. An
   endpoint lists its own only if they differ. If all of them are the same, one `"default"`
-  replaces the list.
+  replaces the list. An error body that is neither JSON nor plain text, such as XML, is noted;
+  it stays in `error.response`.
 - **Webhooks and callbacks** go into `webhooks.py`, with a [`Webhook`](webhooks.md#generated-code) for
   each and its model in `models.py`.
 - Links, cookie parameters and XML are reported.

@@ -50,7 +50,7 @@ _SHAPE = {
 #: The order of the members of a union. Wirecall tries them one after the other, so
 #: what accepts less has to come first.
 _RANKS = {
-    "literal": 0, "bool": 1, "int": 2, "float": 3, "UUID": 4, "dt.date": 5,
+    "None": 0, "literal": 0, "bool": 1, "int": 2, "float": 3, "UUID": 4, "dt.date": 5,
     "dt.datetime": 6, "dt.time": 7, "Decimal": 8, "bytes": 9, "file": 9, "model": 20,
     "list": 21, "dict": 22, "str": 30,
 }  # fmt: skip
@@ -89,6 +89,7 @@ class Type:
         null: Whether it can also be ``None``.
         item: The type of the items of a list.
         members: The members of a union.
+        parts: The types of the items of a tuple, in order.
         values: The values of a literal.
         named: Whether the code is a name for something else.
     """
@@ -98,6 +99,7 @@ class Type:
     null: bool = False
     item: Optional[Type] = None
     members: tuple[Type, ...] = ()
+    parts: tuple[Type, ...] = ()
     values: tuple[Any, ...] = ()
     named: bool = False
 
@@ -108,12 +110,18 @@ class Type:
 
     def maybe(self) -> str:
         """Return the code for a value that may be ``None``."""
-        return self.code if self.kind == "any" else f"Optional[{self.code}]"
+        if self.kind == "any" or self.code == "None":
+            return self.code
+        return f"Optional[{self.code}]"
 
     @property
     def unsettable(self) -> str:
         """The code for a value that may be ``None`` or left out."""
-        return self.code if self.kind == "any" else f"Union[{self.code}, None, Unset]"
+        if self.kind == "any":
+            return self.code
+        if self.code == "None":
+            return "Union[None, Unset]"
+        return f"Union[{self.code}, None, Unset]"
 
     @property
     def simple(self) -> bool:
@@ -125,6 +133,8 @@ class Type:
     @property
     def flat(self) -> bool:
         """Whether it is simple, or a list of simple values."""
+        if self.parts:
+            return all(part.simple for part in self.parts)
         if self.kind == "list":
             return self.item is not None and self.item.simple
         return self.simple
@@ -300,7 +310,7 @@ def _widen(first: Any, second: Any) -> Any:
 
 def _has_model(tp: Type) -> bool:
     """Tell whether a type is a model, or has one inside."""
-    inner = (*tp.members, *([tp.item] if tp.item else []))
+    inner = (*tp.members, *tp.parts, *([tp.item] if tp.item else []))
     return tp.kind == "model" or any(map(_has_model, inner))
 
 
@@ -308,8 +318,15 @@ def as_text(tp: Type) -> Type:
     """Return the type for a place that holds only text, where base64 is a ``str``."""
     if tp.kind == "scalar" and tp.code == "bytes":
         return replace(tp, code="str")
+    if tp.parts:
+        parts = tuple(map(as_text, tp.parts))
+        if parts == tp.parts:
+            return tp
+        code = f"Tuple[{', '.join(part.optional for part in parts)}]"
+        return Type(code, "list", tp.null, parts=parts)
     if tp.kind == "list" and tp.item is not None:
-        item = as_text(tp.item)
+        # Items of any type arrive as text here, as a value of any type does.
+        item = STR if tp.item.kind == "any" else as_text(tp.item)
         same = item == tp.item
         return tp if same else Type(f"List[{item.optional}]", "list", tp.null, item)
     if tp.kind == "union":
@@ -611,6 +628,23 @@ class Models:
             items = schema.get("items")
             first = schema.get("prefixItems")
             if isinstance(first, list) and first:
+                closed = items is False or (
+                    isinstance(items, dict) and items == {"not": {}}
+                )
+                least = schema.get("minItems", 0)
+                if closed and type(least) is int and least >= len(first):
+                    # Exactly these items, in this order.
+                    found = tuple(
+                        self.type(
+                            part, f"{hint}Item{index}", way, files=files, where=where
+                        )
+                        for index, part in enumerate(first, 1)
+                    )
+                    code = f"Tuple[{', '.join(part.optional for part in found)}]"
+                    return Type(code, "list", parts=found)
+                if not closed and not isinstance(items, dict):
+                    # Any items may follow those of prefixItems.
+                    return Type("List[Any]", "list", item=ANY)
                 parts = [*first, *([items] if isinstance(items, dict) else [])]
                 item = self._union(parts, hint, way, False, files, where)
             else:
@@ -678,7 +712,8 @@ class Models:
                 return replace(self._join(parts, hint, way), null=null)
             kept.setdefault((type(value), value), value)
         if not kept:
-            return ANY
+            # Only null is allowed, or nothing at all.
+            return Type("None", null=True) if None in values else ANY
         found = self._literal(tuple(kept.values()), hint, way, kind == "number")
         return replace(found, null=null)
 
@@ -733,6 +768,10 @@ class Models:
                 continue
             label = _label(part, hint, number)
             member = self.type(part, label, way, files=files, where=where)
+            if member.code == "None":
+                # Only null, as from {"const": null}.
+                null = True
+                continue
             null = null or (member.null and member.kind != "any")
             found.append(replace(member, null=False))
         if any(member.kind == "any" for member in found):
@@ -1078,9 +1117,7 @@ class Models:
             code, default = tp.optional, ""
             if not must:
                 if sends and tp.null:
-                    code = (
-                        "Any" if tp.kind == "any" else f"Union[{tp.code}, None, Unset]"
-                    )
+                    code = tp.unsettable
                     default = " = UNSET"
                 else:
                     code, default = tp.maybe(), " = None"

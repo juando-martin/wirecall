@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast, overload
 from urllib.parse import quote, unquote_plus, urljoin, urlsplit
 
-from ._clock import Deadline, get_clock
+from ._clock import Clock, Deadline, get_clock
 from ._content import BodyContent, Content, as_content
 from ._core import run
 from ._errors import (
@@ -552,12 +552,15 @@ class BaseResponse(BodyReader):
         return f"<Response {self.status_code} {self.describe()}>"
 
 
-def retry_after_of(headers: Headers, default: float = 0.0) -> float:
+def retry_after_of(
+    headers: Headers, default: float = 0.0, clock: Optional[Clock] = None
+) -> float:
     """Return the seconds to wait according to the ``Retry-After`` of some headers.
 
     Args:
         headers: The header fields of a response.
         default: The result if the header is missing or not valid.
+        clock: The clock that tells the time for a date, if not the current one.
 
     Returns:
         Zero or more seconds. A date in the past gives zero.
@@ -569,7 +572,7 @@ def retry_after_of(headers: Headers, default: float = 0.0) -> float:
         when = email.utils.parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError):
         return max(0.0, default)
-    return max(0.0, when.timestamp() - get_clock().time())
+    return max(0.0, when.timestamp() - (clock or get_clock()).time())
 
 
 class Response(BaseResponse):

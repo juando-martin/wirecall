@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, Optional, Union
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
-from ._auth import AsyncAuth, Auth, AuthSteps
+from ._auth import AsyncAuth, Auth, AuthSteps, MultiAuth, RefreshingAuth
 from ._clock import get_clock
 from ._core import Operations, ResponseT
 from ._errors import (
@@ -358,6 +358,14 @@ class Sender(Generic[ResponseT]):
             )
         return True
 
+    async def _early_room(self, turn: Turn, request: Request) -> bool:
+        """Wait for room, as `_room`, and tell whether there is any in time."""
+        try:
+            await self._room(turn, request)
+        except (DeadlineExceeded, RateLimitExceeded):
+            return False
+        return True
+
     async def _take(self, turn: Turn, request: Request) -> None:
         """Wait until the request has a place under every limit."""
         while not self._took(turn, request):
@@ -420,11 +428,30 @@ class Sender(Generic[ResponseT]):
                 restarted = True
                 await steps.close()
                 steps = None
+            renewed = False
+            # The turn of a request that waited before its token was fetched, so
+            # that both waits together stay within max_wait.
+            early: Optional[Turn] = None
+            early_origin = None
             while True:
                 _mark_secrets(request, signed)
                 response = await self._exchange(turn, signed.copy(), attempt)
                 if response.status_code >= 400:
                     await self._read_ahead(response)
+                if (
+                    response.status_code == 401
+                    and not renewed
+                    and signed.replayable
+                    and _renews(auth)
+                ):
+                    # Wait before the token is fetched, so that it is new when it
+                    # is sent. A wait that fails leaves the 401 as the result. The
+                    # token is renewed once, so a second 401 is final.
+                    renewed = True
+                    early, early_origin = self._turn(signed), origin_of(signed.url)
+                    if not await self._early_room(early, request):
+                        # The request could not be sent again in time.
+                        return response
                 again = await steps.advance(response)
                 if again is None or not again.replayable:
                     # A body that cannot be sent again makes this the result.
@@ -432,7 +459,11 @@ class Sender(Generic[ResponseT]):
                 signed = again
                 await response._discard()
                 response = None
-                turn = self._turn(signed)
+                if early is not None and origin_of(signed.url) == early_origin:
+                    turn = early
+                else:
+                    turn = self._turn(signed)
+                early = None
                 # The deadline of the call, which a new request may not carry.
                 await self._take(turn, request)
         except BaseException:
@@ -498,6 +529,13 @@ class Sender(Generic[ResponseT]):
             )
         response._limits = self.settings.limits
         return response
+
+
+def _renews(auth: Any) -> bool:
+    """Tell whether an auth fetches a new token after a 401."""
+    if isinstance(auth, RefreshingAuth):
+        return True
+    return isinstance(auth, MultiAuth) and any(map(_renews, auth._parts))
 
 
 def _least(timeout: Optional[float], left: float) -> float:

@@ -54,30 +54,47 @@ def _to_json(data: Any, types: Iterable[Any]) -> str:
     number that a float cannot hold is written as a string where the type allows
     a ``Decimal`` and nothing that would take the string or the float instead.
     """
+    parts: list[str] = []
+    _write(data, types, parts)
+    return "".join(parts)
+
+
+def _write(data: Any, types: Iterable[Any], parts: list[str]) -> None:
+    """Add the JSON of a value to the parts.
+
+    Every level writes into the same list: joining the text of each level would
+    copy a deep value once for every level above it.
+    """
     if isinstance(data, ExactFloat):
         exact = decimal.Decimal(data.text)
         if exact == decimal.Decimal(repr(float(data))):
-            return data.text
+            parts.append(data.text)
+            return
         wanted = list(_flat(types))
         others = (str, float, Any, object)
         if decimal.Decimal in wanted and not any(tp in others for tp in wanted):
-            return json.dumps(data.text)
-        return data.text
-    if isinstance(data, list):
+            parts.append(json.dumps(data.text))
+        else:
+            parts.append(data.text)
+    elif isinstance(data, list):
         flat = list(_flat(types))
-        items = (
-            _to_json(item, _item_types(flat, index, len(data)))
-            for index, item in enumerate(data)
-        )
-        return f"[{','.join(items)}]"
-    if isinstance(data, dict):
+        parts.append("[")
+        for index, item in enumerate(data):
+            if index:
+                parts.append(",")
+            _write(item, _item_types(flat, index, len(data)), parts)
+        parts.append("]")
+    elif isinstance(data, dict):
         flat = list(_flat(types))
-        pairs = (
-            f"{json.dumps(key)}:{_to_json(value, _value_types(flat, key))}"
-            for key, value in data.items()
-        )
-        return f"{{{','.join(pairs)}}}"
-    return json.dumps(data)
+        parts.append("{")
+        for index, (key, value) in enumerate(data.items()):
+            if index:
+                parts.append(",")
+            parts.append(f"{json.dumps(key)}:")
+            _write(value, _value_types(flat, key), parts)
+        parts.append("}")
+    else:
+        parts.append(json.dumps(data))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -11,7 +11,7 @@ import math
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional, TypeVar
 
-from ._clock import get_clock
+from ._clock import Clock, get_clock
 from ._errors import WaitTimeout
 from ._messages import AsyncResponse, BaseResponse, Response, retry_after_of
 from ._readers import WithResponse
@@ -151,11 +151,12 @@ def _done(done: Callable[[T], object], result: T) -> bool:
     return bool(answer)
 
 
-def _retry_after(result: Any) -> Optional[float]:
+def _retry_after(result: Any, clock: Clock) -> Optional[float]:
     """Return the seconds of ``Retry-After`` in a result, or ``None``."""
     if isinstance(result, (BaseResponse, WithResponse)):
         if "retry-after" in result.headers:
-            return retry_after_of(result.headers)
+            # The clock of the wait, like its deadline.
+            return retry_after_of(result.headers, clock=clock)
     return None
 
 
@@ -192,7 +193,7 @@ class _Loop:
                 seconds=self.deadline,
             )
         wait = self.pause
-        after = _retry_after(result)
+        after = _retry_after(result, self.clock)
         if after is not None:
             if left is not None and after > left:
                 raise WaitTimeout(
