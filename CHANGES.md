@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.0 (2026-12-21)
 
 - Rate limits: `request_rate_limit=RateLimit(10, per=1.0)` on a client, a service or an endpoint
   makes requests wait in place of being refused with 429. The limits of all three add up. After a

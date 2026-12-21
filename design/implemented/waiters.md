@@ -1,6 +1,6 @@
 # Waiters
 
-Dec 21, 2026 · implemented, not yet released
+Dec 21, 2026 · implemented in 0.5.0
 
 Some work of a server takes minutes: an export, a build, a payment. The API gives an object with a
 status, and the client asks until it is done. Today everybody writes that loop again.

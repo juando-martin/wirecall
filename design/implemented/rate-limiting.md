@@ -1,6 +1,6 @@
 # Rate limiting
 
-Dec 20, 2026 · implemented, not yet released
+Dec 20, 2026 · implemented in 0.5.0
 
 Many APIs allow a number of requests in a period, and answer 429 to the rest. A client that knows
 the number can wait before it sends:

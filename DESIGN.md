@@ -1,6 +1,6 @@
 # Wirecall: typed, declarative HTTP clients for Python — design
 
-Dec 20, 2026 · @Juando · revision 19
+Dec 21, 2026 · @Juando · revision 20
 
 This page gives the goals and says where everything is. What exists and what is only an
 idea are kept apart.
@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how version 0.4.0 works, and why. Rate limiting, the OAuth2 helpers and waiters are implemented too, but not yet released.
+This is how version 0.5.0 works, and why.
 
 | Document | What it covers |
 | --- | --- |

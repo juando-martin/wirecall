@@ -1,6 +1,6 @@
 # OAuth2 helpers
 
-Dec 21, 2026 · implemented, not yet released
+Dec 21, 2026 · implemented in 0.5.0
 
 `RefreshingAuth` already fetches a token, keeps it, shares it between threads and tasks, and fetches
 another after a 401. For OAuth2 (RFC 6749) it lacks the request that gets the token, renewal before
