@@ -519,14 +519,7 @@ class BaseResponse(BodyReader):
         Returns:
             Zero or more seconds. A date in the past gives zero.
         """
-        value = self.headers.get("retry-after", "").strip()
-        if value.isascii() and value.isdigit():
-            return float(value)
-        try:
-            when = email.utils.parsedate_to_datetime(value)
-        except (TypeError, ValueError, IndexError):
-            return max(0.0, default)
-        return max(0.0, when.timestamp() - get_clock().time())
+        return retry_after_of(self.headers, default)
 
     def _wait_time(self, default: float) -> float:
         """Return how long to wait, or raise if the deadline comes first."""
@@ -557,6 +550,26 @@ class BaseResponse(BodyReader):
 
     def __repr__(self) -> str:
         return f"<Response {self.status_code} {self.describe()}>"
+
+
+def retry_after_of(headers: Headers, default: float = 0.0) -> float:
+    """Return the seconds to wait according to the ``Retry-After`` of some headers.
+
+    Args:
+        headers: The header fields of a response.
+        default: The result if the header is missing or not valid.
+
+    Returns:
+        Zero or more seconds. A date in the past gives zero.
+    """
+    value = headers.get("retry-after", "").strip()
+    if value.isascii() and value.isdigit():
+        return float(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return max(0.0, default)
+    return max(0.0, when.timestamp() - get_clock().time())
 
 
 class Response(BaseResponse):

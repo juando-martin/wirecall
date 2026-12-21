@@ -107,6 +107,10 @@ That is why async clients have no generator endpoints.
 `AsyncContent` wraps an async iterable. An iterator or an open async file can be read once,
 so it is not sent again. Async files cannot be parts of a form; pass the path instead.
 
+## Waiting
+
+`async_wait_until()` is the async form of [`wait_until()`](waiters.md). The condition stays an ordinary function. A stream it gets by mistake is closed in a task of its own on asyncio, waited for however often the call is cancelled, because a shielded scope of anyio does not stop `task.cancel()` and `asyncio.shield()` reports a failed close by itself in Python 3.14.
+
 ## Tokens
 
 - `AuthSteps` runs `async_flow()` if an auth object has it and the client is async, and

@@ -36,6 +36,8 @@
 | OAuth2 | Token functions for `RefreshingAuth`, not a new `Auth` class; no browser sign-in | Keeping and sharing tokens stays in one place; signing people in belongs to the web framework |
 | A replaced refresh token | Kept, then passed to `save`, then the access token is used; a failing `save` raises | Otherwise a lost token locks the user out without a word |
 | Token URLs | https unless `allow_http=True`; no redirects | The client secret would be sent in clear, or elsewhere |
+| Waiting for a job | Helper functions `wait_until()` and `async_wait_until()`, not options of an endpoint | They work with every endpoint, also generated ones, and the core does not change |
+| The deadline of a waiter | Required, `None` written out; it does not interrupt a call | No number fits all; a call has its own timeout |
 | Rate limits of several levels | They add up | A quota for one endpoint does not free it from the quota for all |
 | What a rate limit learns from the server | Only a 429 with `Retry-After`, which pauses every call under the same limits | Quota headers differ too much between APIs |
 | Who shares the count of a rate limit | Each client with its copies; `shared=True` for all | A limit on a class lives as long as the program, and would join different users and tests |

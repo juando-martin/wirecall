@@ -275,6 +275,13 @@ Retries
 .. autoclass:: wirecall.Retry
    :members:
 
+Waiting
+-------
+
+.. autofunction:: wirecall.wait_until
+
+.. autofunction:: wirecall.async_wait_until
+
 Rate limits
 -----------
 
@@ -327,6 +334,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.TokenError
+   :members:
+
+.. autoclass:: wirecall.WaitTimeout
    :members:
 
 .. autoclass:: wirecall.HTTPError

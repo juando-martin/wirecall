@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how version 0.4.0 works, and why. Rate limiting and the OAuth2 helpers are implemented too, but not yet released.
+This is how version 0.4.0 works, and why. Rate limiting, the OAuth2 helpers and waiters are implemented too, but not yet released.
 
 | Document | What it covers |
 | --- | --- |
@@ -38,6 +38,7 @@ This is how version 0.4.0 works, and why. Rate limiting and the OAuth2 helpers a
 | [Generators or plain methods?](design/implemented/generators.md) | The comparison that kept generators |
 | [Sending](design/implemented/sending.md) | Transport, redirects, authentication and retries |
 | [OAuth2 helpers](design/implemented/oauth2.md) | Tokens with client credentials or a refresh token, renewal before expiry, and saving a replaced refresh token |
+| [Waiters](design/implemented/waiters.md) | `wait_until()`: calling until a condition holds, with an interval, a deadline and `Retry-After` |
 | [Rate limiting](design/implemented/rate-limiting.md) | Waiting before sending in place of a 429: who counts what, pauses, and waits that are too long |
 | [Async clients](design/implemented/async.md) | How the async form differs from the sync one, streams, tokens and cancellation |
 | [Errors, logging, timeouts and settings](design/implemented/errors-and-settings.md) | Exceptions, hidden secrets, deadlines, and which setting wins |
@@ -52,7 +53,6 @@ This is how version 0.4.0 works, and why. Rate limiting and the OAuth2 helpers a
 | Document | Status |
 | --- | --- |
 | [Roadmap](design/proposed/roadmap.md) | Everything that may come, in order |
-| [Waiters](design/proposed/waiters.md) | Designed, not tried |
 | [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is

@@ -11,6 +11,9 @@
   a token. `RefreshingAuth` renews a token before it expires if its function returns the new `Token`
   with `expires_in`. A replaced refresh token is kept and passed to `save`. Errors of the token
   endpoint raise the new `TokenError`. Generated clients show the helper that fits an OAuth2 scheme.
+- Waiters: `wait_until(call, done, interval=2, deadline=300)` and `async_wait_until()` call
+  something until a condition holds, obey `Retry-After`, and raise the new `WaitTimeout` with the
+  last result at the deadline.
 - **Changed:** `request_rate_limit` is a reserved name on services and clients. An endpoint or a
   service that has it needs another name.
 - **Changed:** the `flow()` of an auth object in a sync client gets an error response with its body

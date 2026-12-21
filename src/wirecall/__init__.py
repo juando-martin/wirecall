@@ -66,6 +66,7 @@ from ._errors import (
     TransportError,
     Unauthorized,
     UnprocessableEntity,
+    WaitTimeout,
     WirecallError,
 )
 from ._fields import Discriminator, JsonName
@@ -118,6 +119,7 @@ from ._streams import (
 )
 from ._transport import AsyncTransport, Transport
 from ._version import __version__
+from ._wait import async_wait_until, wait_until
 from .backends import AsyncHttpxTransport, HttpxTransport
 
 __all__ = [
@@ -230,12 +232,15 @@ __all__ = [
     "Unset",
     "Upload",
     "Verb",
+    "WaitTimeout",
     "WirecallError",
     "WithResponse",
     "__version__",
+    "async_wait_until",
     "build_request",
     "camel_case",
     "endpoint_of",
     "service",
     "verb",
+    "wait_until",
 ]

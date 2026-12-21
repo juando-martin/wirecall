@@ -189,6 +189,10 @@ A generator                                    A plain ``async def`` method
 :doc:`testing`. ``examples/petstore.py`` and ``examples/async_petstore.py`` are a complete
 client in both forms.
 
+To wait for a job, use `wirecall.async_wait_until`, as in
+``await async_wait_until(lambda: api.jobs.get(7), lambda job: job.done, interval=2,
+deadline=300)``. The condition stays an ordinary function.
+
 Many calls at once
 ------------------
 

@@ -145,4 +145,6 @@ PetStore(url, retry=Retry(attempts=3))
 - When attempts run out, the last response or error is handled as usual.
 - A retry also waits for its [rate limits](rate-limiting.md#waiting-too-long). If that wait would be too long, there is no retry, and the last response or error is handled as usual.
 
+Retries repeat one request that failed. Waiting for a job that the server has not finished is the other kind of repetition: every call is answered, and [`wait_until()`](waiters.md) asks again until a condition holds.
+
 In generator mode the policy applies to each `yield` separately.

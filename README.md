@@ -58,7 +58,9 @@ body. The return type says how to read the response.
   refused with 429, and a deadline can limit the whole call.
 - **Safe defaults.** Calls time out, known secrets are hidden in logs, and
   credentials are sent only to the origin of the API.
-- **OAuth2 tokens.** Client credentials and refresh tokens, renewed before they expire, with
+- **Waiting for jobs.** `wait_until()` calls an endpoint until a condition holds, with an
+  interval and a deadline.
+- **OAuth2 tokens. Client credentials and refresh tokens, renewed before they expire, with
   a callback that saves a refresh token that the server replaces.
 - **Sync and async.** An async client has the same decorators, options and models, and
   runs the same code for retries, redirects and authentication.

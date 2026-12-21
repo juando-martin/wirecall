@@ -7,6 +7,7 @@ Authentication, retries and errors
    from wirecall import *
    mock.on("POST", "/login", json="token").on("GET", "/me", json={"name": "Ana"})
    mock.on("POST", "/orders").on("GET", "/teapot", status=418, json={"message": "short and stout"})
+   mock.on("GET", "/exports/7", json={"status": "failed", "reason": "too big"})
 
 Authentication
 --------------
@@ -119,6 +120,39 @@ that was refused. A request that would wait longer than ``max_wait``, 60 s by de
 
 The limit holds where requests leave the client. They can arrive closer together, so stay a
 little under the quota of the server.
+
+Waiting for a job
+-----------------
+
+Some work of a server takes minutes, such as an export or a build. `wirecall.wait_until`
+calls an endpoint until a condition holds:
+
+.. code-block:: python
+
+   class Exports(Client):
+       @GET("/exports/{export_id}")
+       def get(self, export_id: int) -> JsonObject: ...
+
+   exports = Exports("https://api.example.com")
+   job = wait_until(
+       lambda: exports.get(7),
+       lambda job: job.status != "running",  # true for every final status
+       interval=2,
+       deadline=300,
+   )
+   if job.status != "ready":
+       print("the export failed:", job.reason)
+
+Make the condition true for failures too, or the wait lasts until the deadline. The first
+call is made at once. After each other one it sleeps for ``interval``, or less if the
+deadline comes first, so the last call is made at the deadline. ``max_interval`` makes the
+interval double after each sleep. ``deadline=None`` waits for ever, and has to be written out.
+
+If the condition never holds, `wirecall.WaitTimeout` is raised; its ``last`` is the last
+result. Errors of a call end the wait; the ``retry`` policy of the client covers short failures.
+An object that does not exist yet needs ``none_on=404`` on its endpoint. A ``Retry-After`` in a
+`wirecall.Response` or `wirecall.WithResponse` makes the next call wait at least that long.
+`wirecall.async_wait_until` does the same with an asynchronous client.
 
 Settings
 --------

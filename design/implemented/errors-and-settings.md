@@ -14,6 +14,7 @@ WirecallError
 │   └── DeadlineExceeded
 ├── RateLimitExceeded       a request would wait longer than max_wait for a RateLimit; not sent
 ├── TokenError              the OAuth2 token endpoint gave no usable token; has .error, .description, .response
+├── WaitTimeout             wait_until() reached its deadline; has .last, .calls, .seconds
 ├── HTTPError               4xx, 5xx or an unfollowed 3xx; has .response
 │   ├── ClientError         BadRequest, Unauthorized, Forbidden, NotFound, Conflict,
 │   │                       UnprocessableEntity, TooManyRequests

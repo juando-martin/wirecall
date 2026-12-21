@@ -51,6 +51,33 @@ class RateLimitExceeded(WirecallError):
     """
 
 
+class WaitTimeout(WirecallError):
+    """`wait_until` reached its deadline before the condition held.
+
+    Every call was answered; the last result was not final. Its text has the
+    number of calls and the seconds, but not the result, which can hold secrets.
+
+    Args:
+        message: What happened.
+        last: The last result.
+        calls: How many calls were made.
+        seconds: The deadline, in seconds.
+
+    Attributes:
+        last: The last result.
+        calls: How many calls were made.
+        seconds: The deadline, in seconds.
+    """
+
+    def __init__(
+        self, message: str, *, last: Any, calls: int, seconds: Optional[float]
+    ) -> None:
+        super().__init__(message)
+        self.last = last
+        self.calls = calls
+        self.seconds = seconds
+
+
 class TokenError(WirecallError):
     """The token endpoint of OAuth2 gave no token that can be used.
 
