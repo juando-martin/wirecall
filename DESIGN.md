@@ -58,3 +58,9 @@ This is how version 0.5.1 works, and why. Webhooks are implemented too, but not 
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is
 deleted.
+
+## Known issues
+
+[Known issues](design/known-issues.md) lists what reviews flagged and was not fixed: small open bugs,
+rare risks, and behaviour kept on purpose, each with its source. A declined finding goes there when it
+is declined.
