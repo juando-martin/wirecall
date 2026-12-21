@@ -291,7 +291,10 @@ class RefreshToken:
 - **Renewals are coalesced.** `RefreshingAuth` fetches once in each event loop, and two loops, or two
   `RefreshingAuth` objects with one helper, may ask together. The second one waits for the lock, sees that
   `_number` has changed, and returns the token of the first, without asking. So one 401 never uses up
-  two refresh tokens, and the token is not older than the wait.
+  two refresh tokens, and the token is not older than the wait. Its `expires_in` is shortened by the
+  time since the request of the first was sent, because the second counts the life of the token from
+  when it began to wait. If the token has expired meanwhile, the second call asks the server itself.
+  (Found by a review after 0.5.0.)
 - `_save()` calls `save`, then sets `_unsaved = None`. If `save` raises, `_unsaved` stays.
 - `save` that is a coroutine function, or an object whose `__call__` is one, is a `TypeError` in
   `__init__`. A `save` that returns an awaitable all the same is a `TypeError` at the call, and the

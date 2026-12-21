@@ -737,3 +737,33 @@ def test_an_endpoint_accepts_expires_in_as_text(mock, clock):
     clock.advance(90)
     api.get()
     assert mock.requests[-1].headers["Authorization"] == "Bearer t2"
+
+
+@pytest.mark.parametrize(("life", "left", "posts"), [(60, 20, 1), (30, 30, 2)])
+def test_a_call_that_waited_gets_the_life_that_the_token_has_left(auth_server, clock, life, left, posts):
+    def slow(request):
+        clock.advance(40)  # the answer takes 40 s
+        return answer("t1", expires_in=life)
+
+    auth_server.on("POST", TOKEN_URL, slow)
+    helper = RefreshToken(TOKEN_URL, "app", "s", refresh_token="r1", transport=auth_server)
+    real = helper._lock
+
+    class Meanwhile:
+        """Another call fetches while this one waits for the lock."""
+
+        def __enter__(self):
+            helper._lock = real
+            helper()
+            real.__enter__()
+
+        def __exit__(self, *exc):
+            return real.__exit__(*exc)
+
+    helper._lock = Meanwhile()
+    token = helper()
+    assert token.access_token == "t1" and token.expires_in == pytest.approx(left)
+    # A token that expired while the call waited is not used: the call fetches its own.
+    assert len(auth_server.requests) == posts
+    # The call that fetched gets it as it came.
+    assert helper._last.expires_in == life

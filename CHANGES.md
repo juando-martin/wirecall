@@ -1,5 +1,12 @@
 # Changes
 
+## Unreleased
+
+- `RefreshToken`: a call that waited while another fetched a token gets it with the life that it has
+  left, or fetches its own if that token expired while it waited. Before, `RefreshingAuth` counted
+  the whole life from when that call began to wait, and could send a token that had expired, by up to
+  the time that the token request took.
+
 ## 0.5.0 (2026-12-21)
 
 - Rate limits: `request_rate_limit=RateLimit(10, per=1.0)` on a client, a service or an endpoint

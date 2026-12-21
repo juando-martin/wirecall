@@ -10,10 +10,11 @@ import json
 import math
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Optional, Union
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
+from ._clock import get_clock
 from ._errors import TokenError
 from ._messages import Request, Response, Timeout
 
@@ -392,6 +393,9 @@ class RefreshToken:
         self._lock = threading.Lock()
         self._number = 0
         self._last: Optional[Token] = None
+        # When the request for the last token was sent, on the clock of then.
+        self._sent = 0.0
+        self._clock = get_clock()
 
     def __call__(self) -> Token:
         """Ask for a token, unless another call just got one."""
@@ -401,7 +405,11 @@ class RefreshToken:
             if self._unsaved is not None:
                 self._save(self._unsaved)
             if self._number != seen and self._last is not None:
-                return self._last
+                older = self._older(self._last)
+                if older is not None:
+                    return older
+            clock = get_clock()
+            sent = clock.monotonic()
             response = self._request.post(
                 {"grant_type": "refresh_token", "refresh_token": self._current}
             )
@@ -410,9 +418,25 @@ class RefreshToken:
                 self._current = self._unsaved = new
                 self._save(new)
             token = read_token(response)
-            self._last = token
+            self._last, self._sent, self._clock = token, sent, clock
             self._number += 1
             return token
+
+    def _older(self, token: Token) -> Optional[Token]:
+        """Return the token of another call, with the life that it has left.
+
+        The caller counts ``expires_in`` from when it began to wait, which may be
+        long after the request for the token was sent.
+
+        Returns:
+            The token, or ``None`` if it has expired meanwhile.
+        """
+        life = seconds_of(token.expires_in)
+        clock = get_clock()
+        if life is None or clock is not self._clock:
+            return token
+        left = life - (clock.monotonic() - self._sent)
+        return replace(token, expires_in=left) if left > 0 else None
 
     def _save(self, token: str) -> None:
         """Pass a new refresh token to ``save``."""
