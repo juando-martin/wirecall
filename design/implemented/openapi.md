@@ -17,6 +17,7 @@ wirecall generate openapi.json --output src/petstore
 | `models.py` | Dataclasses, and names for enums and unions. Both forms share it |
 | `client.py` | The sync services and the client |
 | `async_client.py` | The same in async form |
+| `webhooks.py` | The [webhooks](webhooks.md) and callbacks that the API sends, if it has any |
 | `__init__.py` | Only a docstring, so that importing one form does not load the other |
 
 ```python
@@ -154,7 +155,9 @@ says `Optional`.
 - **Errors:** the most common model for each status goes to the client, as `error_models`. An
   endpoint lists its own only if they differ. If all of them are the same, one `"default"`
   replaces the list.
-- Callbacks, webhooks, links, cookie parameters and XML are reported.
+- **Webhooks and callbacks** go into `webhooks.py`, with a [`Webhook`](webhooks.md#generated-code) for
+  each and its model in `models.py`.
+- Links, cookie parameters and XML are reported.
 
 ## What wirecall got for it
 

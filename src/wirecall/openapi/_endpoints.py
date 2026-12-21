@@ -40,6 +40,7 @@ from ._names import (
 )
 from ._pagination import Paged, Pagination, Subject
 from ._settings import OperationSettings, Settings, server_origin
+from ._webhooks import Hook, Hooks
 
 VERBS = ("get", "put", "post", "delete", "patch", "head", "options", "trace", "query")
 _DECORATORS = ("get", "put", "post", "delete", "patch", "head", "options")
@@ -187,6 +188,8 @@ class Api:
         errors: The models for error bodies that most endpoints share.
         login: How to pass the credentials, as code.
         pages: The names for ways to link pages that several endpoints share.
+        webhooks: The webhooks that the API sends.
+        callbacks: The callbacks of its operations.
     """
 
     name: str
@@ -197,6 +200,8 @@ class Api:
     errors: dict[Any, str] = field(default_factory=dict)
     login: list[str] = field(default_factory=list)
     pages: dict[str, str] = field(default_factory=dict)
+    webhooks: list[Hook] = field(default_factory=list)
+    callbacks: list[Hook] = field(default_factory=list)
 
 
 class Endpoints:
@@ -217,6 +222,10 @@ class Endpoints:
         self.models = models
         self.notes = notes
         self.pagination = Pagination(definition, settings, models, notes)
+        self.hooks = Hooks(definition, models, notes)
+        self.callbacks: list[Hook] = []
+        # Worked out after all endpoints, so that their models keep their names.
+        self._callbacks: list[tuple[str, Json, str]] = []
         info = definition.root.get("info")
         self.info: Json = info if isinstance(info, dict) else {}
 
@@ -228,7 +237,7 @@ class Endpoints:
             label = self._group(operation)
             attribute = snake(label)
             groups.setdefault(attribute, (label, []))[1].append(operation)
-        if not groups:
+        if not groups and not self.definition.root.get("webhooks"):
             raise GenerateError("the definition has no operations to generate")
         self.base_url = self._base_url([o for _, g in groups.values() for o in g])
         name = self.settings.client or client_name(title)
@@ -258,9 +267,12 @@ class Endpoints:
                     self._about_tag(label),
                 )
             )
-        for extra in ("webhooks",):
-            for key in self.definition.root.get(extra) or ():
-                self.notes.add("webhook, which a client does not call", str(key))
+        # After the endpoints, so that their models keep the names they had.
+        for name_data_place in self._callbacks:
+            self.callbacks += self.hooks.callbacks(*name_data_place)
+        webhooks = self.hooks.webhooks()
+        if not groups and not webhooks:
+            raise GenerateError("the definition has no operations to generate")
         about = first_paragraph(self.info.get("description"))
         return Api(
             name,
@@ -271,6 +283,8 @@ class Endpoints:
             self._share_errors(services),
             self._login(),
             _share_pages(services),
+            webhooks,
+            self.callbacks,
         )
 
     def _reserve(self, name: str) -> str:
@@ -585,9 +599,8 @@ class Endpoints:
                 if not self._use_server(server, operation, options):
                     return None
                 break
-        for extra in ("callbacks",):
-            if data.get(extra):
-                self.notes.add("callback, which a client does not call", base)
+        if data.get("callbacks"):
+            self._callbacks.append((name, data, operation.place))
         return Endpoint(
             name,
             operation,

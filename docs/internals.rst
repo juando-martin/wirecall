@@ -19,4 +19,7 @@ finds the request for the next page in each answer.
 
 ``_wait`` has the loop of ``wait_until()``, which calls an endpoint again and again from outside.
 
+``_webhooks`` works in the other direction, on requests that an API sends: it checks their
+signatures and reads their bodies with ``_converter``, without sending anything.
+
 .. wirecall-modules::

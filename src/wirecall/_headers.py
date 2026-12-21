@@ -13,7 +13,20 @@ HeaderSource = Union[Mapping[str, str], Iterable[tuple[str, str]]]
 HIDDEN = "***"
 
 SECRET_HEADERS = frozenset(
-    {"authorization", "proxy-authorization", "cookie", "set-cookie"}
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        # The signatures of webhooks.
+        "stripe-signature",
+        "svix-signature",
+        "webhook-signature",
+        "x-hub-signature",
+        "x-hub-signature-256",
+        "x-shopify-hmac-sha256",
+        "x-slack-signature",
+    }
 )
 SECRET_QUERY = frozenset(
     {
@@ -56,6 +69,8 @@ class Headers(MutableMapping[str, str]):
 
     def __init__(self, source: HeaderSource = ()) -> None:
         self._items: list[tuple[str, str]] = []
+        # Names to hide in repr() besides the well-known ones, in lower case.
+        self._secret: frozenset[str] = frozenset()
         pairs: Iterable[tuple[str, str]]
         if isinstance(source, Headers):
             pairs = source.pairs()
@@ -125,7 +140,7 @@ class Headers(MutableMapping[str, str]):
         return mine == {str(name).lower(): value for name, value in other.items()}
 
     def __repr__(self) -> str:
-        return f"Headers({redact_headers(self)!r})"
+        return f"Headers({redact_headers(self, self._secret)!r})"
 
 
 def redact_headers(

@@ -23,10 +23,23 @@ from ._layout import docstring, first_paragraph, literal, sentence, wrap
 from ._names import MEMBERS, TYPE_NAMES, pascal, singular, snake, unique, words
 from ._settings import Settings
 
-Way = frozenset[Literal["in", "out"]]
+Way = frozenset[Literal["in", "out", "hook"]]
 SENT: Way = frozenset({"in"})
 RECEIVED: Way = frozenset({"out"})
 BOTH: Way = SENT | RECEIVED
+# The body of a webhook: a request body for readOnly and writeOnly, but read here.
+HOOK: Way = frozenset({"hook"})
+
+
+def _facing(way: Way) -> Way:
+    """Return the direction that readOnly and writeOnly mean for a way."""
+    return frozenset("in" if w == "hook" else w for w in way)
+
+
+def _reads(way: Way) -> bool:
+    """Tell whether bodies of this way arrive here, so that they must be lenient."""
+    return bool(way & {"out", "hook"})
+
 
 #: Keys that say something about the type, and not only about a place or a rule.
 _SHAPE = {
@@ -359,7 +372,9 @@ class Models:
         self.best = False
         # What the client imports besides TYPE_NAMES, which the first time finds out.
         self.library: set[str] = set(before.library) if before else set()
-        self.taken = {*TYPE_NAMES, *self.library}
+        # Names that generated files define besides the models.
+        self.reserved: set[str] = set(before.reserved) if before else set()
+        self.taken = {*TYPE_NAMES, *self.library, *self.reserved}
         self.classes: list[tuple[tuple[int, int], str, str]] = []
         self.aliases: list[tuple[str, str]] = []
         self._types: dict[tuple[str, Way], Type] = {}
@@ -433,7 +448,7 @@ class Models:
 
     def _find_split(self) -> set[str]:
         """Return the components that need a class for each direction."""
-        both = {ref for ref, way in self.ways.items() if way == BOTH}
+        both = {ref for ref, way in self.ways.items() if _facing(way) == BOTH}
         users: dict[str, set[str]] = defaultdict(set)
         for user, needed in self.needs.items():
             for node in needed:
@@ -682,7 +697,7 @@ class Models:
         closed = Type(code, "literal", values=values)
         kinds = [k for k in (int, str) if any(type(v) is k for v in values)]
         number = number and int in kinds
-        if "out" not in way or not kinds or (len(values) < 2 and not number):
+        if not _reads(way) or not kinds or (len(values) < 2 and not number):
             found = closed
         else:
             others = [Type(k.__name__) for k in kinds]
@@ -807,6 +822,9 @@ class Models:
                 self._active.pop()
         if self.before is not None and ref not in self.split:
             way = self.before.ways.get(ref, way) | way
+        elif self.before is not None and _facing(way) == SENT:
+            # One class for what the client sends and what webhooks bring.
+            way = (self.before.ways.get(ref, way) & {"in", "hook"}) | way
         key = (ref, way)
         if key not in self._types:
             if key in self._active:
@@ -830,7 +848,7 @@ class Models:
             name = pascal(_name_in(ref))
             self.names[ref] = unique(_class_names(name), self.taken)
         name = self.names[ref]
-        if ref in self.split and way == SENT:
+        if ref in self.split and _facing(way) == SENT:
             key = f"{ref} input"
             if key not in self.names:
                 self.names[key] = unique([f"{name}Input"], self.taken)
@@ -1041,14 +1059,14 @@ class Models:
         """Write a dataclass."""
         taken: set[str] = set()
         lines, entries = [], []
-        sends, reads = "in" in item.way, "out" in item.way
+        sends, reads = "in" in item.way, _reads(item.way)
         names = (item.name, item.key)
         if sends:
             self.note_unknown(item.shape, item.name)
         for wire, schema in item.shape.properties.items():
             must = wire in item.shape.required
             only = self._one_way(schema)
-            if only is not None and not item.way & only:
+            if only is not None and not _facing(item.way) & only:
                 continue
             if only is not None and must and item.ref is not None:
                 self.one_way.add(item.ref)

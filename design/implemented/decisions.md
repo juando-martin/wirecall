@@ -42,6 +42,9 @@
 | What a rate limit learns from the server | Only a 429 with `Retry-After`, which pauses every call under the same limits | Quota headers differ too much between APIs |
 | Who shares the count of a rate limit | Each client with its copies; `shared=True` for all | A limit on a class lives as long as the program, and would join different users and tests |
 | A request that would wait too long for a rate limit | `RateLimitExceeded` after `max_wait`, 60 s by default | A daily quota would otherwise hang a call for hours without a word |
+| Webhooks | Check the signature and read the body; no server, no framework adapters | Receiving is the job of the web framework; the signature and the model are where receivers go wrong |
+| The signature of a webhook | A required argument; `None` written out | A forgotten check would accept anything in silence |
+| Picking a webhook from its body | Only by constants that the schema requires and no other webhook could also match; otherwise by name | A wrong guess would hand one event to the code of another |
 | Name of the option for rate limits | `request_rate_limit` | `rate_limit` is a service of GitHub, and `limit` sounds like the size of a page |
 | Retrying a failed connection | Any method, if nothing was sent in that attempt | A redirect can fail after a POST has taken effect |
 | `retry=None` on an endpoint | Wins over `with_options()` | The author knows that the endpoint must not be repeated |

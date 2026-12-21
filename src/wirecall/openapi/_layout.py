@@ -255,8 +255,11 @@ def render_file(
     if plain:
         blocks.append("\n".join(plain))
     ours = used & {*OURS, *library}
+    package = ["import wirecall"] if "wirecall" in used else []
     if ours:
-        blocks.append(import_line("wirecall", ours))
+        package.append(import_line("wirecall", ours))
+    if package:
+        blocks.append("\n".join(package))
     for module, names in (local or {}).items():
         if used & names:
             blocks.append(import_line(module, used & names))

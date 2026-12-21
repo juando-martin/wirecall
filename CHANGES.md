@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- Webhooks: `read_webhook(body, headers, signature=StandardWebhooks(secret), model=Event)` checks
+  the signature of a webhook on its raw bytes and reads the body into a model. `HmacSignature`,
+  `StripeSignature` and `SlackSignature` cover other senders, and a failed check raises the new
+  `SignatureError`. Generated clients get `webhooks.py`, with a `Webhook` for each webhook and callback
+  of the definition. Its `Webhooks` class, a `WebhookSet`, picks the webhook by constants of the body
+  that no other webhook could have, or `find()` picks it by name, for APIs such as GitHub that name the
+  event in a header. The set reads with the converter settings of the client.
+- The headers of webhook signatures are hidden in logs and `repr()`, as `Authorization` is, and so is
+  the header of an `HmacSignature` in the headers that a check gets.
+
 ## 0.5.1 (2026-12-21)
 
 - `RefreshToken`: a call that waited while another fetched a token gets it with the life that it has

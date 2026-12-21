@@ -78,6 +78,14 @@ class WaitTimeout(WirecallError):
         self.seconds = seconds
 
 
+class SignatureError(WirecallError):
+    """The signature of a webhook is missing, malformed, too old or wrong.
+
+    The message says which, and names the header, but never shows a secret
+    or a signature. Answer the request with 400 or 401.
+    """
+
+
 class TokenError(WirecallError):
     """The token endpoint of OAuth2 gave no token that can be used.
 

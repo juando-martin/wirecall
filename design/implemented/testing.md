@@ -47,6 +47,9 @@ with ScriptServer(stalls) as server, LogApi(server.url) as api:
 | A real API | The complete Petstore client, against a local container | Nightly and before a release, with `tools/check.py --petstore`; skipped without Podman or Docker |
 | mypy and pyright | Sample clients that must pass in strict mode, and wrong ones that must fail | Always |
 
+- **Published examples.** Webhook signatures are tested with the examples that GitHub and Standard
+  Webhooks publish, besides those made in the tests, so that a test cannot agree with a wrong
+  implementation of itself.
 - **No internet.** The normal test run uses only the local machine. The public Petstore is shared and changes without notice, so it is not used.
 - **Events, not sleeps.** Tests synchronize client and server with events, as above, so they are fast and do not fail at random.
 - **Free ports.** Servers listen on port 0 and let the system choose, so tests can run in parallel.

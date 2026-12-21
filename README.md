@@ -58,7 +58,9 @@ body. The return type says how to read the response.
   refused with 429, and a deadline can limit the whole call.
 - **Safe defaults.** Calls time out, known secrets are hidden in logs, and
   credentials are sent only to the origin of the API.
-- **Waiting for jobs.** `wait_until()` calls an endpoint until a condition holds, with an
+- **Webhooks.** `read_webhook()` checks the signature of a webhook, of Standard Webhooks,
+  Stripe, Slack or an HMAC, and reads its body into a model.
+- **Waiting for jobs. `wait_until()` calls an endpoint until a condition holds, with an
   interval and a deadline.
 - **OAuth2 tokens. Client credentials and refresh tokens, renewed before they expire, with
   a callback that saves a refresh token that the server replaces.

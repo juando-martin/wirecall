@@ -17,6 +17,7 @@ File                 Contents
 ``models.py``        Dataclasses, and names for enums and unions
 ``client.py``        The services and the client
 ``async_client.py``  The same for :doc:`async`
+``webhooks.py``      The :doc:`webhooks <webhooks>` that the API sends, if it has any
 ===================  ==============================================================
 
 .. setup

@@ -61,6 +61,7 @@ from ._errors import (
     RequestTimeout,
     ResponseTooLarge,
     ServerError,
+    SignatureError,
     TokenError,
     TooManyRequests,
     TransportError,
@@ -120,6 +121,16 @@ from ._streams import (
 from ._transport import AsyncTransport, Transport
 from ._version import __version__
 from ._wait import async_wait_until, wait_until
+from ._webhooks import (
+    HmacSignature,
+    SlackSignature,
+    StandardWebhooks,
+    StripeSignature,
+    Webhook,
+    WebhookSet,
+    WebhookSignature,
+    read_webhook,
+)
 from .backends import AsyncHttpxTransport, HttpxTransport
 
 __all__ = [
@@ -182,6 +193,7 @@ __all__ = [
     "Header",
     "HeaderParam",
     "Headers",
+    "HmacSignature",
     "HttpxTransport",
     "JsonName",
     "JsonObject",
@@ -218,7 +230,11 @@ __all__ = [
     "Retry",
     "ServerError",
     "Service",
+    "SignatureError",
+    "SlackSignature",
+    "StandardWebhooks",
     "Stream",
+    "StripeSignature",
     "StructureError",
     "TextStream",
     "Timeout",
@@ -233,6 +249,9 @@ __all__ = [
     "Upload",
     "Verb",
     "WaitTimeout",
+    "Webhook",
+    "WebhookSet",
+    "WebhookSignature",
     "WirecallError",
     "WithResponse",
     "__version__",
@@ -240,6 +259,7 @@ __all__ = [
     "build_request",
     "camel_case",
     "endpoint_of",
+    "read_webhook",
     "service",
     "verb",
     "wait_until",

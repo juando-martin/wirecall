@@ -13,6 +13,7 @@ WirecallError
 │   │   └── PoolTimeout         no free connection in the pool
 │   └── DeadlineExceeded
 ├── RateLimitExceeded       a request would wait longer than max_wait for a RateLimit; not sent
+├── SignatureError          the signature of a webhook is missing, malformed, too old or wrong
 ├── TokenError              the OAuth2 token endpoint gave no usable token; has .error, .description, .response
 ├── WaitTimeout             wait_until() reached its deadline; has .last, .calls, .seconds
 ├── HTTPError               4xx, 5xx or an unfollowed 3xx; has .response
@@ -49,7 +50,9 @@ class PetStore(Client):
 
 The `wirecall` logger writes one DEBUG line per attempt with endpoint name, method, URL, status and duration, and one INFO line per retry. A wait for a [rate limit](rate-limiting.md) adds a DEBUG line, and a pause after a 429 an INFO line. `wait_until()` adds a DEBUG line for each sleep. It never logs bodies. The loggers of the backend are silenced during a call, because they do not redact (see [Requests, responses and transport](sending.md#requests-responses-and-transport)).
 
-In logs and exception messages these values become `***`: anything set by auth, parameters marked `secret=True`, the `Authorization`, `Cookie` and `Set-Cookie` headers, user info in the URL, and query parameters with well-known secret names such as `api_key`, `token` and `signature`.
+In logs and exception messages these values become `***`: anything set by auth, parameters marked `secret=True`, the `Authorization`, `Cookie` and `Set-Cookie` headers, user info in the URL, and query parameters with well-known secret names such as `api_key`, `token` and `signature`, and the
+signature headers of webhooks, such as `Stripe-Signature` and `X-Hub-Signature-256`, and the header of
+an `HmacSignature` in the headers that its check gets.
 
 ## Timeout and deadline
 

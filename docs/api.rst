@@ -275,6 +275,32 @@ Retries
 .. autoclass:: wirecall.Retry
    :members:
 
+Webhooks
+--------
+
+.. autofunction:: wirecall.read_webhook
+
+.. autoclass:: wirecall.WebhookSignature
+   :members:
+
+.. autoclass:: wirecall.StandardWebhooks
+   :members:
+
+.. autoclass:: wirecall.HmacSignature
+   :members:
+
+.. autoclass:: wirecall.StripeSignature
+   :members:
+
+.. autoclass:: wirecall.SlackSignature
+   :members:
+
+.. autoclass:: wirecall.Webhook
+   :members:
+
+.. autoclass:: wirecall.WebhookSet
+   :members:
+
 Waiting
 -------
 
@@ -337,6 +363,9 @@ Errors
    :members:
 
 .. autoclass:: wirecall.WaitTimeout
+   :members:
+
+.. autoclass:: wirecall.SignatureError
    :members:
 
 .. autoclass:: wirecall.HTTPError

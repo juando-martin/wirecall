@@ -20,7 +20,7 @@ import pytest
 from wirecall import UNSET, BearerAuth, HTTPError, build_request, endpoint_of
 from wirecall.__main__ import main
 from wirecall.openapi import GenerateError, generate
-from wirecall.openapi._layout import literal
+from wirecall.openapi._layout import MARK, literal
 from wirecall.testing import MockTransport, assert_same_api
 
 JSON = "application/json"
@@ -1387,3 +1387,286 @@ def test_a_token_url_with_a_fragment_shows_no_helper(make):
     }
     doc = type(make(definition)).__doc__
     assert "ClientCredentials" not in doc and 'BearerAuth("token")' in doc
+
+
+# -- webhooks -----------------------------------------------------------------
+
+
+def event(kind, **more):
+    return obj(["type", "data"], type={"type": "string", "const": kind}, data=obj(**more))
+
+
+def hook(schema, media=JSON):
+    return {"post": {"requestBody": body(schema, media), "responses": {"200": {"description": ""}}}}
+
+
+WEBHOOKS = {
+    "paid": hook(ref("Paid")),
+    "refunded": hook({"allOf": [ref("Base"), obj(["type"], type={"type": "string", "enum": ["refunded"]})]}),
+    "form": hook(obj(x=STR), "application/x-www-form-urlencoded"),
+}
+WEBHOOK_SCHEMAS = {
+    "Paid": event("paid", amount={"type": "number"}),
+    "Base": obj(["id"], id=STR, type=STR),
+}
+
+
+def webhooks_of(make, definition):
+    make(definition)
+    return importlib.import_module(f"{make.name}.webhooks").Webhooks
+
+
+def test_webhooks_get_models_and_a_set(make):
+    hooks = webhooks_of(make, spec(schemas=WEBHOOK_SCHEMAS, webhooks=WEBHOOKS))
+    paid = hooks.read(b'{"type": "paid", "data": {"amount": 5}}', {}, signature=None)
+    assert type(paid).__name__ == "Paid" and paid.data.amount == 5
+    refunded = hooks.read(b'{"type": "refunded", "id": "r1"}', {}, signature=None)
+    assert refunded.id == "r1"
+    assert hooks.find("paid").match == {"type": "paid"}
+    assert "webhooks.form.post" in make.result.notes["webhook or callback without a JSON body"]
+    text = make.result.files["webhooks.py"]
+    assert text.startswith(MARK) and "paid: wirecall.Webhook[Paid] = wirecall.Webhook(" in text
+
+
+def test_an_optional_constant_does_not_tell_webhooks_apart(make):
+    schemas = {"A": obj(["id"], id=STR, kind={"const": "a"}), "B": obj(["id"], id=STR, kind={"const": "b"})}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={"a": hook(ref("A")), "b": hook(ref("B"))}))
+    assert hooks.find("a").match == {} and hooks.find("b").match == {}
+
+
+def test_webhooks_that_could_be_mistaken_lose_their_match(make):
+    schemas = {
+        "A": obj(["type"], type={"const": "x"}),
+        "B": obj(["type", "action"], type={"const": "x"}, action={"const": "y"}),
+        "C": obj(["type"], type={"const": "z"}),
+    }
+    webhooks = {name.lower(): hook(ref(name)) for name in schemas}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks=webhooks))
+    assert hooks.find("a").match == {} and hooks.find("b").match == {} and hooks.find("c").match == {"type": "z"}
+
+
+def test_callbacks_go_into_their_own_class(make):
+    callback = {"{$request.body#/url}": hook(ref("Paid"))}
+    paths = {"/subscribe": {"post": {"operationId": "subscribe", "callbacks": {"onPaid": callback}, "responses": {"201": {"description": ""}}}}}
+    make(spec(paths, WEBHOOK_SCHEMAS))
+    module = importlib.import_module(f"{make.name}.webhooks")
+    assert not hasattr(module, "Webhooks")
+    assert [hook.name for hook in module.Callbacks._webhooks.values()] == ["subscribe_onPaid"]
+
+
+def test_a_definition_without_webhooks_writes_no_file_and_removes_an_old_one(make):
+    make(spec(schemas=WEBHOOK_SCHEMAS, webhooks=WEBHOOKS))
+    folder = make.folder / make.name
+    assert (folder / "webhooks.py").exists()
+    result = generate_again(make, spec(schemas=WEBHOOK_SCHEMAS), folder)
+    assert "webhooks.py" in result.obsolete and not (folder / "webhooks.py").exists()
+
+
+def generate_again(make, definition, folder):
+    path = make.folder / "again.json"
+    path.write_text(json.dumps(definition))
+    return generate(path, folder)
+
+
+def test_a_definition_with_only_webhooks(make):
+    definition = spec(schemas=WEBHOOK_SCHEMAS, webhooks={"paid": hook(ref("Paid"))})
+    definition["paths"] = {}
+    result = make.run(definition)
+    assert {"models.py", "webhooks.py"} <= set(result.files)
+
+
+def test_a_model_called_webhook_keeps_its_name(make):
+    schemas = {"Webhook": obj(["type"], type={"const": "w"})}
+    paths = {"/hooks": {"get": {"operationId": "list", "responses": ok(ref("Webhook"))}}}
+    hooks = webhooks_of(make, spec(paths, schemas, webhooks={"w": hook(ref("Webhook"))}))
+    assert hooks.w.model.__name__ == "Webhook" and hasattr(make.models, "Webhook")
+    assert "import wirecall\n" in make.result.files["webhooks.py"]
+
+
+def test_webhook_models_are_read_but_follow_request_bodies(make):
+    nullable = {"type": ["string", "null"]}
+    status = {"type": "string", "enum": ["open", "closed"]}
+    schemas = {
+        "Order": obj(["id", "status"], id={**STR, "readOnly": True}, status=status, note=nullable, secret={**STR, "writeOnly": True}),
+    }
+    paths = {"/orders/{id}": {"get": {"operationId": "get", "parameters": [{"name": "id", "in": "path", "required": True, "schema": STR}], "responses": ok(ref("Order"))}}}
+    make(spec(paths, schemas, webhooks={"order": hook(ref("Order"))}))
+    hooks = importlib.import_module(f"{make.name}.webhooks").Webhooks
+    # A request body: readOnly is left out, writeOnly kept, so the model is split from the response.
+    sent = fields(make, "OrderInput")
+    assert "id" not in sent and "secret" in sent
+    assert "secret" not in fields(make, "Order")
+    order = hooks.order.read(b'{"status": "on_hold"}', {}, signature=None)
+    # Read like a response: open enums, and a missing nullable field is None.
+    assert order.status == "on_hold" and order.note is None
+
+
+def test_a_model_sent_by_the_client_and_by_webhooks_has_one_input_class(make):
+    schemas = {"Order": obj(["id"], id={**STR, "readOnly": True}, pw={**STR, "writeOnly": True})}
+    paths = {"/o": {"post": {"operationId": "make", "requestBody": body(ref("Order")), "responses": ok(ref("Order"))}}}
+    make(spec(paths, schemas, webhooks={"o": hook(ref("Order"))}))
+    assert make.result.files["models.py"].count("class OrderInput") == 1
+
+
+def test_webhooks_whose_names_differ_only_in_hyphens(make):
+    hooks = webhooks_of(make, spec(schemas=WEBHOOK_SCHEMAS, webhooks={"a-b": hook(ref("Paid")), "a_b": hook(ref("Paid"))}))
+    assert hooks.find("a-b").name == "a-b"
+    assert "webhooks.a_b.post" in make.result.notes["webhook with the name of another one"]
+
+
+def test_a_read_only_constant_does_not_tell_webhooks_apart(make):
+    schemas = {"A": obj(["kind", "type"], kind={"const": "a", "readOnly": True}, type={"const": "t"})}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={"a": hook(ref("A"))}))
+    assert hooks.find("a").match == {"type": "t"}
+
+
+def test_callbacks_have_no_match(make):
+    callback = {"{$request.body#/url}": hook(ref("Paid"))}
+    paths = {"/s": {"post": {"operationId": "subscribe", "callbacks": {"paid": callback}, "responses": {"201": {"description": ""}}}}}
+    make(spec(paths, WEBHOOK_SCHEMAS))
+    assert "match=" not in make.result.files["webhooks.py"]
+
+
+def test_models_called_like_the_sets_are_renamed(make):
+    schemas = {"Webhooks": obj(["type"], type={"const": "w"}), "Callbacks": obj(x=STR)}
+    callback = {"{$request.body#/url}": hook(ref("Webhooks"))}
+    paths = {"/s": {"post": {"operationId": "subscribe", "callbacks": {"paid": callback}, "requestBody": body(ref("Callbacks")), "responses": {"201": {"description": ""}}}}}
+    make(spec(paths, schemas, webhooks={"w": hook(ref("Webhooks"))}))
+    module = importlib.import_module(f"{make.name}.webhooks")
+    assert module.Webhooks.w.model is module.Callbacks.subscribe_paid.model
+    assert module.Webhooks.w.model.__name__ != "Webhooks"
+
+
+def test_callbacks_of_two_services_and_of_two_urls_all_stay(make):
+    callback = {"{$request.body#/a}": hook(ref("Paid")), "{$request.body#/b}": hook(ref("Paid"))}
+    operation = {"operationId": "create", "callbacks": {"onEvent": callback}, "responses": {"201": {"description": ""}}}
+    paths = {"/pets": {"post": {**operation, "tags": ["pets"]}}, "/orders": {"post": {**operation, "tags": ["orders"]}}}
+    make(spec(paths, WEBHOOK_SCHEMAS))
+    names = [hook.name for hook in importlib.import_module(f"{make.name}.webhooks").Callbacks._webhooks.values()]
+    assert len(names) == 4 and len(set(names)) == 4
+
+
+def test_an_own_webhooks_py_stays(make):
+    folder = make.folder / "mine"
+    folder.mkdir()
+    (folder / "webhooks.py").write_text("# my handlers\n")
+    result = generate_again(make, spec(schemas=WEBHOOK_SCHEMAS, webhooks=WEBHOOKS), folder)
+    assert (folder / "webhooks.py").read_text() == "# my handlers\n"
+    assert (folder / "models.py").exists() and "webhooks.py" not in result.files
+    assert any("webhooks.py" in note for notes in result.notes.values() for note in notes)
+
+
+def test_attributes_do_not_hide_names_of_the_class_body(make):
+    webhooks = {"str": hook(STR), "note": hook(STR), "dt": hook({"type": "string", "format": "date-time"})}
+    hooks = webhooks_of(make, spec(webhooks=webhooks))
+    assert hooks.find("note").read(b'"x"', {}, signature=None) == "x"  # a JSON string
+    assert hooks.find("dt").read(b'"2026-01-01T00:00:00Z"', {}, signature=None).year == 2026
+
+
+def test_a_webhook_whose_body_may_have_the_value_takes_the_match_away(make):
+    schemas = {
+        "Renewed": obj(["type"], type={"const": "subscription.renewed"}),
+        "Changed": obj(["type"], type={"type": "string", "enum": ["subscription.updated", "subscription.renewed"]}),
+        "Paid": obj(["type"], type={"const": "paid"}),
+        "Other": {**obj(["kind"], kind=STR), "additionalProperties": False},
+    }
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={name.lower(): hook(ref(name)) for name in schemas}))
+    assert hooks.find("renewed").match == {} and hooks.find("changed").match == {}
+    assert hooks.find("paid").match == {"type": "paid"}
+
+
+def test_a_key_that_a_body_does_not_declare_may_still_be_there(make):
+    schemas = {"Paid": obj(["type"], type={"const": "paid"}), "Other": obj(["kind"], kind=STR)}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={"paid": hook(ref("Paid")), "other": hook(ref("Other"))}))
+    assert hooks.find("paid").match == {}
+
+
+# -- after the third review ---------------------------------------------------
+
+
+def test_webhooks_of_a_camel_case_api_use_its_converter(make):
+    schemas = {"Event": obj(["type", "createdAt", "orderId"], type={"const": "e"}, createdAt=STR, orderId=STR)}
+    paths = {"/e": {"get": {"operationId": "get", "responses": ok(ref("Event"))}}}
+    hooks = webhooks_of(make, spec(paths, schemas, webhooks={"e": hook(ref("Event"))}))
+    body = b'{"type": "e", "createdAt": "now", "orderId": "o1"}'
+    assert hooks.read(body, {}, signature=None).created_at == "now"
+    assert hooks.e.read(body, {}, signature=None).order_id == "o1"
+
+
+def test_numbered_callbacks_with_several_methods(make):
+    callback = {"{$request.body#/url}": {"post": hook(ref("Paid"))["post"], "put": hook(ref("Paid"))["post"]}}
+    operation = {"operationId": "create", "callbacks": {"onPaid": callback}, "responses": {"201": {"description": ""}}}
+    paths = {"/a": {"post": {**operation, "tags": ["a"]}}, "/b": {"post": {**operation, "tags": ["b"]}}}
+    make(spec(paths, WEBHOOK_SCHEMAS))
+    names = [hook.name for hook in importlib.import_module(f"{make.name}.webhooks").Callbacks._webhooks.values()]
+    assert len(names) == 4 and len(set(names)) == 4
+
+
+def test_a_constant_that_python_cannot_write_is_no_match(make):
+    schemas = {"A": obj(["x", "type"], x={"const": float("inf")}, type={"const": "a"})}
+    path = make.folder / "inf.json"
+    path.write_text(json.dumps(spec(schemas=schemas, webhooks={"a": hook(ref("A"))})))  # writes Infinity
+    generate(path, make.folder / "inf_pkg")
+    module = importlib.import_module("inf_pkg.webhooks")
+    assert module.Webhooks.find("a").match == {"type": "a"}
+
+
+def test_endpoint_models_keep_their_names_next_to_webhooks(make):
+    paths = {"/orders": {"get": {"operationId": "getOrder", "responses": ok(obj(["id"], id=STR))}}}
+    make(spec(paths))
+    assert "class OrderGetResult:" in make.result.files["models.py"]
+    # A webhook whose name gives the same class name comes second.
+    make(spec(paths, webhooks={"orderGetResult": hook(obj(["n"], n=INT))}))
+    fields_of = fields(make, "OrderGetResult")
+    assert "id" in fields_of and "n" not in fields_of
+
+
+def test_one_and_one_point_zero_are_the_same_constant(make):
+    schemas = {"A": obj(["version"], version={"const": 1}), "B": obj(["version"], version={"enum": [1.0]})}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={"a": hook(ref("A")), "b": hook(ref("B"))}))
+    assert hooks.find("a").match == {} and hooks.find("b").match == {}
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"oneOf": [obj(["type"], type={"const": "paid"}), obj(["kind"], kind=STR)]},
+        {"type": "object", "additionalProperties": True},
+        {"type": "object"},
+    ],
+)
+def test_a_body_that_may_hold_any_key_takes_the_match_away(make, other):
+    schemas = {"Paid": obj(["type"], type={"const": "paid"})}
+    hooks = webhooks_of(make, spec(schemas=schemas, webhooks={"paid": hook(ref("Paid")), "event": hook(other)}))
+    assert hooks.find("paid").match == {}
+
+
+# -- after the fourth review --------------------------------------------------
+
+
+def test_a_constant_of_one_alternative_is_no_match(make):
+    schema = {"type": "object", "required": ["kind"], "anyOf": [{"properties": {"kind": {"const": "paid"}}}, {"properties": {"other": STR}}]}
+    hooks = webhooks_of(make, spec(webhooks={"a": hook(schema)}))
+    assert hooks.find("a").match == {}
+
+
+def test_a_json_string_body_is_decoded(make):
+    hooks = webhooks_of(make, spec(webhooks={"s": hook(STR), "b": hook({"type": "string", "contentEncoding": "base64"})}))
+    assert hooks.find("s").read(b'"hello"', {}, signature=None) == "hello"
+
+
+def test_callbacks_come_after_all_endpoints(make):
+    # The callback asks for the name that the result of the later endpoint has.
+    callback = {"{$request.body#/url}": hook(obj(["n"], n=INT))}
+    paths = {
+        "/a": {"post": {"operationId": "b", "callbacks": {"subscribeOnPaidResult": callback}, "responses": {"201": {"description": ""}}}},
+        "/b": {"get": {"operationId": "subscribeOnPaid", "responses": ok(obj(["id"], id=STR))}},
+    }
+    make(spec(paths))
+    assert "id" in fields(make, "BSubscribeOnPaidResult")
+
+
+def test_an_options_webhook_is_kept(make):
+    webhooks = {"ping": {"options": hook(obj(["type"], type={"const": "p"}))["post"]}}
+    hooks = webhooks_of(make, spec(webhooks=webhooks))
+    assert hooks.find("ping").match == {"type": "p"}
