@@ -136,48 +136,48 @@ class LineSplitter:
 
     def _split_text(self, piece: str) -> Iterator[str]:
         """Do what `_split` does, for the text of a wide charset."""
-        first, *others = piece.split("\n")
-        self._pending_text.append(first)
-        self._size += self._width(first)
         cr = self._unit
-        if not others:
-            # A piece without text leaves the end of the line as it was.
-            self._cr = first.endswith("\r") if first else self._cr
-            self._check(self._size - cr * self._cr)
-            return
-        lines = ("".join(self._pending_text), *others[:-1])
-        sizes = (self._size, *(self._width(line) for line in others[:-1]))
-        for line, size in zip(lines, sizes, strict=True):
-            if line.endswith("\r"):
-                line, size = line[:-1], size - cr
-            self._check(size)
-            yield line
-        last = others[-1]
-        self._pending_text = [last]
-        self._size = self._width(last)
-        self._cr = last.endswith("\r")
+        start = 0
+        while (end := piece.find("\n", start)) != -1:
+            part = piece[start:end]
+            ends = part.endswith("\r") if part else self._cr
+            self._check(self._size + self._width(part) - cr * ends)
+            line = "".join([*self._pending_text, part]) if self._pending_text else part
+            self._pending_text, self._size, self._cr = [], 0, False
+            yield line.removesuffix("\r")
+            start = end + 1
+        if start < len(piece):
+            rest = piece[start:]
+            self._pending_text.append(rest)
+            self._size += self._width(rest)
+            self._cr = rest.endswith("\r")
         self._check(self._size - cr * self._cr)
 
     def _split(self, piece: bytes) -> Iterator[str]:
-        """Yield the lines that end in a piece, and keep the rest."""
-        first, *others = piece.split(b"\n")
-        self._pending.append(first)
-        self._size += len(first)
-        if not others:
-            # The \r may belong to the ending, which does not count. An empty
-            # piece leaves the end of the line as it was.
-            self._cr = first.endswith(b"\r") if first else self._cr
+        """Yield the lines that end in a piece, and keep the rest.
+
+        It looks for one line ending after the other, and checks the length of a
+        line before it copies it, so that a huge piece costs no more than itself.
+        """
+        start = 0
+        while (end := piece.find(b"\n", start)) != -1:
+            # The \r of a \r\n ending does not count.
+            ends = piece[end - 1] == 13 if end > start else self._cr
+            self._check(self._size + end - start - ends)
+            part = piece[start:end]
+            line = b"".join([*self._pending, part]) if self._pending else part
+            self._pending, self._size, self._cr = [], 0, False
+            yield self._text(line.removesuffix(b"\r"))
+            start = end + 1
+        if start < len(piece):
+            size = self._size + len(piece) - start
+            self._cr = piece[-1] == 13
+            self._check(size - self._cr)
+            self._pending.append(piece[start:])
+            self._size = size
+        else:
+            # An empty rest leaves the end of the pending line as it was.
             self._check(self._size - self._cr)
-            return
-        for line in (b"".join(self._pending), *others[:-1]):
-            line = line.removesuffix(b"\r")
-            self._check(len(line))
-            yield self._text(line)
-        last = others[-1]
-        self._pending = [last]
-        self._size = len(last)
-        self._cr = last.endswith(b"\r")
-        self._check(self._size - self._cr)
 
     def _check(self, length: int) -> None:
         """Raise if a line is too long."""
@@ -238,7 +238,7 @@ class EventSplitter:
             start = piece.startswith(b"\n")
             self._after_return = False
         for match in _ENDING.finditer(piece, start):
-            self._keep(piece[start : match.start()])
+            self._keep(piece, start, match.start())
             start = match.end()
             line = b"".join(self._pending)
             self._pending, self._size = [], 0
@@ -249,19 +249,22 @@ class EventSplitter:
                 self._field(line)
             elif (event := self._finished()) is not None:
                 yield event
-        self._keep(piece[start:])
+        self._keep(piece, start, len(piece))
 
     def finish(self) -> Iterator[RawEvent]:
         """Yield nothing: an event without its empty line may have been cut off."""
         return iter(())
 
-    def _keep(self, part: bytes) -> None:
-        """Add a part to the line that has not ended yet."""
-        if part:
-            self._pending.append(part)
-            self._size += len(part)
+    def _keep(self, piece: bytes, start: int, end: int) -> None:
+        """Add a part of a piece to the line that has not ended yet.
+
+        The length is checked before the part is copied.
+        """
+        if end > start:
+            self._size += end - start
             if self._limit is not None and self._size > self._limit:
                 raise LineTooLong(f"a line is over {self._limit} bytes")
+            self._pending.append(piece[start:end])
 
     def _field(self, line: bytes) -> None:
         """Handle a line that is not empty."""

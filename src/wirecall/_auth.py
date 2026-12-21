@@ -514,6 +514,36 @@ def _start_task(function: Callable[[Any], Awaitable[None]], argument: Any) -> No
         trio.lowlevel.spawn_system_task(function, argument, context=copy_context())
 
 
+#: How many token functions may run at once in the threads of one event loop.
+TOKEN_THREADS = 64
+
+_token_limiters: Any = None
+_token_limiters_lock = threading.Lock()
+
+
+def _token_threads() -> Any:
+    """Return the limiter of the threads for token functions, one per event loop.
+
+    It is apart from the threads that anyio shares, so that a token function that
+    waits for the loop cannot take all of those. Each `RefreshingAuth` runs at most
+    one fetch in a loop; the cap is for servers with one auth per signed-in user.
+    """
+    global _token_limiters
+    from anyio import CapacityLimiter
+    from anyio.lowlevel import RunVar
+
+    with _token_limiters_lock:
+        # Event loops in other threads may get here at the same time.
+        if _token_limiters is None:
+            _token_limiters = RunVar("wirecall_token_threads")
+    try:
+        return _token_limiters.get()
+    except LookupError:
+        limiter = CapacityLimiter(TOKEN_THREADS)
+        _token_limiters.set(limiter)
+        return limiter
+
+
 class RefreshingAuth:
     """Sends a bearer token that is fetched when needed and kept.
 
@@ -654,8 +684,12 @@ class RefreshingAuth:
         else:
             import anyio.to_thread
 
-            # Only the end of the event loop cancels this. Do not delay it.
-            token = await anyio.to_thread.run_sync(self._source, abandon_on_cancel=True)
+            # Only the end of the event loop cancels this. Do not delay it. The
+            # threads are not those of anyio for everything else: a function whose
+            # save waits for work of the loop must not take the threads it needs.
+            token = await anyio.to_thread.run_sync(
+                self._source, abandon_on_cancel=True, limiter=_token_threads()
+            )
         return _check_fetched(await token if inspect.isawaitable(token) else token)
 
     def _running(self) -> Any:

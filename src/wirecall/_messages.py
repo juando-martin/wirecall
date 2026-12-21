@@ -7,6 +7,7 @@ from __future__ import annotations
 import codecs
 import email.utils
 import json
+import logging
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -16,6 +17,7 @@ from collections.abc import (
     Iterable,
     Iterator,
 )
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast, overload
 from urllib.parse import quote, unquote_plus, urljoin, urlsplit
@@ -291,13 +293,14 @@ class BodyReader:
             limit = self._limits.max_response_size
             data = bytearray()
             while (piece := await self._fetch_piece()) is not None:
-                data += piece
-                if limit is not None and len(data) > limit:
+                # Checked before it is added, so that one huge piece is not copied.
+                if limit is not None and len(data) + len(piece) > limit:
                     await self._shut()
                     raise ResponseTooLarge(
                         f"{self.describe()}: the body is over {limit} bytes",
                         cast("BaseResponse", self),
                     )
+                data += piece
             self._content = bytes(data)
         return self._content
 
@@ -313,10 +316,11 @@ class BodyReader:
         try:
             self._check_open()
             while (piece := await self._fetch_piece()) is not None:
-                data += piece
+                # Only what is kept is copied.
+                data += piece[: ERROR_BODY_LIMIT - len(data)]
                 if len(data) >= ERROR_BODY_LIMIT:
                     break
-            self._content = bytes(data[:ERROR_BODY_LIMIT])
+            self._content = bytes(data)
             self._finished = True
             await self._shut()
         except (TransportError, DecodeError):
@@ -712,6 +716,123 @@ class Response(BaseResponse):
         self.close()
 
 
+_logger = logging.getLogger("wirecall")
+
+#: Seconds that a cancelled task waits for the release of its connection.
+RELEASE_TIMEOUT = 5.0
+
+
+#: The releases that the current context runs, which must not wait for themselves.
+_releases_running: ContextVar[frozenset[_Release]] = ContextVar(
+    "wirecall_releases_running", default=frozenset()
+)
+
+
+def _being_cancelled() -> bool:
+    """Tell whether the task is being cancelled by asyncio.
+
+    asyncio delivers a cancellation once: a task that caught it and then waits
+    would not be told again.
+    """
+    import asyncio
+
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return task is not None and task.cancelling() > 0
+
+
+class _Release:
+    """The release of the connection of an async response.
+
+    The close of the transport runs in a task of its own, so that nothing stops it
+    halfway. Its error goes once to the caller that started it, or to the log when
+    that caller no longer waits.
+
+    Attributes:
+        done: Set when the close has ended.
+        alone: Whether the caller that started it stopped waiting.
+        settled: Set when the close has ended or that caller stopped waiting, so
+            that other callers stop waiting too.
+    """
+
+    def __init__(self, response: AsyncResponse) -> None:
+        import anyio
+
+        self.response = response
+        self.done = anyio.Event()
+        self.settled = anyio.Event()
+        self.alone = False
+        self._error: Optional[Exception] = None
+
+    def start(self, close: Optional[Callable[[], Awaitable[None]]]) -> None:
+        """Start the close, if there is one."""
+        if close is None:
+            self._end()
+            return
+        from ._auth import _start_task
+
+        async def run(_: object) -> None:
+            try:
+                await close()
+            except Exception as error:
+                self._error = error
+                if self.alone:
+                    self._log_error()
+            except BaseException:
+                # The task of the close was cancelled, as when the loop ends.
+                _logger.warning(
+                    "%s: releasing the connection was cancelled",
+                    self.response.describe(),
+                )
+                raise
+            finally:
+                self._end()
+
+        try:
+            _start_task(run, None)
+        except BaseException:
+            # No close will run, so nobody must wait for one.
+            self._end()
+            raise
+
+    def _end(self) -> None:
+        """Note that the close has ended."""
+        self.done.set()
+        self.settled.set()
+
+    def take_error(self) -> Optional[Exception]:
+        """Return the error of the close, once."""
+        error, self._error = self._error, None
+        return error
+
+    def give_up(self) -> None:
+        """Note that the caller that started the close stops waiting for it."""
+        if self.alone:
+            return
+        self.alone = True
+        self.settled.set()
+        if self.done.is_set():
+            self._log_error()
+        else:
+            _logger.warning(
+                "%s: releasing the connection takes more than %g s or was "
+                "cancelled; it goes on alone",
+                self.response.describe(),
+                RELEASE_TIMEOUT,
+            )
+
+    def _log_error(self) -> None:
+        """Put the error of the close in the log, if nobody has taken it."""
+        if (error := self.take_error()) is not None:
+            _logger.warning(
+                "%s: releasing the connection failed: %r",
+                self.response.describe(),
+                error,
+            )
+
+
 class AsyncResponse(BaseResponse):
     """A response of the server, in an asynchronous client.
 
@@ -744,6 +865,7 @@ class AsyncResponse(BaseResponse):
     ) -> None:
         super().__init__(status_code, headers, request)
         self._raw: Optional[AsyncIterator[bytes]] = None
+        self._releasing: Optional[_Release] = None
         if isinstance(content, bytes):
             self._content = content
             self._finished = True
@@ -755,16 +877,108 @@ class AsyncResponse(BaseResponse):
         """Wait until the next piece arrives."""
         return None if self._raw is None else await anext(self._raw, None)
 
-    async def _release(self) -> None:
-        """Close the source of the body, and tell the transport."""
+    async def _shut(self) -> None:
+        """Release the connection once, also in a task that is being cancelled.
+
+        The source of the body is closed here, in the task that read it, because an
+        async generator may hold cancel scopes or context variables of that task.
+        The ``close`` of the transport runs in a task of its own (see `_Release`).
+        The caller waits for it; a cancelled caller waits for up to
+        `RELEASE_TIMEOUT`, and then goes on without it. Another call waits for the
+        same release, unless the first gave up on it.
+        """
+        import anyio
+
+        cancelled = anyio.get_cancelled_exc_class()
+        if (release := self._releasing) is not None:
+            inside = release in _releases_running.get()
+            if not release.settled.is_set() and not inside:
+                await self._wait_other(release)
+            return
+        self._closed = True
+        release = self._releasing = _Release(self)
+        raw_error: Optional[BaseException] = None
+        # A close of the response from inside its own release must not wait for it.
+        # The task of the close of the transport takes the mark with its context.
+        mark = _releases_running.set(_releases_running.get() | {release})
         try:
-            # Python would close a dropped generator too, but late.
-            close = getattr(self._raw, "aclose", None)
-            if close is not None:
-                await close()
+            try:
+                # Python would close a dropped generator too, but late. It is closed
+                # without a cancel scope around it, which would get in the way of its
+                # own.
+                close_raw = getattr(self._raw, "aclose", None)
+                if close_raw is not None:
+                    await close_raw()
+            except BaseException as failure:
+                raw_error = failure
+            release.start(self._close)
         finally:
-            if self._close is not None:
-                await self._close()
+            _releases_running.reset(mark)
+        being_cancelled = isinstance(raw_error, cancelled) or _being_cancelled()
+        error = await self._wait_release(release, cancelled=being_cancelled)
+        if raw_error is not None:
+            if error is not None:
+                _logger.warning(
+                    "%s: releasing the connection failed: %r", self.describe(), error
+                )
+            if being_cancelled and isinstance(raw_error, Exception):
+                # An error must not take the place of the cancellation.
+                _logger.warning(
+                    "%s: closing the body failed: %r", self.describe(), raw_error
+                )
+                return
+            raise raw_error
+        if error is not None:
+            raise error
+
+    async def _wait_release(
+        self, release: _Release, *, cancelled: bool
+    ) -> Optional[Exception]:
+        """Wait for a release this call started, and return its error.
+
+        A cancelled caller waits for a while, shielded, and its cancellation goes on
+        afterwards; then an error of the close goes to the log.
+        """
+        import anyio
+
+        if not cancelled:
+            try:
+                await release.done.wait()
+            except anyio.get_cancelled_exc_class():
+                await self._wait_shielded(release.done, release)
+                raise
+            return release.take_error()
+        await self._wait_shielded(release.done, release)
+        return None
+
+    async def _wait_other(self, release: _Release) -> None:
+        """Wait for a release another call started, until it settles."""
+        import anyio
+
+        if _being_cancelled():
+            await self._wait_shielded(release.settled)
+            return
+        try:
+            await release.settled.wait()
+        except anyio.get_cancelled_exc_class():
+            await self._wait_shielded(release.settled)
+            raise
+
+    async def _wait_shielded(
+        self, event: Any, release: Optional[_Release] = None
+    ) -> None:
+        """Wait in a cancelled task, for up to `RELEASE_TIMEOUT`.
+
+        The caller that started the release gives it up afterwards.
+        """
+        import anyio
+
+        try:
+            with anyio.move_on_after(RELEASE_TIMEOUT, shield=True):
+                await event.wait()
+        finally:
+            if release is not None:
+                release.give_up()
 
     async def read(self) -> bytes:
         """Read the rest of the body into memory and return it.

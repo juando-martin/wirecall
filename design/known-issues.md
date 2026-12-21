@@ -24,6 +24,7 @@ Each row was checked against the code of Dec 21, 2026, most of them with a test.
 | OAuth2, Dec 21 | Terra, design and code reviews of the OAuth2 helpers |
 | Waiters, Dec 21 | Terra, code review of the waiters |
 | Fixes, Dec 21 | Terra and `/code-review`, reviews of the fixes for 0.6.0 |
+| Risks, Dec 21 | Six `/code-review` rounds and Terra, reviews of the fixes of three open risks after 0.6.0 |
 
 ## Open bugs
 
@@ -34,21 +35,25 @@ is a decision below.
 
 ## Open risks
 
+Three more were fixed after 0.6.0: threads for token functions, releasing a cancelled response,
+and memory for one huge piece of a body. One is left.
+
 | Area | Risk | Source |
 | --- | --- | --- |
-| OAuth2, async | `RefreshToken` runs in a worker thread of anyio. If every worker thread is busy with token functions whose `save` calls `anyio.from_thread.run()` for something that itself needs a worker thread, neither can go on. The design asks for a `save` that returns soon; a limiter of its own for token functions would remove the risk | OAuth2, Dec 21 |
-| Async bodies | Releasing a response is not shielded from cancellation, and it is marked as released first. The httpx transport closes at once, but the async `close` of a transport of one's own can be interrupted and is then not called again | Library, Dec 19 |
 | Rate limiting, OAuth2 | After a 401, the wait for room before the new token takes no place. If another request takes the room first, the request with the new token waits again, within what is left of `max_wait`, so a token that lives less than that wait could expire. Taking the place before the token is fetched would hold it during the fetch | Fixes, Dec 21 |
-| Bodies and lines | A piece of a body is copied whole before the size limit is checked, and the line splitter splits a whole piece at once. httpx gives small pieces, but a large one, as from a transport of one's own or a decompressed piece, can briefly take several times its size | Library, Dec 19; Pages code, Dec 20 |
 
 ## Decisions
 
 | Area | Flagged | Kept because | Where |
 | --- | --- | --- | --- |
+| Async | asyncio code that swallows a cancellation without `uncancel()` still counts as cancelled when it closes a response: the wait for the release is limited to 5 s, and an error of the close is logged, not raised | asyncio asks code that swallows a cancellation to call `uncancel()`; `task.cancelling()` is the only way to see a cancellation that was delivered once (Risks, Dec 21) | [Async](implemented/async.md) |
+| OAuth2, async | If 64 token functions each wait for a fetch of another `RefreshingAuth` through `anyio.from_thread.run()`, the inner fetches find no thread and all wait | The cap keeps one auth per signed-in user from starting thousands of threads; 64 nested fetches at once is far from usual use (Risks, Dec 21) | [Async](implemented/async.md) |
+| Lines | For UTF-16 and UTF-32 bodies, a line is copied from the decoded piece before its length is checked | The decoder has already turned the whole piece into text, so the copy at most doubles it, and only for wide charsets (Risks, Dec 21) | [Results](implemented/results.md) |
 | Sending | A plain `flow()` cannot read an error body that the caller streams | The caller asked to stream it; `async_flow()` can read it, and the error says so | [Sending](implemented/sending.md) |
 | Sending | An endpoint with its own `base_url` gets the credentials of the client | Whoever writes `base_url` by hand chooses the server. The generator gives such endpoints `auth=None` unless `trusted_servers` lists them | [`docs/sending.rst`](../docs/sending.rst), [OpenAPI](implemented/openapi.md#other-parts) |
 | Sending | `auth=None` on the server of the client leaves out only the credentials, not the headers of the client | A login endpoint still needs headers such as the version of the API. Only endpoints on another server lose both | [`docs/sending.rst`](../docs/sending.rst) |
 | Deadlines | A call can overrun its deadline by one blocking step: a connection and the wait for headers, or one read of the body | The deadline is checked between blocking steps, and each timeout is shortened to the time left | [Errors and settings](implemented/errors-and-settings.md#timeout-and-deadline) |
+| Async | A cancellation waits up to 5 s for the close of a transport; a close that takes longer goes on alone, with a warning | The close is called once, so it runs in a task of its own and is never stopped halfway; the short wait keeps a cancelled caller from closing the client under it | [Async](implemented/async.md) |
 | Sizes | Streams have no total size limit | A long stream is often the point; `max_line_length` bounds each line | [Results](implemented/results.md) |
 | Converter | `Union[Literal["a"], str]` counts as a tag, also where the required keys of another model would fit better | Enums that accept new values must still work as tags | [Converter](implemented/converter.md) |
 | Rate limiting | A request whose sleep ends after `max_wait` is still sent if there is room | Failing would throw away a request that can be sent now | [Rate limiting](implemented/rate-limiting.md) |

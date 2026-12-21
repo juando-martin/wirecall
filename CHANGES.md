@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased
+
+- Async clients: `RefreshingAuth` runs token functions that block in threads of their own, at most
+  64 per event loop, not in those that anyio shares. A `save` that waits for work of the loop could
+  otherwise take every shared thread while that work needed one, and both would wait for ever.
+- Async responses: a cancelled task still releases its connection. The close of the transport runs
+  in a task of its own, so nothing stops it halfway. A cancelled task waits for it for up to 5
+  seconds; then it goes on alone, with a warning in the log, and its error goes to the log too.
+- A huge piece of a body is no longer copied before the size limit is checked, and the line
+  splitter looks for one line ending after the other. Before, a single large piece from a transport
+  could take several times its size in memory for a moment.
+
 ## 0.6.0 (2026-12-21)
 
 - Webhooks: `read_webhook(body, headers, signature=StandardWebhooks(secret), model=Event)` checks

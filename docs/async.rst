@@ -158,7 +158,8 @@ One task fetches the token while the others wait. If a call runs into its deadli
 cancelled, the fetch goes on, and later calls use its token. A function that never returns
 would hold up all of them, so give it a timeout. Endpoints have one by default.
 
-`wirecall.RefreshingAuth` runs a function that is not async in a worker thread.
+`wirecall.RefreshingAuth` runs a function that is not async in a worker thread, of a small
+pool of its own, so it may wait for the event loop with ``anyio.from_thread.run()``.
 `wirecall.BearerAuth` calls it directly, so there it must not block.
 
 Your own auth class can wait in ``async_flow()``, an async generator that asynchronous

@@ -120,7 +120,7 @@ so it is not sent again. Async files cannot be parts of a form; pass the path in
   token, that is an error which asks for `async_flow()`.
 - Signing a body with `iter_content()` in `flow()` reads files on the event loop. Large files
   can be signed in `async_flow()`, from a worker thread.
-- `RefreshingAuth` awaits async functions and runs others in a worker thread. So the [OAuth2 helpers](oauth2.md), which block, need no async form.
+- `RefreshingAuth` awaits async functions and runs others in a worker thread. So the [OAuth2 helpers](oauth2.md), which block, need no async form. These threads are not those that anyio shares with everything else: each event loop has a limiter of its own for them, of `TOKEN_THREADS` (64). Each `RefreshingAuth` runs at most one fetch in a loop, so the cap matters only for servers with one auth per signed-in user, where it keeps thousands of fetches from starting thousands of threads. A `save` that waits for work of the loop with `anyio.from_thread.run()` could otherwise take every shared thread, while that work needs one.
 - **The fetch has its own task**, so a deadline or a cancellation ends the wait of one call
   and not the fetch. Its token is kept, because a login service may accept a refresh token
   only once. Later calls join the running fetch. If it fails, every waiting call gets the
@@ -147,7 +147,14 @@ and:
   error if streams held every connection.
 - It reads request bodies in a worker thread, one piece at a time, because files block.
 - When a task is cancelled, its connection is closed and nothing more is read. The request is
-  not retried, and the cancellation is not turned into an exception of wirecall.
+  not retried, and the cancellation is not turned into an exception of wirecall. The source of the
+  body, an async generator that may hold cancel scopes or context variables, is closed in the task
+  that read it, as before. The `close` of the transport, which is called
+  once, runs in a task of its own, so nothing stops it halfway. The caller waits for it, and its
+  error is raised once, to that caller. A cancelled caller waits for up to `RELEASE_TIMEOUT` (5 s),
+  shielded, and then its cancellation goes on; an error of the close goes to the log, and if the
+  close has not ended, it goes on alone, with a warning. Another `close()` waits for the same
+  release, unless the first caller gave up on it.
 - It silences the logs of httpx2 through a context variable, which must never stay set across
   a `yield`. Another task could not reset it.
 

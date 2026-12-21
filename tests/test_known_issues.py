@@ -247,3 +247,622 @@ def test_an_open_list_in_the_query(make):
     parameter = {"name": "p", "in": "query", "required": True, "schema": open_pair}
     api = make(spec({"/x": {"get": {"operationId": "get", "parameters": [parameter], "responses": ok(INT)}}}))
     assert "p=1&p=a" in build_request(api.x.get, p=["1", "a"]).url
+
+
+# -- open risks, fixed for 0.6.1 ------------------------------------------------
+
+
+def test_token_functions_do_not_take_the_threads_of_the_loop():
+    import anyio
+    import anyio.from_thread
+    import anyio.to_thread
+
+    from wirecall import RefreshingAuth
+
+    class Api(AsyncClient):
+        base_url = "https://t.example"
+
+        @GET("/x")
+        async def get(self) -> bytes: ...
+
+    async def save_elsewhere():
+        # Work of the loop that itself needs a thread of anyio.
+        return await anyio.to_thread.run_sync(lambda: "tok")
+
+    def fetch():
+        return anyio.from_thread.run(save_elsewhere)
+
+    async def main():
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+        mock = AsyncMockTransport()
+        mock.on("GET", "/x", content=b"ok")
+        api = Api(transport=mock, auth=RefreshingAuth(fetch))
+        with anyio.fail_after(5):
+            return await api.get(), mock.requests[0].headers["Authorization"]
+
+    assert anyio.run(main) == (b"ok", "Bearer tok")
+
+
+def test_a_cancelled_task_still_releases_its_response():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    released = []
+
+    async def body():
+        yield b"a"
+        await anyio.sleep(10)
+        yield b"b"
+
+    async def close():
+        await anyio.sleep(0.01)  # a transport of one's own that awaits
+        released.append(True)
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        with anyio.move_on_after(0.05):
+            await response.read()
+        # The release goes on in a task of its own.
+        await anyio.sleep(0.05)
+        return released
+
+    assert anyio.run(main) == [True]
+
+
+def test_a_plain_asyncio_cancel_does_not_stop_a_release():
+    from wirecall import AsyncResponse
+
+    released = []
+
+    async def close():
+        await asyncio.sleep(0.05)
+        released.append(True)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        task = asyncio.create_task(response.close())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.1)
+        return released
+
+    assert asyncio.run(main()) == [True]
+
+
+def test_a_cancelled_scope_waits_for_the_release():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    released = []
+
+    async def close():
+        await anyio.sleep(0.1)
+        released.append(True)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            await response.close()
+        # The release has ended before the caller goes on, and a second close
+        # finds it done.
+        assert released == [True]
+        await response.close()
+        return released
+
+    assert anyio.run(main) == [True]
+
+
+def test_a_second_close_waits_for_the_first():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    released = []
+
+    async def close():
+        await anyio.sleep(0.1)
+        released.append(True)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(response.close)
+            await anyio.sleep(0.01)
+            await response.close()
+            assert released == [True]
+
+    anyio.run(main)
+
+
+def test_a_release_that_hangs_goes_on_alone(monkeypatch, caplog):
+    import anyio
+
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+    released = []
+
+    async def close():
+        await anyio.sleep(0.2)
+        released.append(True)
+
+    async def main():
+        start = anyio.current_time()
+        with anyio.move_on_after(0.01):
+            await AsyncResponse(200, content=b"x", close=close).close()
+        waited = anyio.current_time() - start
+        assert released == []
+        await anyio.sleep(0.3)
+        return waited
+
+    assert anyio.run(main) < 0.15
+    assert released == [True]
+    assert "it goes on alone" in caplog.text
+
+
+def test_a_body_generator_is_closed_in_the_task_that_read_it():
+    import contextvars
+
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    var = contextvars.ContextVar("var")
+    cleaned = []
+
+    async def body():
+        token = var.set(1)
+        try:
+            with anyio.fail_after(10):
+                yield b"a"
+                yield b"b"
+        finally:
+            var.reset(token)
+            cleaned.append(True)
+
+    async def close():
+        pass
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        async for _ in response.iter_bytes():
+            break
+        await response.close()
+
+    anyio.run(main)
+    assert cleaned == [True]
+
+
+def test_an_error_of_a_release_reaches_the_caller():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    async def close():
+        raise OSError("broken")
+
+    async def main():
+        with pytest.raises(OSError, match="broken"):
+            await AsyncResponse(200, content=b"x", close=close).close()
+
+    anyio.run(main)
+
+
+def _peak(work):
+    """Return the most memory that some work took, in bytes."""
+    import tracemalloc
+
+    tracemalloc.start()
+    try:
+        work()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_one_huge_piece_is_not_copied_past_the_limit():
+    from wirecall import ResponseTooLarge
+    from wirecall._messages import Limits
+
+    huge = b"x" * 20_000_000
+
+    def read():
+        response = Response(200, content=iter([huge]))
+        response._limits = Limits(max_response_size=1000)
+        with pytest.raises(ResponseTooLarge):
+            response.read()
+
+    assert _peak(read) < 2_000_000
+
+
+def test_one_huge_piece_of_lines_is_split_as_it_is_read():
+    endings = b"\n" * 10_000_000
+
+    def first_line():
+        assert next(iter(LineSplitter("utf-8", 1).feed(endings))) == ""
+
+    assert _peak(first_line) < 2_000_000
+    with pytest.raises(LineTooLong):
+        list(LineSplitter("utf-8", 10).feed(b"x" * 20_000_000))
+
+
+def test_token_functions_of_many_auths_run_at_once():
+    import threading
+
+    import anyio
+
+    from wirecall import RefreshingAuth
+
+    class Api(AsyncClient):
+        base_url = "https://t.example"
+
+        @GET("/x")
+        async def get(self) -> bytes: ...
+
+    together = threading.Barrier(10, timeout=5)
+
+    def fetch():
+        # Each waits for the others, so all ten must run at the same time.
+        together.wait()
+        return "tok"
+
+    async def main():
+        mock = AsyncMockTransport()
+        mock.on("GET", "/x", content=b"ok")
+        apis = [Api(transport=mock, auth=RefreshingAuth(fetch)) for _ in range(10)]
+        async with anyio.create_task_group() as tasks:
+            for api in apis:
+                tasks.start_soon(api.get)
+        return len(mock.requests)
+
+    assert anyio.run(main) == 10
+
+
+def test_a_plain_asyncio_cancel_logs_that_the_release_goes_on_alone(caplog):
+    from wirecall import AsyncResponse
+
+    async def close():
+        await asyncio.sleep(0.05)
+        raise OSError("broken")
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        task = asyncio.create_task(response.close())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.sleep(0.001)
+        task.cancel()  # a second cancel ends the shielded wait too
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.1)
+
+    asyncio.run(main())
+    assert "it goes on alone" in caplog.text
+    assert "OSError('broken')" in caplog.text
+
+
+def test_a_second_close_waits_while_the_body_is_closed():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    events = []
+
+    async def body():
+        try:
+            yield b"a"
+            yield b"b"
+        finally:
+            await anyio.sleep(0.05)
+            events.append("body")
+
+    async def close():
+        await anyio.sleep(0.05)
+        events.append("close")
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        await response._next_raw()
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(response.close)
+            await anyio.sleep(0.01)
+            await response.close()
+            events.append("second")
+
+    anyio.run(main)
+    assert events == ["body", "close", "second"]
+
+
+def test_an_error_of_a_release_is_raised_once():
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    async def close():
+        raise OSError("broken")
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        with pytest.raises(OSError):
+            await response.close()
+        await response.close()
+        async with response:
+            pass
+
+    anyio.run(main)
+
+
+def test_a_release_given_up_is_not_waited_for_again(monkeypatch):
+    import anyio
+
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+
+    async def close():
+        await anyio.sleep(10)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        start = anyio.current_time()
+        with anyio.move_on_after(0.01):
+            try:
+                await response.close()
+            finally:
+                await response.close()
+                await response.close()
+        return anyio.current_time() - start
+
+    assert anyio.run(main) < 0.15
+
+
+def test_a_release_that_is_not_cancelled_has_no_time_limit(monkeypatch):
+    import anyio
+
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+
+    async def close():
+        await anyio.sleep(0.2)
+        raise OSError("broken")
+
+    async def main():
+        with pytest.raises(OSError):
+            await AsyncResponse(200, content=b"x", close=close).close()
+
+    anyio.run(main)
+
+
+def test_an_error_of_a_release_does_not_replace_a_cancellation(caplog):
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    async def body():
+        yield b"a"
+        await anyio.sleep(10)
+
+    async def close():
+        await anyio.sleep(0.01)
+        raise OSError("broken")
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        with anyio.move_on_after(0.05) as scope:
+            await response.read()
+        return scope.cancelled_caught
+
+    assert anyio.run(main) is True
+    assert "OSError('broken')" in caplog.text
+
+
+def test_an_asyncio_timeout_of_a_read_waits_for_the_release_for_a_while(
+    monkeypatch, caplog
+):
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+
+    async def body():
+        yield b"a"
+        await asyncio.sleep(10)
+
+    async def close():
+        await asyncio.sleep(10)
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        start = asyncio.get_running_loop().time()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01):
+                await response.read()
+        return asyncio.get_running_loop().time() - start
+
+    assert asyncio.run(main()) < 1
+    assert "it goes on alone" in caplog.text
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_closing_a_released_response_in_a_cancelled_scope_does_nothing(backend):
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    async def close():
+        pass
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        await response.close()
+        seen = []
+        with anyio.CancelScope() as scope:
+            scope.cancel()
+            try:
+                async with response:
+                    raise ValueError
+            except ValueError:
+                seen.append("ValueError")
+        return seen
+
+    assert anyio.run(main, backend=backend) == ["ValueError"]
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_a_close_from_inside_the_release_does_not_wait_for_itself(backend):
+    import anyio
+
+    from wirecall import AsyncResponse
+
+    events = []
+    held = []
+
+    async def body():
+        try:
+            yield b"a"
+            yield b"b"
+        finally:
+            await held[0].close()  # from the close of the body
+            events.append("body")
+
+    async def close():
+        await held[0].close()  # from the close of the transport
+        events.append("close")
+
+    async def main():
+        response = AsyncResponse(200, content=body(), close=close)
+        held.append(response)
+        await response._next_raw()
+        with anyio.fail_after(2):
+            await response.close()
+
+    anyio.run(main, backend=backend)
+    assert events == ["body", "close"]
+
+
+def test_a_close_that_cannot_start_does_not_hang_later_closes(monkeypatch):
+    import anyio
+
+    from wirecall import AsyncResponse, _auth
+
+    def broken(*args):
+        raise RuntimeError("shutting down")
+
+    async def close():
+        pass
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        monkeypatch.setattr(_auth, "_start_task", broken)
+        with pytest.raises(RuntimeError):
+            await response.close()
+        with anyio.fail_after(2):
+            await response.close()
+
+    anyio.run(main)
+
+
+def test_a_second_close_stops_waiting_when_the_first_gives_up(monkeypatch):
+    import anyio
+
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+
+    async def close():
+        await anyio.sleep(10)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        start = anyio.current_time()
+        async with anyio.create_task_group() as tasks:
+
+            async def first():
+                with anyio.move_on_after(0.01):
+                    await response.close()
+
+            tasks.start_soon(first)
+            await anyio.sleep(0.005)
+            await response.close()
+            waited = anyio.current_time() - start
+            tasks.cancel_scope.cancel()
+        return waited
+
+    assert anyio.run(main) < 1
+
+
+def test_a_cancelled_second_close_waits_only_a_while(monkeypatch):
+    from wirecall import AsyncResponse, _messages
+
+    monkeypatch.setattr(_messages, "RELEASE_TIMEOUT", 0.05)
+
+    async def close():
+        await asyncio.sleep(10)
+
+    async def main():
+        response = AsyncResponse(200, content=b"x", close=close)
+        first = asyncio.create_task(response.close())  # waits, not cancelled
+        await asyncio.sleep(0.01)
+
+        async def second():
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await response.close()
+                raise
+
+        task = asyncio.create_task(second())
+        await asyncio.sleep(0.01)
+        start = asyncio.get_running_loop().time()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        waited = asyncio.get_running_loop().time() - start
+        first.cancel()
+        return waited
+
+    assert asyncio.run(main()) < 1
+
+
+def test_an_error_closing_the_body_does_not_replace_a_cancellation(caplog):
+    from wirecall import AsyncResponse
+
+    class Body:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(10)
+
+        async def aclose(self):
+            raise OSError("body broken")
+
+    async def close():
+        pass
+
+    async def main():
+        response = AsyncResponse(200, content=Body(), close=close)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01):
+                await response.read()
+
+    asyncio.run(main())
+    assert "OSError('body broken')" in caplog.text
+
+
+def test_a_close_task_that_is_cancelled_is_logged(caplog):
+    from wirecall import AsyncResponse
+
+    async def close():
+        raise asyncio.CancelledError
+
+    async def main():
+        await AsyncResponse(200, content=b"x", close=close).close()
+
+    asyncio.run(main())
+    assert "releasing the connection was cancelled" in caplog.text
