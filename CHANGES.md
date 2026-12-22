@@ -2,6 +2,19 @@
 
 ## 0.7.0 (2026-12-22)
 
+**Before you upgrade:** these raise a `TypeError` when the client class is created, though 0.6.0
+accepted them. The entries below say more.
+
+- A client with an endpoint, a service or another attribute called `middleware`. Rename it.
+- A function in `errors` that makes the exception. Use a subclass of `HTTPError`, or override
+  `error_for_response()`.
+- A query model with markers on its fields that cannot take effect, which were ignored. Remove them.
+- Two parameters of an endpoint that send one query name.
+- A service that annotates a placeholder of its own path, if its endpoints have that parameter too.
+  Remove one of the two.
+
+**Changes:**
+
 - **Fixed in this version, so upgrade if you use generators with `Retry`:** in 0.6.0 and before, a
   request could be retried, and so take effect twice, when a generator sent a `POST` or `PATCH`
   from an endpoint declared with an idempotent method such as `GET`, or a new request without the
