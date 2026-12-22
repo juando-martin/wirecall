@@ -15,6 +15,6 @@ implemented.
 | 3 | Query models | A dataclass marked `Query[...]` expands into parameters; mostly there already with `style="flat"`. Same proposal |
 | 4 | Example responses | Examples declared on an endpoint, which `MockTransport` returns without setup. See [examples-and-bound-paths.md](examples-and-bound-paths.md) |
 | 5 | Bound service paths | `api.users(5).orders`, where the service keeps `user_id` for all its endpoints. Same proposal |
-| 6 | XML and other formats | Add-on markers and readers for typed XML bodies and results |
-| 7 | OpenAPI from a client | Derive a spec, documentation and a mock server that checks requests from the parsed endpoints |
-| 8 | WebDAV | A separate package: the WebDAV verbs, XML models and a `207 Multi-Status` result type. It needs the XML of step 6 |
+| 6 | XML | Typed XML bodies, results and errors in `wirecall.xml`. See [xml.md](xml.md). Other formats can use markers and readers |
+| 7 | OpenAPI from a client | A definition from the endpoints of a client class. See [openapi-export.md](openapi-export.md) |
+| 8 | What WebDAV needs | XML, and `PartialError` for answers that hide failures. See [partial-failures.md](partial-failures.md). WebDAV itself stays an example |
