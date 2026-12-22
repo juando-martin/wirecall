@@ -30,11 +30,24 @@ def array(items):
 
 def query(*names, **schemas):
     found = {**{name: STR for name in names}, **schemas}
-    return [{"name": name, "in": "query", "schema": schema} for name, schema in found.items()]
+    return [
+        {"name": name, "in": "query", "schema": schema}
+        for name, schema in found.items()
+    ]
 
 
 def paths(answer, parameters=(), verb="get", path="/items", **more):
-    return {path: {verb: {"operationId": "listItems", "tags": ["items"], "parameters": list(parameters), "responses": ok(answer), **more}}}
+    return {
+        path: {
+            verb: {
+                "operationId": "listItems",
+                "tags": ["items"],
+                "parameters": list(parameters),
+                "responses": ok(answer),
+                **more,
+            }
+        }
+    }
 
 
 ITEM = obj(["id"], id=STR)
@@ -66,7 +79,9 @@ def note(result, text):
 
 def test_a_paginated_endpoint(make):
     api = make(spec(paths(ref("ItemList"), query("after")), SCHEMAS), CURSOR)
-    assert style(api) == CursorPages("after", next="data[-1].id", more="has_more", items="data")
+    assert style(api) == CursorPages(
+        "after", next="data[-1].id", more="has_more", items="data"
+    )
     make.mock.on("GET", "/items", [
         MockResponse(json={"data": [{"id": "a"}], "has_more": True}),
         MockResponse(json={"data": [{"id": "b"}], "has_more": False}),
@@ -81,7 +96,10 @@ def test_a_paginated_endpoint(make):
 
 
 def test_endpoints_share_a_constant(make):
-    both = {**paths(ref("ItemList"), query("after")), **paths(ref("ItemList"), query("after"), path="/items/old")}
+    both = {
+        **paths(ref("ItemList"), query("after")),
+        **paths(ref("ItemList"), query("after"), path="/items/old"),
+    }
     both["/items/old"]["get"]["operationId"] = "oldItems"
     make(spec(both, SCHEMAS), CURSOR)
     code = make.result.files["client.py"]
@@ -92,10 +110,25 @@ def test_endpoints_share_a_constant(make):
 @pytest.mark.parametrize(
     ("answer", "parameters", "entry", "expected"),
     [
-        (LIST, query("after"), 'cursor = "after"\nnext = "next"\nitems = "*"', CursorPages("after", "next", items="data")),
+        (
+            LIST,
+            query("after"),
+            'cursor = "after"\nnext = "next"\nitems = "*"',
+            CursorPages("after", "next", items="data"),
+        ),
         (array(ITEM), query(page=INT), 'page = "page"', NumberPages("page")),
-        (array(ITEM), query(page={**INT, "default": 0}), 'page = "page"', NumberPages("page", start=0)),
-        (array(ITEM), query(page={**INT, "default": 0}), 'page = "page"\nstart = 1', NumberPages("page")),
+        (
+            array(ITEM),
+            query(page={**INT, "default": 0}),
+            'page = "page"',
+            NumberPages("page", start=0),
+        ),
+        (
+            array(ITEM),
+            query(page={**INT, "default": 0}),
+            'page = "page"\nstart = 1',
+            NumberPages("page"),
+        ),
         (
             obj(["x"], x=array(STR), n=INT, size=INT),
             query(skip=INT),
@@ -121,7 +154,16 @@ def test_endpoints_share_a_constant(make):
             LinkPages("@next", items=("a.b",)),
         ),
         (
-            {"anyOf": [{"type": "null"}, {"allOf": [obj(["x"], x={"type": ["array", "null"], "items": STR})]}]},
+            {
+                "anyOf": [
+                    {"type": "null"},
+                    {
+                        "allOf": [
+                            obj(["x"], x={"type": ["array", "null"], "items": STR})
+                        ]
+                    },
+                ]
+            },
             query(page=INT),
             'page = "page"\nitems = "x"',
             NumberPages("page", items="x"),
@@ -129,7 +171,9 @@ def test_endpoints_share_a_constant(make):
     ],
 )
 def test_styles(make, answer, parameters, entry, expected):
-    api = make(spec(paths(answer, parameters)), f'[[pagination]]\noperations = ["*"]\n{entry}')
+    api = make(
+        spec(paths(answer, parameters)), f'[[pagination]]\noperations = ["*"]\n{entry}'
+    )
     found = style(api)
     if expected.may_omit_items is False and "may_omit" not in entry:
         found = type(found)(**{**vars(found), "may_omit_items": False})
@@ -138,7 +182,10 @@ def test_styles(make, answer, parameters, entry, expected):
 
 def test_a_cursor_in_the_body(make):
     request = {"requestBody": body(obj([], options=obj([], cursor=STR)), required=True)}
-    entry = '[[pagination]]\noperations = ["*"]\ncursor = "options.cursor"\nnext = "next"\nitems = "data"'
+    entry = (
+        '[[pagination]]\noperations = ["*"]\n'
+        'cursor = "options.cursor"\nnext = "next"\nitems = "data"'
+    )
     api = make(spec(paths(ref("ItemList"), verb="post", **request), SCHEMAS), entry)
     assert endpoint_of(api.items.list).options["pagination"] == CursorPages(
         "options.cursor", "next", into="body", items="data"
@@ -167,8 +214,14 @@ def test_an_answer_that_may_be_empty(make):
     [
         ('cursor = "x"\nnext = "next"\nitems = "data"', 'no parameter "x"'),
         ('cursor = "after"\nnext = "x"\nitems = "data"', 'nothing at next = "x"'),
-        ('cursor = "after"\nnext = "has_more"\nitems = "data"', "next = .* is of type boolean"),
-        ('cursor = "after"\nnext = "next"\nmore = "next"\nitems = "data"', "more = .* is of type string"),
+        (
+            'cursor = "after"\nnext = "has_more"\nitems = "data"',
+            "next = .* is of type boolean",
+        ),
+        (
+            'cursor = "after"\nnext = "next"\nmore = "next"\nitems = "data"',
+            "more = .* is of type string",
+        ),
         ('cursor = "after"\nnext = "next"', "not a list; say where"),
         ('cursor = "after"\nnext = "next"\nitems = "next"', "no list at items"),
         ('page = "x"\nitems = "data"', 'no query parameter "x"'),
@@ -186,7 +239,10 @@ def test_an_answer_that_may_be_empty(make):
 )
 def test_entries_that_do_not_fit(make, entry, message):
     with pytest.raises(GenerateError, match=message):
-        make(spec(paths(ref("ItemList"), query("after")), SCHEMAS), f'[[pagination]]\noperations = ["listItems"]\n{entry}')
+        make(
+            spec(paths(ref("ItemList"), query("after")), SCHEMAS),
+            f'[[pagination]]\noperations = ["listItems"]\n{entry}',
+        )
 
 
 def test_entries_that_match_nothing(make):
@@ -212,12 +268,18 @@ def test_an_answer_that_may_be_no_list(make):
     with pytest.raises(GenerateError, match="not a list"):
         make(spec(paths(either, query("page"))), entry % "listItems")
     with pytest.raises(GenerateError, match="no list at items"):
-        make(spec(paths(obj([], x=either), query("page"))), entry % "listItems" + '\nitems = "x"')
+        make(
+            spec(paths(obj([], x=either), query("page"))),
+            entry % "listItems" + '\nitems = "x"',
+        )
 
 
 def test_the_first_entry_that_fits_counts(make):
     number = '[[pagination]]\noperations = ["*"]\npage = "page"\nitems = "data"\n'
-    both = {**paths(ref("ItemList"), query("after")), **paths(ref("ItemList"), query("page"), path="/b")}
+    both = {
+        **paths(ref("ItemList"), query("after")),
+        **paths(ref("ItemList"), query("page"), path="/b"),
+    }
     both["/b"]["get"]["operationId"] = "listOthers"
     both["/b"]["get"]["tags"] = ["others"]
     api = make(spec(both, SCHEMAS), CURSOR + number)
@@ -226,7 +288,9 @@ def test_the_first_entry_that_fits_counts(make):
 
 
 def test_an_operation_can_refuse(make):
-    definition = spec(paths(ref("ItemList"), query("after"), **{"x-fern-pagination": FERN}), SCHEMAS)
+    definition = spec(
+        paths(ref("ItemList"), query("after"), **{"x-fern-pagination": FERN}), SCHEMAS
+    )
     assert "Paginated" in make.run(definition).files["client.py"]
     result = make.run(definition, "[operations.listItems]\npagination = false")
     assert "Paginated" not in result.files["client.py"]
@@ -236,7 +300,11 @@ def test_an_operation_can_refuse(make):
 
 # -- extensions of other generators -------------------------------------------
 
-FERN = {"cursor": "$request.after", "next_cursor": "$response.next", "results": "$response.data"}
+FERN = {
+    "cursor": "$request.after",
+    "next_cursor": "$response.next",
+    "results": "$response.data",
+}
 
 
 def speakeasy(kind, name=None, where="parameters", what=None, **outputs):
@@ -251,27 +319,58 @@ def speakeasy(kind, name=None, where="parameters", what=None, **outputs):
         ("fern", True, CursorPages("after", "next", items="data")),
         (
             "fern",
-            {"offset": "$request.page", "results": "$response.data", "has-next-page": "$response.has_more"},
+            {
+                "offset": "$request.page",
+                "results": "$response.data",
+                "has-next-page": "$response.has_more",
+            },
             NumberPages("page", items="data", more="has_more"),
         ),
         (
             "fern",
-            {"offset": "$request.page", "results": "$response.data", "step": "$request.limit"},
+            {
+                "offset": "$request.page",
+                "results": "$response.data",
+                "step": "$request.limit",
+            },
             OffsetPages("page", items="data"),
         ),
-        ("fern", {"next_uri": "$response.next", "results": "$response.data"}, LinkPages("next", items="data")),
+        (
+            "fern",
+            {"next_uri": "$response.next", "results": "$response.data"},
+            LinkPages("next", items="data"),
+        ),
         (
             "speakeasy",
-            speakeasy("cursor", "after", what="cursor", results="$.data", nextCursor="$.data[-1].id"),
+            speakeasy(
+                "cursor",
+                "after",
+                what="cursor",
+                results="$.data",
+                nextCursor="$.data[-1].id",
+            ),
             CursorPages("after", "data[-1].id", items="data"),
         ),
         (
             "speakeasy",
-            speakeasy("cursor", "after", what="cursor", nextCursor="$.data[(@.length-1)]['id']"),
+            speakeasy(
+                "cursor",
+                "after",
+                what="cursor",
+                nextCursor="$.data[(@.length-1)]['id']",
+            ),
             CursorPages("after", "data[-1].id", items="data"),
         ),
-        ("speakeasy", speakeasy("url", nextUrl="$.next", results="$.data[*]"), LinkPages("next", items="data")),
-        ("speakeasy", speakeasy("offsetLimit", "page", what="page", results="$.data"), NumberPages("page", items="data")),
+        (
+            "speakeasy",
+            speakeasy("url", nextUrl="$.next", results="$.data[*]"),
+            LinkPages("next", items="data"),
+        ),
+        (
+            "speakeasy",
+            speakeasy("offsetLimit", "page", what="page", results="$.data"),
+            NumberPages("page", items="data"),
+        ),
         (
             "speakeasy",
             speakeasy("offsetLimit", "page", what="offset", results="$.data"),
@@ -282,29 +381,54 @@ def speakeasy(kind, name=None, where="parameters", what=None, **outputs):
 def test_extensions(make, name, data, expected):
     more = {"x-fern-pagination": FERN}
     operation = {f"x-{name}-pagination": data}
-    definition = spec(paths(ref("ItemList"), query("after", "page"), **operation), SCHEMAS, **more)
+    definition = spec(
+        paths(ref("ItemList"), query("after", "page"), **operation), SCHEMAS, **more
+    )
     assert style(make(definition)) == expected
 
 
 @pytest.mark.parametrize(
     ("name", "data", "message"),
     [
-        ("fern", {"type": "custom", "results": "$response.data"}, "no cursor, link or offset"),
-        ("fern", {"offset": "$request.after", "results": "$response.data"}, "may be an offset or a page"),
+        (
+            "fern",
+            {"type": "custom", "results": "$response.data"},
+            "no cursor, link or offset",
+        ),
+        (
+            "fern",
+            {"offset": "$request.after", "results": "$response.data"},
+            "may be an offset or a page",
+        ),
         ("fern", {**FERN, "cursor": "$request.other"}, 'no parameter "other"'),
         ("fern", {**FERN, "results": "$request.data"}, "does not begin with"),
-        ("fern", {**FERN, "results": '$response.data"); import os; ("'}, "is not known|no list"),
+        (
+            "fern",
+            {**FERN, "results": '$response.data"); import os; ("'},
+            "is not known|no list",
+        ),
         ("fern", {**FERN, "next_cursor": None}, "does not begin with"),
         ("fern", 3, "does not begin with"),
         ("speakeasy", {"type": "new"}, "type 'new' is not known"),
         ("speakeasy", "x", "type None is not known"),
-        ("speakeasy", speakeasy("cursor", nextCursor="$.next"), "the cursor is not given"),
-        ("speakeasy", speakeasy("cursor", "after", what="cursor", nextCursor="$.data[?(@.x)]"), "is not known"),
+        (
+            "speakeasy",
+            speakeasy("cursor", nextCursor="$.next"),
+            "the cursor is not given",
+        ),
+        (
+            "speakeasy",
+            speakeasy("cursor", "after", what="cursor", nextCursor="$.data[?(@.x)]"),
+            "is not known",
+        ),
         ("speakeasy", speakeasy("url", nextUrl="$"), "needs one of|not"),
     ],
 )
 def test_extensions_that_cannot_be_used(make, name, data, message):
-    definition = spec(paths(ref("ItemList"), query("after"), **{f"x-{name}-pagination": data}), SCHEMAS)
+    definition = spec(
+        paths(ref("ItemList"), query("after"), **{f"x-{name}-pagination": data}),
+        SCHEMAS,
+    )
     api = make(definition)
     assert "pagination" not in endpoint_of(api.items.list).options
     (place,) = note(make.result, f"x-{name}-pagination")
@@ -318,9 +442,14 @@ def test_texts_of_extensions_stay_texts(make):
     evil = "x\"'); import os; ('\\"
     schemas = {"L": obj([evil, "data"], data=array(ITEM), **{evil: STR})}
     data = {"type": "url", "outputs": {"results": "$.data", "nextUrl": "$.y"}}
-    definition = spec(paths(ref("L"), query(evil), **{"x-speakeasy-pagination": data}), schemas)
+    definition = spec(
+        paths(ref("L"), query(evil), **{"x-speakeasy-pagination": data}), schemas
+    )
     make(definition)
-    entry = f'[[pagination]]\noperations = ["*"]\ncursor = {json.dumps(evil)}\nnext = {json.dumps([evil])}\nitems = "data"'
+    entry = (
+        '[[pagination]]\noperations = ["*"]\n'
+        f'cursor = {json.dumps(evil)}\nnext = {json.dumps([evil])}\nitems = "data"'
+    )
     assert style(make(definition, entry)) == CursorPages(evil, next=evil, items="data")
 
 
@@ -333,15 +462,23 @@ def test_the_second_extension_is_tried(make):
 
 @pytest.mark.parametrize("name", ["page[after]", "a.b", "$cursor", "x y"])
 def test_a_query_parameter_can_have_any_name(make, name):
-    entry = f'[[pagination]]\noperations = ["*"]\ncursor = {json.dumps(name)}\nnext = "next"\nitems = "data"'
+    entry = (
+        '[[pagination]]\noperations = ["*"]\n'
+        f'cursor = {json.dumps(name)}\nnext = "next"\nitems = "data"'
+    )
     api = make(spec(paths(ref("ItemList"), query(name)), SCHEMAS), entry)
     assert style(api) == CursorPages(name, "next", items="data")
-    data = speakeasy("cursor", name, what="cursor", nextCursor="$.next", results="$.data")
+    data = speakeasy(
+        "cursor", name, what="cursor", nextCursor="$.next", results="$.data"
+    )
     operation = {"x-speakeasy-pagination": data}
     api = make(spec(paths(ref("ItemList"), query(name), **operation), SCHEMAS))
     assert style(api) == CursorPages(name, "next", items="data")
     with pytest.raises(GenerateError, match="no parameter"):
-        make(spec(paths(ref("ItemList"), query("other")), SCHEMAS), entry.replace('"*"', '"listItems"'))
+        make(
+            spec(paths(ref("ItemList"), query("other")), SCHEMAS),
+            entry.replace('"*"', '"listItems"'),
+        )
 
 
 # -- suggestions --------------------------------------------------------------
@@ -355,11 +492,27 @@ def test_a_query_parameter_can_have_any_name(make, name):
             query("after"),
             'cursor = "after", next = "data[-1].id", more = "has_more", items = "data"',
         ),
-        (LIST, query("cursor"), 'cursor = "cursor", next = "next", more = "has_more", items = "data"'),
-        (obj([], data=array(ITEM), next={**STR, "format": "uri"}), query("cursor"), 'link = "next", items = "data"'),
-        (obj([], data=array(ITEM), total=INT), query(offset=INT), 'offset = "offset", items = "data", total = "total"'),
+        (
+            LIST,
+            query("cursor"),
+            'cursor = "cursor", next = "next", more = "has_more", items = "data"',
+        ),
+        (
+            obj([], data=array(ITEM), next={**STR, "format": "uri"}),
+            query("cursor"),
+            'link = "next", items = "data"',
+        ),
+        (
+            obj([], data=array(ITEM), total=INT),
+            query(offset=INT),
+            'offset = "offset", items = "data", total = "total"',
+        ),
         (array(ITEM), query(page=INT), 'page = "page"'),
-        (obj([], data=array(ITEM), next_page=INT), query(page=INT), 'page = "page", items = "data"'),
+        (
+            obj([], data=array(ITEM), next_page=INT),
+            query(page=INT),
+            'page = "page", items = "data"',
+        ),
         (array(ITEM), query("after"), 'cursor = "after", next = "[-1].id"'),
         (array(STR), query("after"), None),
     ],
@@ -387,7 +540,12 @@ def streaming(schema=None, request=None, answer=ITEM, key="schema", **more):
     content = {EVENTS: {} if schema is None else {key: schema}}
     if answer is not None:
         content = {JSON: {"schema": answer}, **content}
-    operation = {"operationId": "createItem", "tags": ["items"], "responses": {"200": {"description": "", "content": content}}, **more}
+    operation = {
+        "operationId": "createItem",
+        "tags": ["items"],
+        "responses": {"200": {"description": "", "content": content}},
+        **more,
+    }
     if request is not None:
         operation["requestBody"] = request
     return {"/items": {"post": operation}}
@@ -403,7 +561,9 @@ CHUNK = obj(["text"], text=STR)
 
 
 def test_two_methods_for_json_and_events(make):
-    request = body(obj(["model"], model=STR, stream={"type": ["boolean", "null"]}), required=True)
+    request = body(
+        obj(["model"], model=STR, stream={"type": ["boolean", "null"]}), required=True
+    )
     api = make(spec(streaming(ref("Chunk"), request), {"Chunk": CHUNK}))
     assert endpoint_of(api.items.create).options["json"] == {"stream": False}
     answer = b'data: {"text": "a"}\n\ndata: [DONE]\n\n'
@@ -422,24 +582,34 @@ def test_two_methods_for_json_and_events(make):
 
 def test_a_body_that_only_has_the_key(make):
     api = make(spec(streaming(CHUNK, body(obj([], stream=BOOL)))))
-    assert json.loads(build_request(api.items.create_stream).content) == {"stream": True}
+    assert json.loads(build_request(api.items.create_stream).content) == {
+        "stream": True
+    }
 
 
 def test_the_key_in_a_model_stays_but_the_fixed_one_wins(make):
     schemas = {"Order": obj(["n"], n=INT, stream=BOOL)}
     api = make(spec(streaming(CHUNK, body(ref("Order"), required=True)), schemas))
-    request = build_request(api.items.create_stream, make.models.Order(n=1, stream=False))
+    request = build_request(
+        api.items.create_stream, make.models.Order(n=1, stream=False)
+    )
     assert json.loads(request.content) == {"n": 1, "stream": True}
 
 
 def test_the_key_in_the_query(make):
     api = make(spec(streaming(CHUNK, parameters=query("a", stream=BOOL))))
-    assert build_request(api.items.create_stream, a="x").url.endswith("/items?a=x&stream=true")
+    assert build_request(api.items.create_stream, a="x").url.endswith(
+        "/items?a=x&stream=true"
+    )
     assert build_request(api.items.create).url.endswith("/items?stream=false")
 
 
 def test_the_key_in_a_form(make):
-    form = body(obj(["a"], a=STR, stream=BOOL), "application/x-www-form-urlencoded", required=True)
+    form = body(
+        obj(["a"], a=STR, stream=BOOL),
+        "application/x-www-form-urlencoded",
+        required=True,
+    )
     api = make(spec(streaming(CHUNK, form)))
     assert build_request(api.items.create_stream, a="x").content == b"a=x&stream=true"
     assert build_request(api.items.create, a="x").content == b"a=x&stream=false"
@@ -455,7 +625,10 @@ def test_a_key_that_can_only_be_true(make):
     api = make(spec(streaming(CHUNK, body(obj([], n=INT, stream={"const": True})))))
     assert "Stream[" in result_of(api)
     assert not hasattr(api.items, "create_stream")
-    assert json.loads(build_request(api.items.create, n=1).content) == {"n": 1, "stream": True}
+    assert json.loads(build_request(api.items.create, n=1).content) == {
+        "n": 1,
+        "stream": True,
+    }
     assert note(make.result, "stream is always true") == ["POST /items"]
 
 
@@ -475,7 +648,9 @@ def test_choosing_one_of_the_two(make):
 
 def test_choosing_another_media_type(make):
     definition = spec(paths(ITEM))
-    definition["paths"]["/items"]["get"]["responses"]["200"]["content"]["text/csv"] = {"schema": STR}
+    definition["paths"]["/items"]["get"]["responses"]["200"]["content"]["text/csv"] = {
+        "schema": STR
+    }
     api = make(definition, '[operations.listItems]\nresult_media = "text/csv"')
     assert result_of(api, "list") == "<class 'str'>"
 
@@ -488,15 +663,25 @@ def test_none_on_is_for_the_method_without_events(make):
 
 def test_the_name_of_the_second_method_is_free(make):
     both = streaming(CHUNK)
-    both["/other"] = {"post": {"operationId": "createStreamItem", "tags": ["items"], "responses": ok()}}
-    both["/more"] = {"post": {"operationId": "create_stream", "tags": ["items"], "responses": ok()}}
+    both["/other"] = {
+        "post": {
+            "operationId": "createStreamItem",
+            "tags": ["items"],
+            "responses": ok(),
+        }
+    }
+    both["/more"] = {
+        "post": {"operationId": "create_stream", "tags": ["items"], "responses": ok()}
+    }
     api = make(spec(both))
     assert endpoint_of(api.items.create_stream).path == "/more"
     assert make.result.endpoints == 4
 
 
 def envelope(data, event="x", **more):
-    return obj(["event", "data"], event={"type": "string", "const": event}, data=data, **more)
+    return obj(
+        ["event", "data"], event={"type": "string", "const": event}, data=data, **more
+    )
 
 
 DONE = obj([], event={"const": "done"}, data={"type": "string", "enum": ["[DONE]"]})
@@ -511,13 +696,39 @@ A, B = obj(["kind"], kind={"const": "a"}), obj(["kind"], kind={"const": "b"})
         (ref("A"), "schema", "A"),
         ({"type": "integer"}, "schema", "int"),
         ({"oneOf": [ref("A"), {"const": "[DONE]"}]}, "schema", "A"),
-        ({"oneOf": [ref("A"), {"oneOf": [ref("B"), {"const": "[DONE]"}]}]}, "schema", "Union[A, B]"),
-        ({"anyOf": [envelope(ref("A")), envelope(ref("B"), "y", enabled=BOOL), DONE]}, "schema", "Union[A, B]"),
+        (
+            {"oneOf": [ref("A"), {"oneOf": [ref("B"), {"const": "[DONE]"}]}]},
+            "schema",
+            "Union[A, B]",
+        ),
+        (
+            {
+                "anyOf": [
+                    envelope(ref("A")),
+                    envelope(ref("B"), "y", enabled=BOOL),
+                    DONE,
+                ]
+            },
+            "schema",
+            "Union[A, B]",
+        ),
         ({"anyOf": [envelope(ref("A")), envelope(ref("A"), "y")]}, "schema", "A"),
         (obj([], id=STR, data=ref("A")), "schema", "A"),
         (obj([], id=STR, data=STR), "schema", "str"),
-        (envelope({"type": "string", "contentMediaType": JSON, "contentSchema": ref("A")}), "schema", "A"),
-        (envelope({"type": "string", "contentMediaType": JSON, "contentSchema": STR}), "schema", "Json[str]"),
+        (
+            envelope(
+                {"type": "string", "contentMediaType": JSON, "contentSchema": ref("A")}
+            ),
+            "schema",
+            "A",
+        ),
+        (
+            envelope(
+                {"type": "string", "contentMediaType": JSON, "contentSchema": STR}
+            ),
+            "schema",
+            "Json[str]",
+        ),
         ({"oneOf": [envelope(STR), envelope(ref("A"))]}, "schema", "str"),
         (obj([], data=ref("A")), "itemSchema", "A"),
         (obj([], data={"type": "string"}), "itemSchema", "str"),
@@ -544,10 +755,17 @@ def test_an_envelope_is_a_guess_that_can_be_changed(make):
 def test_models_can_have_the_names_of_the_library(make):
     names = {"Event": obj(["x"], x=INT), "Paginated": obj([], event=ref("Event"))}
     make(spec(paths(ref("Paginated")), names))
-    assert {"class Event:", "class Paginated:"} <= set(make.result.files["models.py"].splitlines())
+    assert {"class Event:", "class Paginated:"} <= set(
+        make.result.files["models.py"].splitlines()
+    )
     # If the client needs the one of wirecall, the model gets another name.
     api = make(spec(streaming(ref("Event")), names))
-    make.mock.on("POST", "/items", content=b'data: {"x": 1}\n\n', headers={"Content-Type": EVENTS})
+    make.mock.on(
+        "POST",
+        "/items",
+        content=b'data: {"x": 1}\n\n',
+        headers={"Content-Type": EVENTS},
+    )
     (event,) = list(api.items.create_stream())
     assert isinstance(event, Event)
     assert event.data.x == 1

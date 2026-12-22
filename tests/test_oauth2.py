@@ -740,13 +740,17 @@ def test_an_endpoint_accepts_expires_in_as_text(mock, clock):
 
 
 @pytest.mark.parametrize(("life", "left", "posts"), [(60, 20, 1), (30, 30, 2)])
-def test_a_call_that_waited_gets_the_life_that_the_token_has_left(auth_server, clock, life, left, posts):
+def test_a_call_that_waited_gets_the_life_that_the_token_has_left(
+    auth_server, clock, life, left, posts
+):
     def slow(request):
         clock.advance(40)  # the answer takes 40 s
         return answer("t1", expires_in=life)
 
     auth_server.on("POST", TOKEN_URL, slow)
-    helper = RefreshToken(TOKEN_URL, "app", "s", refresh_token="r1", transport=auth_server)
+    helper = RefreshToken(
+        TOKEN_URL, "app", "s", refresh_token="r1", transport=auth_server
+    )
     real = helper._lock
 
     class Meanwhile:

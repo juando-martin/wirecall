@@ -33,7 +33,9 @@ class Pet:
 
 class Api(Client):
     @GET("/pets/{pet_id}")
-    def find(self, pet_id: int, *, request: Request = INJECTED) -> Generator[Request, Response, Optional[Pet]]:
+    def find(
+        self, pet_id: int, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Optional[Pet]]:
         """Find a pet."""
         response = yield request
         if response.status_code == 404:
@@ -41,13 +43,17 @@ class Api(Client):
         return response.parse(Pet)
 
     @GET("/inventory")
-    def inventory(self, *, request: Request = INJECTED) -> Generator[Request, Response, Dict[str, int]]:
+    def inventory(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Dict[str, int]]:
         request.headers["X-Trace-Id"] = "t1"
         request.set_query("a b", "c&d")
         return (yield request).parse(Dict[str, int])
 
     @GET("/report", deadline=300)
-    def report(self, *, request: Request = INJECTED) -> Generator[Request, Response, Pet]:
+    def report(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Pet]:
         response = yield request
         while response.status_code == 202:
             response.wait(default=1)
@@ -55,7 +61,9 @@ class Api(Client):
         return response.parse(Pet)
 
     @GET("/cached")
-    def cached(self, *, request: Request = INJECTED) -> Generator[Request, Response, str]:
+    def cached(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, str]:
         return "from the cache"
         yield request
 
@@ -64,7 +72,9 @@ class Api(Client):
         return (yield request)
 
     @GET("/fallback")
-    def fallback(self, *, request: Request = INJECTED) -> Generator[Request, Response, Pet]:
+    def fallback(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Pet]:
         try:
             response = yield request
         except ConnectError:
@@ -73,24 +83,34 @@ class Api(Client):
         return response.parse(Pet)
 
     @GET("/items")
-    def items(self, *, request: Request = INJECTED) -> Generator[Request, Response, Stream[Pet]]:
+    def items(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Stream[Pet]]:
         return (yield request).parse(Stream[Pet])
 
     @POST("/twice")
-    def twice(self, data: Body[Generator[bytes, None, None]], *, request: Request = INJECTED) -> Generator[Request, Response, None]:
+    def twice(
+        self, data: Body[Generator[bytes, None, None]], *, request: Request = INJECTED
+    ) -> Generator[Request, Response, None]:
         yield request
         yield request
 
     @POST("/upload", follow_redirects=False)
-    def upload(self, data: Body[bytes], *, request: Request = INJECTED) -> Generator[Request, Response, Pet]:
+    def upload(
+        self, data: Body[bytes], *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Pet]:
         return (yield request).parse(Pet)
 
     @GET("/wrong")
-    def wrong(self, *, request: Request = INJECTED) -> Generator[Request, Response, None]:
+    def wrong(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, None]:
         yield "a string"
 
     @GET("/own")
-    def own(self, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def own(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         return (yield Request("GET", "http://api/other")).parse(bytes)
 
 
@@ -100,7 +120,9 @@ def api(mock):
 
 
 def test_sees_the_response_before_the_check(api, mock):
-    mock.on("GET", "/pets/1", json={"id": 1}).on("GET", "/pets/2", status=404).on("GET", "/pets/3", status=500)
+    mock.on("GET", "/pets/1", json={"id": 1}).on("GET", "/pets/2", status=404).on(
+        "GET", "/pets/3", status=500
+    )
     assert api.find(1) == Pet(1)
     assert api.find(pet_id=2) is None
     with pytest.raises(HTTPError):
@@ -147,7 +169,9 @@ def test_returning_the_response_is_an_error(api, mock):
 
 
 def test_transport_errors_arrive_at_the_yield(api, mock):
-    mock.on("GET", "/fallback", ConnectError("down")).on("GET", "/mirror", json={"id": 2})
+    mock.on("GET", "/fallback", ConnectError("down")).on(
+        "GET", "/mirror", json={"id": 2}
+    )
     assert api.fallback() == Pet(2)
 
 
@@ -170,7 +194,13 @@ def test_body_that_cannot_be_sent_twice(api, mock):
 
 
 def test_unfollowed_redirect_is_not_a_result(api, mock):
-    mock.on("POST", "/upload", status=302, headers={"Location": "/elsewhere"}, json={"id": 1})
+    mock.on(
+        "POST",
+        "/upload",
+        status=302,
+        headers={"Location": "/elsewhere"},
+        json={"id": 1},
+    )
     with pytest.raises(HTTPError) as caught:
         api.upload(b"x")
     assert caught.value.status_code == 302
@@ -197,7 +227,9 @@ def test_check_false_reads_an_error_body(api, mock):
 
     class Other(Client):
         @GET("/pets/1")
-        def get(self, *, request: Request = INJECTED) -> Generator[Request, Response, Pet]:
+        def get(
+            self, *, request: Request = INJECTED
+        ) -> Generator[Request, Response, Pet]:
             return (yield request).parse(Pet, check=False)
 
     assert Other("http://api", transport=mock).get() == Pet(8)
@@ -220,14 +252,22 @@ def test_responses_are_closed(mock):
     class Watching:
         def send(self, request):
             number = len(closed) + 1
-            return Response(202 if number < 3 else 200, {}, iter([b"{}"]), request=request, close=lambda: closed.append(number))
+            return Response(
+                202 if number < 3 else 200,
+                {},
+                iter([b"{}"]),
+                request=request,
+                close=lambda: closed.append(number),
+            )
 
         def close(self):
             pass
 
     class Poll(Client):
         @GET("/x")
-        def get(self, *, request: Request = INJECTED) -> Generator[Request, Response, None]:
+        def get(
+            self, *, request: Request = INJECTED
+        ) -> Generator[Request, Response, None]:
             while (yield request).status_code == 202:
                 pass
 
@@ -238,7 +278,9 @@ def test_responses_are_closed(mock):
 def test_not_found_inside_except():
     class Api2(Client):
         @GET("/x")
-        def get(self, *, request: Request = INJECTED) -> Generator[Request, Response, str]:
+        def get(
+            self, *, request: Request = INJECTED
+        ) -> Generator[Request, Response, str]:
             try:
                 (yield request).raise_for_status()
             except NotFound:
@@ -247,4 +289,7 @@ def test_not_found_inside_except():
 
     from wirecall.testing import MockTransport
 
-    assert Api2("http://api", transport=MockTransport().on("GET", "/x", status=404)).get() == "missing"
+    assert (
+        Api2("http://api", transport=MockTransport().on("GET", "/x", status=404)).get()
+        == "missing"
+    )

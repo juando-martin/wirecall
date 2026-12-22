@@ -42,7 +42,11 @@ class Waiting:
                 return self._pieces(result)
             if asyncio.iscoroutine(result):
                 result = self.loop.run_until_complete(result)
-            return Waiting(result, self.loop) if isinstance(result, AsyncResponse) else result
+            return (
+                Waiting(result, self.loop)
+                if isinstance(result, AsyncResponse)
+                else result
+            )
 
         return call
 
@@ -108,7 +112,11 @@ def mocked(status, headers, pieces, make=MockTransport):
             (request,) = transport.requests
             path = request.url.removeprefix("http://mock.test")
             head = "\r\n".join(f"{k}: {v}" for k, v in request.headers.pairs())
-            return f"{request.method} {path} HTTP/1.1", head.lower().encode(), request.content or b""
+            return (
+                f"{request.method} {path} HTTP/1.1",
+                head.lower().encode(),
+                request.content or b"",
+            )
 
         yield transport, "http://mock.test", sent
 
@@ -136,7 +144,9 @@ def test_is_a_transport(serve):
 
 def test_request_is_sent_as_given(serve):
     with serve(200, [], []) as (transport, url, sent):
-        request = Request("purge", f"{url}/a%20b?x=1&x=%26", headers={"X-Own": "v"}, content=b"data")
+        request = Request(
+            "purge", f"{url}/a%20b?x=1&x=%26", headers={"X-Own": "v"}, content=b"data"
+        )
         transport.send(request).read()
         line, head, body = sent()
     assert line == "purge /a%20b?x=1&x=%26 HTTP/1.1"
@@ -148,14 +158,23 @@ def test_status_is_not_interpreted(serve, status):
     headers = [("Location", "/elsewhere"), ("Retry-After", "0")]
     with serve(status, headers, []) as (transport, url, sent):
         response = transport.send(Request("GET", f"{url}/a%20b"))
-        assert isinstance(getattr(response, "target", response), (Response, AsyncResponse))
-        assert response.status_code == status and response.headers["location"] == "/elsewhere"
+        assert isinstance(
+            getattr(response, "target", response), (Response, AsyncResponse)
+        )
+        assert (
+            response.status_code == status
+            and response.headers["location"] == "/elsewhere"
+        )
         response.close()
         sent()  # exactly one request arrived
 
 
 def test_repeated_headers_are_kept(serve):
-    with serve(200, [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")], []) as (transport, url, _):
+    with serve(200, [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")], []) as (
+        transport,
+        url,
+        _,
+    ):
         with transport.send(Request("GET", f"{url}/a%20b")) as response:
             assert response.headers.get_all("set-cookie") == ["a=1", "b=2"]
 

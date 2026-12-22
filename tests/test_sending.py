@@ -83,7 +83,11 @@ class Api(Client):
     def lines(self) -> Lines: ...
 
     @GET("/secret")
-    def secret(self, pin: Annotated[str, QueryParam(secret=True)], x_pass: Annotated[str, HeaderParam(secret=True)]) -> bytes: ...
+    def secret(
+        self,
+        pin: Annotated[str, QueryParam(secret=True)],
+        x_pass: Annotated[str, HeaderParam(secret=True)],
+    ) -> bytes: ...
 
     @GET("/login", auth=None)
     def login(self) -> str: ...
@@ -98,7 +102,11 @@ class Api(Client):
     def upload(self, data: Body[bytes]) -> bytes: ...
 
     @POST("/x", idempotency_key=True)
-    def keyed(self, data: Body[bytes], key: Annotated[Optional[str], HeaderParam("Idempotency-Key")] = None) -> bytes: ...
+    def keyed(
+        self,
+        data: Body[bytes],
+        key: Annotated[Optional[str], HeaderParam("Idempotency-Key")] = None,
+    ) -> bytes: ...
 
     @POST("/x", idempotent=True)
     def search(self, data: Body[bytes]) -> bytes: ...
@@ -125,7 +133,9 @@ form = "sync"
 def pytest_generate_tests(metafunc):
     """Run each test that uses `make` with both kinds of client."""
     if "make" in metafunc.function.__code__.co_names:
-        both = ["sync"] if metafunc.function.__name__ in SYNC_ONLY else ["sync", "async"]
+        both = (
+            ["sync"] if metafunc.function.__name__ in SYNC_ONLY else ["sync", "async"]
+        )
         metafunc.parametrize("client_form", both, indirect=True)
 
 
@@ -174,7 +184,13 @@ def test_auth_none_always_holds(mock):
 def test_refreshing_auth(mock):
     tokens = iter(["old", "new"])
     auth = RefreshingAuth(lambda: next(tokens))
-    mock.on("GET", "/x", lambda r: OK if r.headers["Authorization"] == "Bearer new" else MockResponse(401))
+    mock.on(
+        "GET",
+        "/x",
+        lambda r: (
+            OK if r.headers["Authorization"] == "Bearer new" else MockResponse(401)
+        ),
+    )
     api = make(mock, auth=auth)
     assert api.get() == b"ok" and api.get() == b"ok"
     assert len(mock.requests) == 3
@@ -213,7 +229,13 @@ def test_only_one_thread_refreshes(mock):
         calls.append(1)
         return f"t{len(calls)}"
 
-    mock.on("GET", "/x", lambda r: MockResponse(401) if r.headers["Authorization"] == "Bearer t1" else OK)
+    mock.on(
+        "GET",
+        "/x",
+        lambda r: (
+            MockResponse(401) if r.headers["Authorization"] == "Bearer t1" else OK
+        ),
+    )
     api = make(mock, auth=RefreshingAuth(fetch))
     results = []
 
@@ -250,7 +272,9 @@ def test_generators_never_see_credentials(mock):
 
     class G(Client):
         @GET("/x")
-        def get(self, *, request: Request = INJECTED) -> Generator[Request, Response, None]:
+        def get(
+            self, *, request: Request = INJECTED
+        ) -> Generator[Request, Response, None]:
             response = yield request
             seen.append("authorization" in request.headers)
             seen.append("S3CRET" in repr(response.request))
@@ -277,16 +301,30 @@ def test_other_origin_gets_only_safe_headers(mock):
         @GET("/x", headers={"Range": "bytes=5-", "If-Range": "e", "X-Api-Key": "k"})
         def get(self) -> bytes: ...
 
-    mock.on("GET", f"{BASE}/x", to("https://user:pw@cdn.example.com/f")).on("GET", "https://cdn.example.com/f", OK)
+    mock.on("GET", f"{BASE}/x", to("https://user:pw@cdn.example.com/f")).on(
+        "GET", "https://cdn.example.com/f", OK
+    )
     Download(BASE, transport=mock, auth=BearerAuth("t")).get()
     headers = mock.requests[-1].headers
-    assert sorted(name.lower() for name in headers) == ["accept", "if-range", "range", "user-agent"]
+    assert sorted(name.lower() for name in headers) == [
+        "accept",
+        "if-range",
+        "range",
+        "user-agent",
+    ]
     assert mock.requests[-1].url == "https://cdn.example.com/f"
 
 
 @pytest.mark.parametrize(
     "status, method, expected",
-    [(301, "POST", "GET"), (302, "POST", "GET"), (303, "PUT", "GET"), (307, "POST", "POST"), (308, "PUT", "PUT"), (302, "PUT", "PUT")],
+    [
+        (301, "POST", "GET"),
+        (302, "POST", "GET"),
+        (303, "PUT", "GET"),
+        (307, "POST", "POST"),
+        (308, "PUT", "PUT"),
+        (302, "PUT", "PUT"),
+    ],
 )
 def test_method_after_a_redirect(mock, status, method, expected):
     mock.on(method, "/x", to("/y", status)).on(expected, "/y", OK)
@@ -299,16 +337,25 @@ def test_method_after_a_redirect(mock, status, method, expected):
 
 
 def test_body_is_not_sent_to_another_origin(mock):
-    mock.on("POST", "/x", to("https://evil.example.com/x", 307)).on("POST", "https://uploads.example.com/u", OK)
-    with pytest.raises(RedirectError, match="evil.example.com.*resend_body_to") as caught:
+    mock.on("POST", "/x", to("https://evil.example.com/x", 307)).on(
+        "POST", "https://uploads.example.com/u", OK
+    )
+    with pytest.raises(
+        RedirectError, match="evil.example.com.*resend_body_to"
+    ) as caught:
         make(mock).upload(b"data")
     assert caught.value.response.status_code == 307
     mock.on("POST", "/x", to("https://uploads.example.com/u", 307))
     assert make(mock, auth=BearerAuth("t")).upload(b"data") == b"ok"
-    assert mock.requests[-1].content == b"data" and "Authorization" not in mock.requests[-1].headers
+    assert (
+        mock.requests[-1].content == b"data"
+        and "Authorization" not in mock.requests[-1].headers
+    )
     with pytest.raises(RedirectError):
         make(mock).post(b"data")
-    assert make(mock, resend_body_to=lambda url: "uploads" in url).post(b"data") == b"ok"
+    assert (
+        make(mock, resend_body_to=lambda url: "uploads" in url).post(b"data") == b"ok"
+    )
 
 
 def test_https_to_http_is_blocked(mock):
@@ -348,7 +395,10 @@ def test_absolute_url(mock):
     mock.on("GET", "https://other.example.com/a", OK).on("GET", "/next", OK)
     api = make(mock, auth=BearerAuth("t"))
     api.request("GET", "https://other.example.com/a", headers={"X-Mine": "1"})
-    assert "Authorization" not in mock.requests[0].headers and "X-Class" not in mock.requests[0].headers
+    assert (
+        "Authorization" not in mock.requests[0].headers
+        and "X-Class" not in mock.requests[0].headers
+    )
     assert mock.requests[0].headers["X-Mine"] == "1"
     response = api.request("GET", f"{BASE}/next?p=2", returns=Response)
     assert mock.requests[1].headers["Authorization"] == "Bearer t"
@@ -410,24 +460,34 @@ class Changing(Client):
     """Endpoints that send another request than the one they declare."""
 
     @GET("/x")
-    def new(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def new(
+        self, method: str, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         return (yield Request(method, "http://api.test/x")).parse(bytes)
 
     @GET("/x")
-    def edited(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def edited(
+        self, method: str, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         request.method = method
         return (yield request).parse(bytes)
 
     @POST("/x", idempotency_key=True)
-    def keyed(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def keyed(
+        self, method: str, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         return (yield Request(method, "http://api.test/x")).parse(bytes)
 
     @POST("/x")
-    def posted(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def posted(
+        self, method: str, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         return (yield Request(method, "http://api.test/x")).parse(bytes)
 
     @POST("/x", idempotency_key=True)
-    def kept(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+    def kept(
+        self, method: str, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, bytes]:
         request.method = method
         return (yield request).parse(bytes)
 
@@ -442,7 +502,16 @@ def test_a_generator_that_sends_a_post_does_not_repeat_it(mock, clock, name, fai
     assert [r.method for r in mock.requests] == ["POST"]
 
 
-@pytest.mark.parametrize("name, method", [("new", "PUT"), ("edited", "DELETE"), ("kept", "PATCH"), ("posted", "GET"), ("keyed", "GET")])
+@pytest.mark.parametrize(
+    "name, method",
+    [
+        ("new", "PUT"),
+        ("edited", "DELETE"),
+        ("kept", "PATCH"),
+        ("posted", "GET"),
+        ("keyed", "GET"),
+    ],
+)
 def test_a_generator_repeats_what_is_safe(mock, clock, name, method):
     mock.on(method, "/x", [MockResponse(503), OK])
     api = Changing("http://api.test", transport=mock, retry=THREE)
@@ -568,7 +637,12 @@ def test_setting_levels(mock):
     assert build_request(api.things.get).timeout == 7
     assert build_request(api.things.fast).timeout == (1, 2)
     assert build_request(api.with_options(timeout=3).things.fast).timeout == 3
-    assert build_request(api.with_options(timeout=3).with_options(deadline=4).things.fast).timeout == 3
+    assert (
+        build_request(
+            api.with_options(timeout=3).with_options(deadline=4).things.fast
+        ).timeout
+        == 3
+    )
     assert build_request(make(mock, timeout=None).get).timeout is None
 
 
@@ -576,7 +650,11 @@ def test_with_options_leaves_the_original_alone(mock):
     api = make(mock)
     things = api.things
     copy = api.with_options(timeout=3)
-    assert copy.things is not things and copy.things.client is copy and api.things is things
+    assert (
+        copy.things is not things
+        and copy.things.client is copy
+        and api.things is things
+    )
     copy.close()
     assert not mock.closed
     with api:
@@ -589,7 +667,12 @@ def test_send_can_be_overridden(mock):
         seen = []
 
         def send(self, request, *, stream):
-            self.seen.append((request.endpoint.name if request.endpoint else None, request.endpoint and request.endpoint.path))
+            self.seen.append(
+                (
+                    request.endpoint.name if request.endpoint else None,
+                    request.endpoint and request.endpoint.path,
+                )
+            )
             return super().send(request, stream=stream)
 
     mock.on("GET", "/things", OK).on("GET", "/y", OK)
@@ -600,8 +683,13 @@ def test_send_can_be_overridden(mock):
 
 def test_plain_request_through_send(mock):
     mock.on("GET", "/x", json={"a": 1})
-    response = make(mock, auth=BearerAuth("t")).send(Request("GET", f"{BASE}/x"), stream=False)
-    assert response.json() == {"a": 1} and mock.requests[0].headers["Authorization"] == "Bearer t"
+    response = make(mock, auth=BearerAuth("t")).send(
+        Request("GET", f"{BASE}/x"), stream=False
+    )
+    assert (
+        response.json() == {"a": 1}
+        and mock.requests[0].headers["Authorization"] == "Bearer t"
+    )
 
 
 # -- errors -------------------------------------------------------------------
@@ -621,7 +709,11 @@ def test_error_text_and_data(mock):
         make(mock).get()
     error = caught.value
     assert str(error) == f"GET {BASE}/x: 404"
-    assert error.message == "no such pet" and error.data["token"] == "S3CRET" and error.status_code == 404
+    assert (
+        error.message == "no such pet"
+        and error.data["token"] == "S3CRET"
+        and error.status_code == 404
+    )
     with pytest.raises(NotFound, match='404: {"message": …$'):
         make(mock, error_body_chars=12).get()
 
@@ -655,10 +747,18 @@ def test_long_error_body_is_cut(mock):
 def test_nothing_secret_is_logged(mock, caplog, clock):
     caplog.set_level(logging.DEBUG)
     mock.on("GET", "/secret", [MockResponse(503), MockResponse(400)])
-    for auth in (ApiKeyAuth("X-Odd", "S3CRET"), ApiKeyAuth("odd", "S3CRET", location="query")):
+    for auth in (
+        ApiKeyAuth("X-Odd", "S3CRET"),
+        ApiKeyAuth("odd", "S3CRET", location="query"),
+    ):
         with pytest.raises(HTTPError) as caught:
             make(mock, auth=auth, retry=THREE).secret("S3CRET", "S3CRET")
-        text = caplog.text + str(caught.value) + repr(caught.value) + repr(caught.value.response.request)
+        text = (
+            caplog.text
+            + str(caught.value)
+            + repr(caught.value)
+            + repr(caught.value.response.request)
+        )
         assert "S3CRET" not in text and "***" in text
     levels = {(r.name, r.levelno) for r in caplog.records if r.name != "asyncio"}
     assert levels == {("wirecall", logging.DEBUG), ("wirecall", logging.INFO)}
@@ -666,8 +766,15 @@ def test_nothing_secret_is_logged(mock, caplog, clock):
 
 def test_headers_type():
     headers = Headers([("Set-Cookie", "a=1"), ("set-cookie", "b=2"), ("X", "1")])
-    assert headers.get_all("SET-COOKIE") == ["a=1", "b=2"] and headers["set-cookie"] == "a=1, b=2"
-    assert len(headers) == 2 and list(headers) == ["Set-Cookie", "X"] and "a=1" not in repr(headers)
+    assert (
+        headers.get_all("SET-COOKIE") == ["a=1", "b=2"]
+        and headers["set-cookie"] == "a=1, b=2"
+    )
+    assert (
+        len(headers) == 2
+        and list(headers) == ["Set-Cookie", "X"]
+        and "a=1" not in repr(headers)
+    )
     headers["SET-cookie"] = "c"
     assert headers.pairs() == [("SET-cookie", "c"), ("X", "1")]
     del headers["x"]
@@ -679,7 +786,10 @@ def test_headers_type():
 def test_shared_between_threads(mock):
     mock.on("GET", "/things", OK)
     api = make(mock)
-    threads = [threading.Thread(target=lambda: [api.things.get() for _ in range(50)]) for _ in range(8)]
+    threads = [
+        threading.Thread(target=lambda: [api.things.get() for _ in range(50)])
+        for _ in range(8)
+    ]
     [t.start() for t in threads], [t.join() for t in threads]
     assert len(mock.requests) == 400
 

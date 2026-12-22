@@ -61,9 +61,19 @@ BODY = b'{"type": "payment.paid", "amount": 12.30}'
 
 
 def test_the_example_of_github():
-    signature = HmacSignature("It's a Secret to Everybody", header="X-Hub-Signature-256", prefix="sha256=")
+    signature = HmacSignature(
+        "It's a Secret to Everybody", header="X-Hub-Signature-256", prefix="sha256="
+    )
     value = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
-    assert read_webhook(b"Hello, World!", {"x-hub-signature-256": value}, signature=signature, model=str) == "Hello, World!"
+    assert (
+        read_webhook(
+            b"Hello, World!",
+            {"x-hub-signature-256": value},
+            signature=signature,
+            model=str,
+        )
+        == "Hello, World!"
+    )
 
 
 def test_the_example_of_standard_webhooks():
@@ -72,8 +82,12 @@ def test_the_example_of_standard_webhooks():
         "webhook-timestamp": "1614265330",
         "webhook-signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=",
     }
-    signature = StandardWebhooks("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", tolerance=None)
-    assert read_webhook(b'{"test": 2432232314}', headers, signature=signature) == {"test": 2432232314}
+    signature = StandardWebhooks(
+        "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", tolerance=None
+    )
+    assert read_webhook(b'{"test": 2432232314}', headers, signature=signature) == {
+        "test": 2432232314
+    }
 
 
 # -- HMAC of the body ---------------------------------------------------------
@@ -84,8 +98,12 @@ def shopify(secret=b"s3cret", body=BODY):
 
 
 def test_base64_and_rotation():
-    signature = HmacSignature(["new", "s3cret"], header="X-Shopify-Hmac-Sha256", encoding="base64")
-    assert read_webhook(BODY, shopify(), signature=signature, model=Paid) == Paid("payment.paid", Decimal("12.30"))
+    signature = HmacSignature(
+        ["new", "s3cret"], header="X-Shopify-Hmac-Sha256", encoding="base64"
+    )
+    assert read_webhook(BODY, shopify(), signature=signature, model=Paid) == Paid(
+        "payment.paid", Decimal("12.30")
+    )
 
 
 @pytest.mark.parametrize(
@@ -94,12 +112,20 @@ def test_base64_and_rotation():
         ({}, "missing"),
         (shopify(b"wrong"), "does not match"),
         ({"X-Shopify-Hmac-Sha256": "not base64!"}, "another form"),
-        ({"X-Shopify-Hmac-Sha256": base64.b64encode(b"short").decode()}, "another form"),
-        ([("X-Shopify-Hmac-Sha256", shopify()["X-Shopify-Hmac-Sha256"])] * 2, "more than once"),
+        (
+            {"X-Shopify-Hmac-Sha256": base64.b64encode(b"short").decode()},
+            "another form",
+        ),
+        (
+            [("X-Shopify-Hmac-Sha256", shopify()["X-Shopify-Hmac-Sha256"])] * 2,
+            "more than once",
+        ),
     ],
 )
 def test_hmac_refusals(headers, message):
-    signature = HmacSignature("s3cret", header="X-Shopify-Hmac-Sha256", encoding="base64")
+    signature = HmacSignature(
+        "s3cret", header="X-Shopify-Hmac-Sha256", encoding="base64"
+    )
     with pytest.raises(SignatureError, match=message):
         read_webhook(BODY, headers, signature=signature)
 
@@ -115,7 +141,9 @@ def test_hex_in_any_case_and_the_prefix_is_exact():
 
 
 def test_another_digest():
-    signature = HmacSignature("k", header="X-Hub-Signature", prefix="sha1=", digest="sha1")
+    signature = HmacSignature(
+        "k", header="X-Hub-Signature", prefix="sha1=", digest="sha1"
+    )
     value = "sha1=" + hmac.new(b"k", BODY, hashlib.sha1).hexdigest()
     read_webhook(BODY, {"X-Hub-Signature": value}, signature=signature)
 
@@ -137,7 +165,9 @@ def standard(stamp=NOW, key=KEY, body=BODY, prefix="webhook-", extra=""):
 
 def test_standard_webhooks(now):
     signature = StandardWebhooks(WHSEC)
-    assert read_webhook(BODY, standard(), signature=signature, model=Paid).amount == Decimal("12.30")
+    assert read_webhook(
+        BODY, standard(), signature=signature, model=Paid
+    ).amount == Decimal("12.30")
     read_webhook(BODY, standard(prefix="svix-"), signature=signature)
     read_webhook(BODY, standard(extra="v2,abc  v1,AAAA "), signature=signature)
 
@@ -151,7 +181,10 @@ def test_standard_webhooks(now):
         ({**standard(), "webhook-timestamp": "1.8e9"}, "not a timestamp"),
         ({**standard(), "webhook-timestamp": f"{NOW} "}, "not a timestamp"),
         ({**standard(), "webhook-signature": "v2,abc"}, "no v1"),
-        ({k: v for k, v in standard().items() if k != "webhook-id"}, "webhook-id is missing"),
+        (
+            {k: v for k, v in standard().items() if k != "webhook-id"},
+            "webhook-id is missing",
+        ),
     ],
 )
 def test_standard_webhooks_refusals(now, headers, message):
@@ -175,14 +208,22 @@ def test_a_whsec_secret_must_decode():
 
 
 def stripe(stamp=NOW, secret=b"whsec_stripe", more=""):
-    return {"Stripe-Signature": f"t={stamp},v1={hexmac(secret, f'{stamp}.'.encode() + BODY)}{more}"}
+    return {
+        "Stripe-Signature": (
+            f"t={stamp},v1={hexmac(secret, f'{stamp}.'.encode() + BODY)}{more}"
+        )
+    }
 
 
 def test_stripe(now):
     signature = StripeSignature("whsec_stripe")
     read_webhook(BODY, stripe(), signature=signature)
     read_webhook(BODY, stripe(more=",v0=abc,v1=" + "0" * 64), signature=signature)
-    read_webhook(BODY, {"Stripe-Signature": "v1=" + "0" * 64 + "," + stripe()["Stripe-Signature"]}, signature=signature)
+    read_webhook(
+        BODY,
+        {"Stripe-Signature": "v1=" + "0" * 64 + "," + stripe()["Stripe-Signature"]},
+        signature=signature,
+    )
 
 
 @pytest.mark.parametrize(
@@ -201,7 +242,10 @@ def test_stripe_refusals(now, headers, message):
 
 
 def slack(stamp=NOW, secret=b"slack"):
-    return {"X-Slack-Request-Timestamp": str(stamp), "X-Slack-Signature": "v0=" + hexmac(secret, f"v0:{stamp}:".encode() + BODY)}
+    return {
+        "X-Slack-Request-Timestamp": str(stamp),
+        "X-Slack-Signature": "v0=" + hexmac(secret, f"v0:{stamp}:".encode() + BODY),
+    }
 
 
 def test_slack(now):
@@ -210,7 +254,9 @@ def test_slack(now):
         read_webhook(BODY, slack(secret=b"no"), signature=SlackSignature("slack"))
     with pytest.raises(SignatureError, match="older"):
         read_webhook(BODY, slack(stamp=NOW - 1000), signature=SlackSignature("slack"))
-    read_webhook(BODY, slack(stamp=NOW - 1000), signature=SlackSignature("slack", tolerance=None))
+    read_webhook(
+        BODY, slack(stamp=NOW - 1000), signature=SlackSignature("slack", tolerance=None)
+    )
 
 
 @pytest.mark.parametrize("tolerance", [0, -1, float("nan"), float("inf"), True])
@@ -246,7 +292,12 @@ def test_signature_has_no_default():
 
 @pytest.mark.parametrize(
     ("body", "model", "message"),
-    [(b"", None, "empty"), (b"{nope", None, "not JSON"), (b'{"type": "payment.paid"}', Paid, "amount"), (b"\xff", str, "UTF-8")],
+    [
+        (b"", None, "empty"),
+        (b"{nope", None, "not JSON"),
+        (b'{"type": "payment.paid"}', Paid, "amount"),
+        (b"\xff", str, "UTF-8"),
+    ],
 )
 def test_bodies_that_do_not_fit(body, model, message):
     options = {} if model is None else {"model": model}
@@ -268,14 +319,35 @@ def test_the_signature_is_checked_before_the_body_is_read():
 def test_no_secret_or_signature_in_messages_or_repr(now):
     headers = standard(key=b"y" * 32)
     shown = []
-    for signature in (StandardWebhooks(WHSEC), StripeSignature("whsec_stripe"), SlackSignature("slack"), HmacSignature("hmac-secret", header="X-Sig")):
+    for signature in (
+        StandardWebhooks(WHSEC),
+        StripeSignature("whsec_stripe"),
+        SlackSignature("slack"),
+        HmacSignature("hmac-secret", header="X-Sig"),
+    ):
         shown.append(repr(signature))
         with pytest.raises(SignatureError) as caught:
-            read_webhook(BODY, {**headers, **stripe(secret=b"bad"), **slack(secret=b"bad"), "X-Sig": "1" * 64}, signature=signature)
+            read_webhook(
+                BODY,
+                {
+                    **headers,
+                    **stripe(secret=b"bad"),
+                    **slack(secret=b"bad"),
+                    "X-Sig": "1" * 64,
+                },
+                signature=signature,
+            )
         shown.append(str(caught.value))
         assert caught.value.__cause__ is None
     text = " ".join(shown)
-    for secret in ("whsec_", "stripe", "slack", "hmac-secret", headers["webhook-signature"][3:], "1" * 64):
+    for secret in (
+        "whsec_",
+        "stripe",
+        "slack",
+        "hmac-secret",
+        headers["webhook-signature"][3:],
+        "1" * 64,
+    ):
         assert secret not in text
     assert "***" in repr(Headers({**stripe(), **slack(), **standard()}))
     assert hexmac(b"whsec_stripe", b"")[:8] not in repr(Headers(stripe()))
@@ -291,7 +363,9 @@ class Payments(WebhookSet):
 
 
 def test_a_set_picks_by_match():
-    assert Payments.read(BODY, {}, signature=None) == Paid("payment.paid", Decimal("12.30"))
+    assert Payments.read(BODY, {}, signature=None) == Paid(
+        "payment.paid", Decimal("12.30")
+    )
     body = b'{"type": "payment.refunded", "id": "r1"}'
     assert Payments.read(body, {}, signature=None) == Refunded("payment.refunded", "r1")
 
@@ -351,8 +425,14 @@ def test_a_union_model():
 
 
 def test_json_of_the_parse_is_not_rounded():
-    raw = json.dumps({"type": "payment.paid", "amount": 0.1}).replace("0.1", "0.10000000000000000001").encode()
-    assert Payments.read(raw, {}, signature=None).amount == Decimal("0.10000000000000000001")
+    raw = (
+        json.dumps({"type": "payment.paid", "amount": 0.1})
+        .replace("0.1", "0.10000000000000000001")
+        .encode()
+    )
+    assert Payments.read(raw, {}, signature=None).amount == Decimal(
+        "0.10000000000000000001"
+    )
 
 
 # -- after the review ---------------------------------------------------------
@@ -366,7 +446,9 @@ def test_raw_bytes_that_look_like_whsec_are_the_key_itself(now):
 
 
 def test_secrets_from_a_generator(now):
-    signature = StandardWebhooks(secret for secret in ["whsec_" + base64.b64encode(b"x" * 32).decode(), WHSEC])
+    signature = StandardWebhooks(
+        secret for secret in ["whsec_" + base64.b64encode(b"x" * 32).decode(), WHSEC]
+    )
     read_webhook(BODY, standard(), signature=signature)
 
 
@@ -376,7 +458,9 @@ def test_long_numbers_are_not_rounded_into_another_match():
         odd = Webhook("odd", dict, match={"n": 9007199254740993})
         tenth = Webhook("tenth", dict, match={"n": 0.1})
 
-    assert Big.read(b'{"n": 9007199254740993.0}', {}, signature=None) == {"n": 9007199254740993.0}
+    assert Big.read(b'{"n": 9007199254740993.0}', {}, signature=None) == {
+        "n": 9007199254740993.0
+    }
     with pytest.raises(DecodeError, match="0 webhooks"):
         Big.read(b'{"n": 9007199254740992.5}', {}, signature=None)
     assert Big.read(b'{"n": 0.1}', {}, signature=None) == {"n": 0.1}
@@ -384,7 +468,9 @@ def test_long_numbers_are_not_rounded_into_another_match():
 
 
 def test_a_secret_without_whsec_is_base64_too(now):
-    read_webhook(BODY, standard(), signature=StandardWebhooks(base64.b64encode(KEY).decode()))
+    read_webhook(
+        BODY, standard(), signature=StandardWebhooks(base64.b64encode(KEY).decode())
+    )
     with pytest.raises(ValueError, match="base64"):
         StandardWebhooks("not base64!")
 
@@ -394,11 +480,16 @@ def test_a_subclass_replaces_a_webhook():
         paid = Webhook("payment.paid", dict, match={"type": "payment.paid"})
         ping = None
 
-    assert Mine.read(BODY, {}, signature=None) == {"type": "payment.paid", "amount": 12.3}
+    assert Mine.read(BODY, {}, signature=None) == {
+        "type": "payment.paid",
+        "amount": 12.3,
+    }
     assert Mine.find("payment.paid") is Mine.paid
     with pytest.raises(KeyError):
         Mine.find("ping")
-    assert Payments.read(BODY, {}, signature=None) == Paid("payment.paid", Decimal("12.30"))
+    assert Payments.read(BODY, {}, signature=None) == Paid(
+        "payment.paid", Decimal("12.30")
+    )
 
 
 def test_the_converter_of_the_set_reads_its_webhooks():
@@ -437,7 +528,9 @@ def test_a_subclass_converter_reaches_inherited_webhooks():
     class CamelOrders(Orders):
         converter = Converter(field_name=camel_case)
 
-    assert CamelOrders.made.read(b'{"orderId": "o1"}', {}, signature=None) == Order("o1")
+    assert CamelOrders.made.read(b'{"orderId": "o1"}', {}, signature=None) == Order(
+        "o1"
+    )
     assert CamelOrders.find("made") is CamelOrders.made
     with pytest.raises(DecodeError):
         Orders.made.read(b'{"orderId": "o1"}', {}, signature=None)
@@ -457,5 +550,7 @@ def test_the_header_of_an_hmac_signature_is_hidden():
             super().verify(body, headers)
 
     value = hexmac(b"k", BODY)
-    read_webhook(BODY, {"X-My-Signature": value}, signature=Logging("k", header="X-My-Signature"))
+    read_webhook(
+        BODY, {"X-My-Signature": value}, signature=Logging("k", header="X-My-Signature")
+    )
     assert value not in seen[0] and "***" in seen[0]

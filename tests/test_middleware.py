@@ -2,7 +2,6 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """Middleware around the calls of a client."""
 
-
 import anyio
 import pytest
 
@@ -125,7 +124,12 @@ def test_an_error_goes_through_each_middleware():
     middleware = (Record("a", seen), Record("b", seen))
     with pytest.raises(ConnectError):
         api(mock, middleware=middleware).x()
-    assert seen == ["a before", "b before", "b error ConnectError", "a error ConnectError"]
+    assert seen == [
+        "a before",
+        "b before",
+        "b error ConnectError",
+        "a error ConnectError",
+    ]
 
 
 class Swallow(Middleware):
@@ -292,7 +296,9 @@ def test_exchange_gets_copies():
     class Look(Middleware):
         def call(self, request, *, stream):
             response = yield request
-            seen.append("x-spoiled" in response.headers or "x-spoiled" in request.headers)
+            seen.append(
+                "x-spoiled" in response.headers or "x-spoiled" in request.headers
+            )
 
     api(ok(), middleware=(Look(), Spoil())).x()
     assert seen == [False]

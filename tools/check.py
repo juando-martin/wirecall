@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSIONS = ("3.11", "3.12", "3.13", "3.14")
+CODE = ("src", "tests", "examples", "tools", "docs")
 
 
 def run(name: str, command: list[str], env: dict[str, str]) -> tuple[str, int, str]:
@@ -48,7 +49,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as temp:
         checks = [
             ("lint", [*python, "ruff", "check", "."], {}),
-            ("format", [*python, "ruff", "format", "--check", "src", "tools"], {}),
+            ("format", [*python, "ruff", "format", "--check", *CODE], {}),
             ("mypy", [*python, "mypy"], {}),
             ("pyright", [*python, "pyright", "--pythonpath", sys.executable], {}),
             ("tests", tests, {}),

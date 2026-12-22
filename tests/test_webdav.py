@@ -135,7 +135,7 @@ def test_proppatch(dav):
         </D:propstat>
         <D:responsedescription> Copyright Owner cannot be deleted.</D:responsedescription>
       </D:response>
-    </D:multistatus>"""
+    </D:multistatus>"""  # noqa: E501
     api, mock = client(dav, "PROPPATCH", answer)
     ns = "{http://ns.example.com/standards/z39.50/}"
     author = Element(f"{ns}Authors")
@@ -170,7 +170,10 @@ def test_proppatch(dav):
     ],
 )
 def test_other_forms_of_failure(dav, inner):
-    body = f'<multistatus xmlns="DAV:"><response><href>/a</href>{inner}</response></multistatus>'
+    body = (
+        '<multistatus xmlns="DAV:"><response><href>/a</href>'
+        f"{inner}</response></multistatus>"
+    )
     api, _ = client(dav, "PROPPATCH", body)
     with pytest.raises(PartialError, match="1 part failed"):
         api.change("container/", dav.PropertyUpdate([]))

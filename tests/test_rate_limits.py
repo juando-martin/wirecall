@@ -90,7 +90,9 @@ class Api(Client):
 SYNC_ONLY = {
     "test_clients_of_one_class_count_apart": "compares two clients of one class",
     "test_a_flow_that_logs_in_each_time_ends": "the token function calls the client",
-    "test_both_waits_around_a_new_token_count_against_max_wait": "the token function calls the client",
+    "test_both_waits_around_a_new_token_count_against_max_wait": (
+        "the token function calls the client"
+    ),
 }
 form = "sync"
 
@@ -283,7 +285,8 @@ def test_shared_limits_count_every_client(mock, clock):
 
 
 def test_the_counts_of_shared_limits_go_away(mock):
-    # A new transport each time, because the requests that a mock keeps lead to the client.
+    # A new transport each time, because the requests that a mock keeps
+    # lead to the client.
     def fresh():
         return MockTransport().on("GET", "/x", OK)
 
@@ -569,7 +572,8 @@ def test_threads_and_tasks_never_pass_a_limit():
     [t.start() for t in threads], [t.join() for t in threads]
     sent.sort()
     assert len(sent) == 80
-    # The limit holds where requests are let through; the transport sees them a moment later.
+    # The limit holds where requests are let through; the transport sees them
+    # a moment later.
     assert min(sent[i + 10] - sent[i] for i in range(70)) >= 0.2 - 0.01
 
 
@@ -605,7 +609,14 @@ def test_each_page_counts(mock, clock):
         @GET("/items", pagination=NumberPages("page", items="items", pages="pages"))
         def items(self) -> Paginated[int]: ...
 
-    mock.on("GET", "/items", [MockResponse(json={"items": [1], "pages": 2}), MockResponse(json={"items": [2], "pages": 2})])
+    mock.on(
+        "GET",
+        "/items",
+        [
+            MockResponse(json={"items": [1], "pages": 2}),
+            MockResponse(json={"items": [2], "pages": 2}),
+        ],
+    )
     assert list(Pages(BASE, transport=mock).items()) == [1, 2]
     assert waited(clock) == 10
 
@@ -625,7 +636,9 @@ def test_the_two_forms_compare_their_limits():
 
     with pytest.raises(AssertionError) as caught:
         assert_same_api(Sync, Async)
-    assert "request_rate_limit" in str(caught.value) and "get: request_rate_limit" in str(caught.value)
+    assert "request_rate_limit" in str(
+        caught.value
+    ) and "get: request_rate_limit" in str(caught.value)
 
 
 class _NewRequest:
@@ -650,7 +663,13 @@ class _Elsewhere:
 
 
 def test_an_expired_deadline_raises_even_for_a_new_request(mock, clock):
-    api = Api(BASE, transport=mock, request_rate_limit=ONE, deadline=1, auth=_NewRequest(clock))
+    api = Api(
+        BASE,
+        transport=mock,
+        request_rate_limit=ONE,
+        deadline=1,
+        auth=_NewRequest(clock),
+    )
     with pytest.raises(DeadlineExceeded):
         api.get()
     assert mock.requests == []
@@ -680,7 +699,12 @@ def test_a_sequence_that_calls_a_client_does_not_hang(mock):
             return ONE
 
     done = []
-    thread = threading.Thread(target=lambda: done.append(Api(BASE, transport=mock, request_rate_limit=Calling()).get()), daemon=True)
+    thread = threading.Thread(
+        target=lambda: done.append(
+            Api(BASE, transport=mock, request_rate_limit=Calling()).get()
+        ),
+        daemon=True,
+    )
     thread.start()
     thread.join(5)
     assert done == [b"ok"]
@@ -699,7 +723,13 @@ class _NewAfter401:
 
 def test_a_new_request_after_a_401_keeps_the_deadline(mock, clock):
     mock.on("GET", "/x", [MockResponse(401), OK])
-    api = Api(BASE, transport=mock, request_rate_limit=RateLimit(1, per=30), deadline=5, auth=_NewAfter401())
+    api = Api(
+        BASE,
+        transport=mock,
+        request_rate_limit=RateLimit(1, per=30),
+        deadline=5,
+        auth=_NewAfter401(),
+    )
     with pytest.raises(DeadlineExceeded):
         api.get()
     assert len(mock.requests) == 1 and waited(clock) == 0
@@ -723,7 +753,11 @@ def test_a_401_that_cannot_be_sent_again_in_time_is_the_result(mock, clock):
         fetched.append(1)
         return f"t{len(fetched)}"
 
-    api = make(mock, request_rate_limit=RateLimit(1, per=10, max_wait=0), auth=RefreshingAuth(fetch))
+    api = make(
+        mock,
+        request_rate_limit=RateLimit(1, per=10, max_wait=0),
+        auth=RefreshingAuth(fetch),
+    )
     with pytest.raises(HTTPError) as caught:
         api.get()
     assert caught.value.response.status_code == 401
@@ -741,7 +775,11 @@ def test_both_waits_around_a_new_token_count_against_max_wait(mock, clock):
         # the place that the first wait found.
         return "t1" if len(calls) == 1 else api.login()
 
-    api = make(mock, request_rate_limit=RateLimit(1, per=10, max_wait=15), auth=RefreshingAuth(fetch))
+    api = make(
+        mock,
+        request_rate_limit=RateLimit(1, per=10, max_wait=15),
+        auth=RefreshingAuth(fetch),
+    )
     with pytest.raises(RateLimitExceeded):
         api.get()
     # 10 s before the token, and not another 10 s after it.

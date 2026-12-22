@@ -16,7 +16,9 @@ class Things(Service, path="/things"):
     def get(self, id: int) -> Later: ...
 
     @GET("/g")
-    def generated(self, *, request: Request = INJECTED) -> Generator[Request, Response, Optional[Later]]:
+    def generated(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Optional[Later]]:
         return (yield request).parse(Later)
 
 

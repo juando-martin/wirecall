@@ -73,7 +73,9 @@ class User(Service, path="/users/{user_id}"):
     def pages(self) -> Paginated[int]: ...
 
     @GET("/twice")
-    def twice(self, *, request: Request = INJECTED) -> Generator[Request, Response, int]:
+    def twice(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, int]:
         response = yield request
         return response.parse(int) + self.user_id
 
@@ -126,11 +128,18 @@ def test_positional_values_follow_the_path(api):
 
 
 def test_calls_are_sent():
-    mock = MockTransport().on("GET", "/users/5", json=1).on("GET", "/users/5/twice", json=2)
+    mock = (
+        MockTransport()
+        .on("GET", "/users/5", json=1)
+        .on("GET", "/users/5/twice", json=2)
+    )
     api = Api(URL, transport=mock)
     assert api.users(5).get() == 1
     assert api.users(5).twice() == 7
-    assert [r.endpoint.path for r in mock.requests] == ["/users/{user_id}", "/users/{user_id}/twice"]
+    assert [r.endpoint.path for r in mock.requests] == [
+        "/users/{user_id}",
+        "/users/{user_id}/twice",
+    ]
 
 
 def test_pages_of_a_bound_service():
@@ -150,14 +159,19 @@ def test_async_client():
     class AsyncApi(AsyncClient):
         users = service(AsyncUser)
 
-    api = AsyncApi(URL, transport=AsyncMockTransport().on("GET", "/users/5/orders/12", json=1))
+    api = AsyncApi(
+        URL, transport=AsyncMockTransport().on("GET", "/users/5/orders/12", json=1)
+    )
     assert asyncio.run(api.users(5).orders.get(12)) == 1
     with pytest.raises(TypeError, match=r"call api\.users\(user_id\) first"):
         asyncio.run(api.users.orders.get(12))
 
 
 def test_functions_that_take_an_endpoint(api):
-    assert endpoint_of(api.users(5).orders(1).get).path == "/users/{user_id}/orders/{order_id}"
+    assert (
+        endpoint_of(api.users(5).orders(1).get).path
+        == "/users/{user_id}/orders/{order_id}"
+    )
     api = Api(URL, transport=MockTransport().on("GET", "/users/5", json=3))
     assert wait_until(api.users(5).get, lambda n: n == 3, interval=1, deadline=5) == 3
     mock = MockTransport(examples=True)
@@ -209,7 +223,9 @@ def test_a_value_changed_later_does_not_change_the_path():
         @GET()
         def get(self) -> int: ...
 
-    made = type("Made", (Client,), {"converter": converter, "it": service(Named)})(URL, transport=MockTransport())
+    made = type("Made", (Client,), {"converter": converter, "it": service(Named)})(
+        URL, transport=MockTransport()
+    )
     name = Name()
     bound = made.it(name)
     name.text = "b"
@@ -217,7 +233,14 @@ def test_a_value_changed_later_does_not_change_the_path():
 
 
 @pytest.mark.parametrize(
-    "args, kwargs", [((), {}), ((1, 2), {}), ((1,), {"user_id": 1}), ((), {"user": 1}), ((1,), {"x": 1})]
+    "args, kwargs",
+    [
+        ((), {}),
+        ((1, 2), {}),
+        ((1,), {"user_id": 1}),
+        ((), {"user": 1}),
+        ((1,), {"x": 1}),
+    ],
 )
 def test_values_that_do_not_fit(api, args, kwargs):
     with pytest.raises(TypeError, match=r"User\(user_id\)"):
@@ -247,13 +270,30 @@ def test_values_are_read_only(api):
 
 
 def test_an_unbound_service_says_what_to_call(api):
-    with pytest.raises(TypeError, match=r"User\.get\(\) needs a value for user_id; call api\.users\(user_id\) first"):
+    with pytest.raises(
+        TypeError,
+        match=(
+            r"User\.get\(\) needs a value for user_id; "
+            r"call api\.users\(user_id\) first"
+        ),
+    ):
         api.users.get()
-    with pytest.raises(TypeError, match=r"for user_id; call api\.users\(user_id\) first"):
+    with pytest.raises(
+        TypeError, match=r"for user_id; call api\.users\(user_id\) first"
+    ):
         api.users.orders(1).get()
-    with pytest.raises(TypeError, match=r"for order_id; call api\.users\(user_id\)\.orders\(order_id\) first"):
+    with pytest.raises(
+        TypeError,
+        match=r"for order_id; call api\.users\(user_id\)\.orders\(order_id\) first",
+    ):
         api.users(5).orders.get()
-    with pytest.raises(TypeError, match=r"for user_id and order_id; call api\.users\(user_id\)\.orders\(order_id\)"):
+    with pytest.raises(
+        TypeError,
+        match=(
+            r"for user_id and order_id; "
+            r"call api\.users\(user_id\)\.orders\(order_id\)"
+        ),
+    ):
         api.users.orders.items.list_all()
 
 
@@ -320,7 +360,9 @@ def test_private_names_of_a_service():
         items = service(Items)
 
         def __init__(self):
-            self._calls = self._values = self._place = self._trail = self._binds = self._binding = 3
+            self._calls = self._values = self._place = self._trail = self._binds = (
+                self._binding
+            ) = 3
 
     it = make(Busy)
     assert url(it(1).items.list_all) == "/busy/1/items"
@@ -355,7 +397,9 @@ def test_threads_bind_at_once(api):
 
 
 def test_a_parameter_for_a_bound_value_is_an_error():
-    with pytest.raises(TypeError, match=r"Both\.get: .*'user_id' fills .* binds already"):
+    with pytest.raises(
+        TypeError, match=r"Both\.get: .*'user_id' fills .* binds already"
+    ):
 
         class Both(Service, path="/users/{user_id}"):
             user_id: int
@@ -364,7 +408,9 @@ def test_a_parameter_for_a_bound_value_is_an_error():
             def get(self, user_id: int) -> int: ...
 
 
-@pytest.mark.parametrize("hint, name", [(int, "user_id"), (Annotated[int, PathParam("user_id")], "uid")])
+@pytest.mark.parametrize(
+    "hint, name", [(int, "user_id"), (Annotated[int, PathParam("user_id")], "uid")]
+)
 def test_a_parameter_below_a_service_that_binds(hint, name):
     space: dict = {}
     exec(f"def get(self, {name}: hint) -> int: ...", {"hint": hint}, space)
@@ -418,7 +464,9 @@ def test_names_that_cannot_be_bound():
 
 def test_types_that_cannot_be_bound():
     def bad(hint):
-        return type("Bad", (Service,), {"__annotations__": {"key": hint}}, path="/{key}")
+        return type(
+            "Bad", (Service,), {"__annotations__": {"key": hint}}, path="/{key}"
+        )
 
     for hint, message in [
         (List[int], "cannot be a list"),
@@ -506,10 +554,15 @@ def test_other_annotations_with_the_name_of_the_value():
         @GET("/to")
         def to(self, other: date) -> int: ...
 
-    assert url(make(Day)(date(2026, 1, 2)).to, date(2026, 1, 3)) == "/days/2026-01-02/to?other=2026-01-03"
+    assert (
+        url(make(Day)(date(2026, 1, 2)).to, date(2026, 1, 3))
+        == "/days/2026-01-02/to?other=2026-01-03"
+    )
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="annotations are evaluated at once")
+@pytest.mark.skipif(
+    sys.version_info < (3, 14), reason="annotations are evaluated at once"
+)
 def test_an_unquoted_type_that_is_unknown_beside_the_value():
     class Day(Service, path="/days/{date}"):
         client: Unknown  # noqa: F821
@@ -598,9 +651,16 @@ def form(base, hint: Any = int, *, binds: bool = True, param: Optional[str] = No
 def test_same_api_compares_bound_values():
     for index in (0, 1):
         assert_same_api(form(Service)[index], form(AsyncService)[index])
-    with pytest.raises(AssertionError, match=r"users\.user_id: int in the sync form, str"):
+    with pytest.raises(
+        AssertionError, match=r"users\.user_id: int in the sync form, str"
+    ):
         assert_same_api(form(Service)[0], form(AsyncService, str)[0])
     with pytest.raises(AssertionError, match=r"user_id: marker"):
-        assert_same_api(form(Service)[0], form(AsyncService, Annotated[int, PathParam(multi=True)])[0])
-    with pytest.raises(AssertionError, match=r"users\.bound values: 'user_id' in the sync form, ''"):
+        assert_same_api(
+            form(Service)[0],
+            form(AsyncService, Annotated[int, PathParam(multi=True)])[0],
+        )
+    with pytest.raises(
+        AssertionError, match=r"users\.bound values: 'user_id' in the sync form, ''"
+    ):
         assert_same_api(form(Service)[0], form(AsyncService, binds=False)[0])

@@ -59,7 +59,9 @@ class AsyncJobs(AsyncClient):
 
 
 def statuses(*names, headers=None):
-    return [MockResponse(json={"status": name}, headers=headers or {}) for name in names]
+    return [
+        MockResponse(json={"status": name}, headers=headers or {}) for name in names
+    ]
 
 
 def finished(job):
@@ -142,7 +144,9 @@ def test_the_interval_doubles_up_to_the_maximum(api, form, clock):
 def test_without_a_deadline_it_waits_for_ever(api, form, clock):
     client, mock = api
     mock.on("GET", "/jobs/1", statuses(*["running"] * 50, "done"))
-    assert wait(client.get, form=form, interval=3600, deadline=None) == {"status": "done"}
+    assert wait(client.get, form=form, interval=3600, deadline=None) == {
+        "status": "done"
+    }
     assert len(clock.sleeps) == 50
 
 
@@ -182,13 +186,17 @@ def test_failures_can_be_caught_in_call(jobs, mock, clock):
         except ServerError:
             return None
 
-    assert wait_until(find, lambda job: job is not None, interval=1, deadline=10) == {"status": "done"}
+    assert wait_until(find, lambda job: job is not None, interval=1, deadline=10) == {
+        "status": "done"
+    }
 
 
 def test_done_is_taken_by_its_truth(jobs, mock, clock):
     mock.on("GET", "/jobs/1", statuses("running", "done"))
     seen = iter(["", "x"])
-    assert wait_until(jobs.get, lambda job: next(seen), interval=1, deadline=10) == {"status": "done"}
+    assert wait_until(jobs.get, lambda job: next(seen), interval=1, deadline=10) == {
+        "status": "done"
+    }
 
 
 # -- Retry-After --------------------------------------------------------------
@@ -196,7 +204,15 @@ def test_done_is_taken_by_its_truth(jobs, mock, clock):
 
 @pytest.mark.parametrize("kind", ["get_response", "get_with"])
 def test_retry_after_is_a_minimum(jobs, mock, clock, kind):
-    mock.on("GET", "/jobs/1", [*statuses("running", headers={"Retry-After": "7"}), *statuses("running", headers={"Retry-After": "1"}), *statuses("done")])
+    mock.on(
+        "GET",
+        "/jobs/1",
+        [
+            *statuses("running", headers={"Retry-After": "7"}),
+            *statuses("running", headers={"Retry-After": "1"}),
+            *statuses("done"),
+        ],
+    )
     call = getattr(jobs, kind)
 
     def body(result):
@@ -207,12 +223,21 @@ def test_retry_after_is_a_minimum(jobs, mock, clock, kind):
 
 
 def test_retry_after_in_an_async_response(clock):
-    mock = AsyncMockTransport().on("GET", "/jobs/1", [*statuses("running", headers={"Retry-After": "7"}), *statuses("done")])
+    mock = AsyncMockTransport().on(
+        "GET",
+        "/jobs/1",
+        [*statuses("running", headers={"Retry-After": "7"}), *statuses("done")],
+    )
     api = AsyncJobs(BASE, transport=mock)
 
     async def main():
         async with api:
-            return await async_wait_until(api.get_response, lambda r: r.json()["status"] == "done", interval=1, deadline=60)
+            return await async_wait_until(
+                api.get_response,
+                lambda r: r.json()["status"] == "done",
+                interval=1,
+                deadline=60,
+            )
 
     asyncio.run(main())
     assert times(clock) == [7]
@@ -226,8 +251,17 @@ def test_retry_after_beyond_the_deadline_gives_up_at_once(jobs, mock, clock):
 
 
 def test_a_huge_retry_after_sleeps_a_day_at_most(jobs, mock, clock):
-    mock.on("GET", "/jobs/1", [*statuses("running", headers={"Retry-After": "9" * 400}), *statuses("done")])
-    wait_until(jobs.get_response, lambda r: r.json()["status"] == "done", interval=1, deadline=None)
+    mock.on(
+        "GET",
+        "/jobs/1",
+        [*statuses("running", headers={"Retry-After": "9" * 400}), *statuses("done")],
+    )
+    wait_until(
+        jobs.get_response,
+        lambda r: r.json()["status"] == "done",
+        interval=1,
+        deadline=None,
+    )
     assert times(clock) == [86400]
 
 
@@ -283,7 +317,9 @@ def test_a_future_is_refused_without_closing_it():
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("kind", ["get_response_stream", "lines", "file", "with_stream"])
+@pytest.mark.parametrize(
+    "kind", ["get_response_stream", "lines", "file", "with_stream"]
+)
 def test_a_stream_is_closed_and_refused(mock, clock, kind):
     class Streams(Jobs):
         @GET("/jobs/1", stream=True)
@@ -361,7 +397,9 @@ def test_cancelling_while_sleeping_or_calling():
         return {"status": "running"}
 
     async def main(call):
-        task = asyncio.create_task(async_wait_until(call, finished, interval=10, deadline=None))
+        task = asyncio.create_task(
+            async_wait_until(call, finished, interval=10, deadline=None)
+        )
         await asyncio.sleep(0.01)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -412,7 +450,12 @@ def test_a_pending_response_in_wait_until_names_the_async_form():
     mock = AsyncMockTransport().on("GET", "/jobs/1", content=b"x")
     api = AsyncJobs(BASE, transport=mock)
     with pytest.raises(TypeError, match="async_wait_until"):
-        wait_until(lambda: api.stream("GET", "/jobs/1"), lambda r: True, interval=1, deadline=10)
+        wait_until(
+            lambda: api.stream("GET", "/jobs/1"),
+            lambda r: True,
+            interval=1,
+            deadline=10,
+        )
 
 
 def test_an_open_async_stream_without_await_is_closed():
@@ -473,11 +516,19 @@ def test_on_trio_a_cancellation_during_the_close_wins():
     trio.run(main)
 
 
-@pytest.mark.parametrize(("deadline", "interval", "calls"), [(0.3, 0.1, 4), (0.7, 0.1, 8), (1.1, 0.1, 12), (5, 2, 4)])
+@pytest.mark.parametrize(
+    ("deadline", "interval", "calls"),
+    [(0.3, 0.1, 4), (0.7, 0.1, 8), (1.1, 0.1, 12), (5, 2, 4)],
+)
 def test_rounding_never_adds_a_call_at_the_deadline(clock, deadline, interval, calls):
     made = []
     with pytest.raises(WaitTimeout):
-        wait_until(lambda: made.append(1), lambda r: False, interval=interval, deadline=deadline)
+        wait_until(
+            lambda: made.append(1),
+            lambda r: False,
+            interval=interval,
+            deadline=deadline,
+        )
     assert len(made) == calls
 
 
@@ -486,7 +537,9 @@ def test_a_streamed_async_endpoint_gets_the_stream_error():
         @GET("/jobs/1", stream=True)
         def raw(self) -> AsyncResponse: ...
 
-    api = Streams(BASE, transport=AsyncMockTransport().on("GET", "/jobs/1", content=b"x"))
+    api = Streams(
+        BASE, transport=AsyncMockTransport().on("GET", "/jobs/1", content=b"x")
+    )
     with pytest.raises(TypeError, match="stream"):
         asyncio.run(async_wait_until(api.raw, lambda r: True, interval=1, deadline=10))
 
@@ -502,7 +555,9 @@ def test_a_failing_close_after_a_cancellation_is_retrieved():
     errors = []
 
     async def main():
-        asyncio.get_running_loop().set_exception_handler(lambda loop, context: errors.append(context))
+        asyncio.get_running_loop().set_exception_handler(
+            lambda loop, context: errors.append(context)
+        )
         task = asyncio.create_task(_close_async(Failing()))
         await asyncio.sleep(0.005)
         task.cancel()

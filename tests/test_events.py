@@ -137,9 +137,13 @@ BODIES = [
     b"data\n\ndata\ndata\n\ndata:\n\n",
     b"data:  two spaces\ndata:none\n\n: comment\n\nevent: x\n\ndata: y\n\n",
     b"id: 1\n\ndata: a\n\nid\ndata: b\n\nid: 2\\0\0\ndata: c\n\n",
-    b"retry: 10\nretry: x\nretry: 1.5\nretry: -1\ndata: a\n\nretry: \xc2\xb2\ndata: b\n\n",
+    (
+        b"retry: 10\nretry: x\nretry: 1.5\nretry: -1\n"
+        b"data: a\n\nretry: \xc2\xb2\ndata: b\n\n"
+    ),
     "\ufeffdata: é\u2028ñ\n\ndata: 😀\n\n\ufeffdata: no\n\n".encode(),
-    b"event: e\nid: i\nretry: 5\nfoo: bar\nDATA: x\ndata : x\ndata: a:b: c\n\ndata: cut",
+    b"event: e\nid: i\nretry: 5\nfoo: bar\n"
+    b"DATA: x\ndata : x\ndata: a:b: c\n\ndata: cut",
     b"data: \xff\xfe\n\ndata: a\n\r\n\r\ndata: b\r\n\r",
     b"\xef\xbb\xbf\n\ndata: a\n\n",
     b"",
@@ -157,7 +161,24 @@ def test_the_rules_of_the_standard_however_it_is_cut(body):
 
 def test_random_bodies():
     chance = random.Random(7)
-    parts = [b"data", b"id", b"event", b"retry", b":", b" ", b"\n", b"\r", b"\r\n", b"\n\n", b"7", b"a", b"\0", b"\xc3", b"\xa9", b"\xef\xbb\xbf"]
+    parts = [
+        b"data",
+        b"id",
+        b"event",
+        b"retry",
+        b":",
+        b" ",
+        b"\n",
+        b"\r",
+        b"\r\n",
+        b"\n\n",
+        b"7",
+        b"a",
+        b"\0",
+        b"\xc3",
+        b"\xa9",
+        b"\xef\xbb\xbf",
+    ]
     for _ in range(20_000):
         pieces = chance.choices(parts, k=chance.randrange(1, 25))
         assert split(pieces) == oracle(b"".join(pieces)), pieces
@@ -178,9 +199,15 @@ def test_an_event_is_given_at_its_empty_line(ending):
 
 
 def test_json_events(form):
-    content = b'event: new\nid: 7\nretry: 100\ndata: {"text":\ndata: "a"}\n\ndata: {"text": "b"}\n\n'
+    content = (
+        b"event: new\nid: 7\nretry: 100\n"
+        b'data: {"text":\ndata: "a"}\n\ndata: {"text": "b"}\n\n'
+    )
     api, transport = connect(form, Event[Chunk], content)
-    assert good(api) == [Event(Chunk("a"), "new", "7", 100), Event(Chunk("b"), "message", "7", 100)]
+    assert good(api) == [
+        Event(Chunk("a"), "new", "7", 100),
+        Event(Chunk("b"), "message", "7", 100),
+    ]
     assert transport.requests[0].headers["Accept"] == "text/event-stream"
 
 
@@ -227,7 +254,9 @@ def test_after_the_end_nothing_comes():
     asyncio.run(main())
 
 
-@pytest.mark.parametrize("media", ["application/json", "text/html; charset=utf-8", "application/x-ndjson"])
+@pytest.mark.parametrize(
+    "media", ["application/json", "text/html; charset=utf-8", "application/x-ndjson"]
+)
 def test_another_media_type_is_an_error(form, media):
     api, _ = connect(form, Event[Chunk], b'{"text": "a"}', media)
     found, error = read(api)
@@ -237,7 +266,10 @@ def test_another_media_type_is_an_error(form, media):
     assert media.split(";")[0] in str(error)
 
 
-@pytest.mark.parametrize(("media", "status"), [("", 200), ("Text/Event-Stream; charset=latin-1", 200), ("text/plain", 204)])
+@pytest.mark.parametrize(
+    ("media", "status"),
+    [("", 200), ("Text/Event-Stream; charset=latin-1", 200), ("text/plain", 204)],
+)
 def test_media_types_that_are_accepted(form, media, status):
     content = b"" if status == 204 else "data: é\n\n".encode()
     api, _ = connect(form, Event[str], content, media, status)
@@ -245,7 +277,9 @@ def test_media_types_that_are_accepted(form, media, status):
 
 
 def test_wrong_data_names_the_event(form):
-    api, _ = connect(form, Event[Chunk], b'data: {"text": "a"}\n\ndata: {"text": 1}\n\n')
+    api, _ = connect(
+        form, Event[Chunk], b'data: {"text": "a"}\n\ndata: {"text": 1}\n\n'
+    )
     found, error = read(api)
     assert len(found) == 1
     assert isinstance(error, DecodeError)
@@ -328,7 +362,12 @@ def test_with_the_response(mock):
         @GET("/events")
         def events(self) -> WithResponse[Stream[Event[int]]]: ...
 
-    mock.on("GET", "/events", content=b"data: 1\n\n", headers={"Content-Type": "text/event-stream", "X": "y"})
+    mock.on(
+        "GET",
+        "/events",
+        content=b"data: 1\n\n",
+        headers={"Content-Type": "text/event-stream", "X": "y"},
+    )
     result = Api(transport=mock).events()
     assert result.headers["X"] == "y"
     assert [e.data for e in result.data] == [1]
@@ -337,11 +376,15 @@ def test_with_the_response(mock):
 def test_without_an_endpoint(form):
     api, _ = connect(form, Event[int], b"data: 1\n\n")
     if not form:
-        assert [e.data for e in api.request("GET", "/events", returns=Stream[Event[int]])] == [1]
+        assert [
+            e.data for e in api.request("GET", "/events", returns=Stream[Event[int]])
+        ] == [1]
         return
 
     async def main():
-        async with api.stream("GET", "/events", returns=AsyncStream[Event[int]]) as events:
+        async with api.stream(
+            "GET", "/events", returns=AsyncStream[Event[int]]
+        ) as events:
             return [e.data async for e in events]
 
     assert asyncio.run(main()) == [1]
@@ -372,7 +415,12 @@ class Chat(Client):
     def alone(self) -> None: ...
 
     @PATCH("/a", json={"stream": True})
-    def merge(self, body: Annotated[Dict[str, Any], BodyParam(content_type="application/merge-patch+json")]) -> None: ...
+    def merge(
+        self,
+        body: Annotated[
+            Dict[str, Any], BodyParam(content_type="application/merge-patch+json")
+        ],
+    ) -> None: ...
 
     @POST("/a", json={"stream": True})
     def anything(self, body: Body[Any]) -> None: ...
@@ -396,7 +444,9 @@ def test_fixed_keys(mock, call, body):
     call(Chat(transport=mock))
     sent = mock.requests[0]
     assert json.loads(sent.content) == body
-    wanted = "application/merge-patch+json" if sent.method == "PATCH" else "application/json"
+    wanted = (
+        "application/merge-patch+json" if sent.method == "PATCH" else "application/json"
+    )
     assert sent.headers["Content-Type"] == wanted
 
 
@@ -434,4 +484,8 @@ def test_wrong_fixed_keys(method, hints, keys, message):
     function = call if hints else alone
     function.__annotations__.update(hints, **{"return": None})
     with pytest.raises(TypeError, match=message):
-        type("Api", (Client,), {"call": method("/x", json=keys)(function), "base_url": HOME})
+        type(
+            "Api",
+            (Client,),
+            {"call": method("/x", json=keys)(function), "base_url": HOME},
+        )

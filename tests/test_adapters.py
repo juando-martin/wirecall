@@ -42,8 +42,12 @@ class Attrs:
 def cattrs_converter():
     converter = make_converter()
     names = {"page_size": override(rename="pageSize")}
-    converter.register_structure_hook(Attrs, make_dict_structure_fn(Attrs, converter, **names))
-    converter.register_unstructure_hook(Attrs, make_dict_unstructure_fn(Attrs, converter, **names))
+    converter.register_structure_hook(
+        Attrs, make_dict_structure_fn(Attrs, converter, **names)
+    )
+    converter.register_unstructure_hook(
+        Attrs, make_dict_unstructure_fn(Attrs, converter, **names)
+    )
     return CattrsConverter(converter, camel_case)
 
 
@@ -69,11 +73,16 @@ def client(tp, own):
     return Api
 
 
-@pytest.mark.parametrize("tp, converter", [(Model, PydanticConverter(camel_case)), (Attrs, cattrs_converter())])
+@pytest.mark.parametrize(
+    "tp, converter",
+    [(Model, PydanticConverter(camel_case)), (Attrs, cattrs_converter())],
+)
 def test_adapter(mock, tp, converter):
     api = client(tp, converter)("http://api", transport=mock)
     data = {"id": 1, "when": "2026-12-19", "pageSize": 3}
-    mock.on("GET", "/x", json=data).on("GET", "/all", json={"a": [data]}).on("POST", "/x")
+    mock.on("GET", "/x", json=data).on("GET", "/all", json={"a": [data]}).on(
+        "POST", "/x"
+    )
     mock.on("GET", "/stream", content=json.dumps(data).encode() + b"\n{}\n")
     item = api.get()
     assert (item.id, item.when, item.page_size) == (1, dt.date(2026, 12, 19), 3)
@@ -92,9 +101,17 @@ def test_adapter(mock, tp, converter):
 
 def test_pydantic_partial_and_none():
     api = client(Model, PydanticConverter())("http://api", transport=object())
-    assert json.loads(build_request(api.patch, Model(id=1, when=None)).content) == {"id": 1, "when": None}
-    api = client(Model, PydanticConverter(exclude_none=True))("http://api", transport=object())
-    assert json.loads(build_request(api.add, Model(id=1)).content) == {"id": 1, "pageSize": 1}
+    assert json.loads(build_request(api.patch, Model(id=1, when=None)).content) == {
+        "id": 1,
+        "when": None,
+    }
+    api = client(Model, PydanticConverter(exclude_none=True))(
+        "http://api", transport=object()
+    )
+    assert json.loads(build_request(api.add, Model(id=1)).content) == {
+        "id": 1,
+        "pageSize": 1,
+    }
 
 
 class Opaque:

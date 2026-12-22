@@ -65,13 +65,17 @@ def clients(style, item=Item, method=GET, **options):
         base_url = HOME
 
         @method("/items", pagination=style, **options)
-        def list(self, *, limit: Optional[int] = None, page: Optional[int] = None) -> Paginated[item]: ...
+        def list(
+            self, *, limit: Optional[int] = None, page: Optional[int] = None
+        ) -> Paginated[item]: ...
 
     class Async(AsyncClient):
         base_url = HOME
 
         @method("/items", pagination=style, **options)
-        def list(self, *, limit: Optional[int] = None, page: Optional[int] = None) -> AsyncPaginated[item]: ...
+        def list(
+            self, *, limit: Optional[int] = None, page: Optional[int] = None
+        ) -> AsyncPaginated[item]: ...
 
     return Sync, Async
 
@@ -106,7 +110,11 @@ def form(request):
 
 def connect(form, style, answer, *, client=None, **options):
     """Return a client of a form, and its transport."""
-    classes = clients(style, **{k: options.pop(k) for k in ("item", "method") if k in options}, **options)
+    classes = clients(
+        style,
+        **{k: options.pop(k) for k in ("item", "method") if k in options},
+        **options,
+    )
     transport = (AsyncMockTransport if form else MockTransport)()
     for method in ("GET", "POST"):
         transport.on(method, "/items", answer)
@@ -145,7 +153,11 @@ class Server:
         rows = list(range(start, self.total))
         if self.style in ("last-id", "offset"):
             # These servers filter first, so that the pages are full.
-            shown = [i for i in rows if i not in self.hidden] if self.style == "last-id" else rows
+            shown = (
+                [i for i in rows if i not in self.hidden]
+                if self.style == "last-id"
+                else rows
+            )
             cut, rest = shown[:size], shown[size:]
         else:
             cut, rest = rows[:size], rows[size:]
@@ -182,13 +194,17 @@ STYLES = {
 @pytest.mark.parametrize("name", STYLES)
 def test_styles_against_a_model(form, name):
     cls, args, extra = STYLES[name]
-    for total, size, flag in itertools.product(range(7), (1, 2, 3, 10), ("more", "total", "")):
+    for total, size, flag in itertools.product(
+        range(7), (1, 2, 3, 10), ("more", "total", "")
+    ):
         for hidden in ((), (0,), (1, 2), (total - 1,)):
             server = Server(total, size, hidden, name, flag)
             # A page that the filter empties is the end if nothing says more.
             if not flag and hidden and name in ("number", "offset-step"):
                 continue
-            api, transport = connect(form, cls(*args, items="data", more="more", **extra), server)
+            api, transport = connect(
+                form, cls(*args, items="data", more="more", **extra), server
+            )
             case = (total, size, flag, hidden)
             assert [item.id for item in take(api.list())] == server.expected(), case
             assert len(transport.requests) <= total // size + 2, case
@@ -198,14 +214,20 @@ def test_styles_against_a_model(form, name):
             assert [p.last for p in pages] == [False] * (len(pages) - 1) + [True], case
             for index, one in enumerate(pages[:-1]):
                 rest = take(api.list().pages(start=one.next))
-                assert [p.items for p in rest] == [p.items for p in pages[index + 1 :]], case
+                assert [p.items for p in rest] == [
+                    p.items for p in pages[index + 1 :]
+                ], case
 
 
 # -- requests -----------------------------------------------------------------
 
 
 def test_nothing_is_sent_before_the_loop_and_each_loop_starts_again(form):
-    api, transport = connect(form, CursorPages("after", "next", items="data"), [page([1], next="x"), page([2])])
+    api, transport = connect(
+        form,
+        CursorPages("after", "next", items="data"),
+        [page([1], next="x"), page([2])],
+    )
     result = api.list(limit=5)
     assert transport.requests == []
     assert "limit=5" in repr(result)
@@ -217,32 +239,58 @@ def test_nothing_is_sent_before_the_loop_and_each_loop_starts_again(form):
 
 def test_the_first_number_of_the_call_counts(form):
     style = NumberPages("page", items="data", pages="pages")
-    api, transport = connect(form, style, lambda r: page([int(query(r)["page"])], pages=4))
+    api, transport = connect(
+        form, style, lambda r: page([int(query(r)["page"])], pages=4)
+    )
     assert [i.id for i in take(api.list(page=3))] == [3, 4]
 
 
 def test_two_loops_at_once_do_not_disturb_each_other(form):
-    api, _ = connect(form, NumberPages("page", items="data"), lambda r: page([int(query(r).get("page", 1))]))
+    api, _ = connect(
+        form,
+        NumberPages("page", items="data"),
+        lambda r: page([int(query(r).get("page", 1))]),
+    )
     result = api.list()
     one, other = result.pages(), result.pages()
-    assert [again(i).items[0].id for i in (one, one, other, one, other)] == [1, 2, 1, 3, 2]
+    assert [again(i).items[0].id for i in (one, one, other, one, other)] == [
+        1,
+        2,
+        1,
+        3,
+        2,
+    ]
 
 
 def test_a_cursor_in_the_body(form):
     class Sync(Client):
         base_url = HOME
 
-        @POST("/items", pagination=CursorPages("options.cursor", "next", into="body", items="data", more="more"))
+        @POST(
+            "/items",
+            pagination=CursorPages(
+                "options.cursor", "next", into="body", items="data", more="more"
+            ),
+        )
         def list(self, body: Dict[str, Any]) -> Paginated[Item]: ...
 
     class Async(AsyncClient):
         base_url = HOME
 
-        @POST("/items", pagination=CursorPages("options.cursor", "next", into="body", items="data", more="more"))
+        @POST(
+            "/items",
+            pagination=CursorPages(
+                "options.cursor", "next", into="body", items="data", more="more"
+            ),
+        )
         def list(self, body: Dict[str, Any]) -> AsyncPaginated[Item]: ...
 
     transport = (AsyncMockTransport if form else MockTransport)()
-    transport.on("POST", "/items", [page([1], next="é", more=True), page([2], next="z", more=False)])
+    transport.on(
+        "POST",
+        "/items",
+        [page([1], next="é", more=True), page([2], next="z", more=False)],
+    )
     api = (Sync, Async)[form](transport=transport)
     body = {"x": 1, "options": {"n": 2}}
     pages = take(api.list(body).pages())
@@ -271,7 +319,9 @@ def test_a_body_that_can_be_read_once_is_refused(mock):
         base_url = HOME
 
         @POST("/items", pagination=LinkPages())
-        def list(self, data: Annotated[Iterator[bytes], BodyParam()]) -> Paginated[Item]: ...
+        def list(
+            self, data: Annotated[Iterator[bytes], BodyParam()]
+        ) -> Paginated[Item]: ...
 
     with pytest.raises(BodyNotReplayable, match="every page sends it"):
         Api(transport=mock).list(iter([b"x"]))
@@ -289,17 +339,30 @@ def test_each_page_has_its_own_deadline(form, clock):
 
 
 def test_an_automatic_key_is_new_for_each_page_but_not_for_a_retry(form):
-    answers = [page([1], next="a"), MockResponse(503), page([2], next="b"), MockResponse(404), page([3])]
+    answers = [
+        page([1], next="a"),
+        MockResponse(503),
+        page([2], next="b"),
+        MockResponse(404),
+        page([3]),
+    ]
     style = CursorPages("after", "next", items="data")
     api, transport = connect(
-        form, style, answers, method=POST, idempotency_key=True, retry=Retry(attempts=2, backoff=0)
+        form,
+        style,
+        answers,
+        method=POST,
+        idempotency_key=True,
+        retry=Retry(attempts=2, backoff=0),
     )
     pages = api.list().pages()
     again(pages), again(pages)
     with pytest.raises(NotFound):
         again(pages)
     assert again(pages).items == [Item(3)]
-    first, failed, second, missing, third = [r.headers["Idempotency-Key"] for r in transport.requests]
+    first, failed, second, missing, third = [
+        r.headers["Idempotency-Key"] for r in transport.requests
+    ]
     assert failed == second and missing == third
     assert len({first, second, third}) == 3
 
@@ -307,7 +370,12 @@ def test_an_automatic_key_is_new_for_each_page_but_not_for_a_retry(form):
 def test_a_key_of_the_caller_is_kept(form):
     style = CursorPages("after", "next", items="data")
     api, transport = connect(
-        form, style, [page([1], next="a"), page([2])], method=POST, idempotency_key=True, headers={"Idempotency-Key": "k"}
+        form,
+        style,
+        [page([1], next="a"), page([2])],
+        method=POST,
+        idempotency_key=True,
+        headers={"Idempotency-Key": "k"},
     )
     take(api.list())
     assert [r.headers["Idempotency-Key"] for r in transport.requests] == ["k", "k"]
@@ -334,7 +402,9 @@ def test_a_loop_cannot_be_shared_between_tasks():
             await asyncio.sleep(0)
             return await super().send(request)
 
-    api = clients(LinkPages(items="data"))[1](transport=Slow().on("GET", "/items", page([1])))
+    api = clients(LinkPages(items="data"))[1](
+        transport=Slow().on("GET", "/items", page([1]))
+    )
 
     async def main():
         pages = api.list().pages()
@@ -353,7 +423,9 @@ def test_a_cancelled_page_is_asked_for_again():
                 await asyncio.sleep(60)
             return await super().send(request)
 
-    api = clients(LinkPages(items="data"))[1](transport=Stuck().on("GET", "/items", page([1])))
+    api = clients(LinkPages(items="data"))[1](
+        transport=Stuck().on("GET", "/items", page([1]))
+    )
 
     async def main():
         pages = api.list().pages()
@@ -402,7 +474,9 @@ def test_decimals_keep_their_digits(form):
 )
 def test_links_at_home(form, link, url):
     answer = [page([1], next=link), page([2])]
-    api, transport = connect(form, LinkPages("next", items="data"), answer, client={"auth": BearerAuth("s3")})
+    api, transport = connect(
+        form, LinkPages("next", items="data"), answer, client={"auth": BearerAuth("s3")}
+    )
     assert take(api.list(limit=1)) == [Item(1), Item(2)]
     sent = transport.requests[1]
     assert sent.url.replace(":443", "") == url
@@ -430,7 +504,9 @@ def test_links_at_home(form, link, url):
     ],
 )
 def test_links_elsewhere_send_nothing(form, link):
-    api, transport = connect(form, LinkPages("next", items="data"), page([1], next=link))
+    api, transport = connect(
+        form, LinkPages("next", items="data"), page([1], next=link)
+    )
     pages = api.list().pages()
     with pytest.raises(PageError) as info:
         again(pages)
@@ -444,7 +520,12 @@ def test_links_elsewhere_send_nothing(form, link):
 
 def test_an_http_client_is_not_moved_to_https(form):
     style = LinkPages("next", items="data")
-    api, _ = connect(form, style, page([1], next="https://api.test/items?p=2"), client={"base_url": "http://api.test"})
+    api, _ = connect(
+        form,
+        style,
+        page([1], next="https://api.test/items?p=2"),
+        client={"base_url": "http://api.test"},
+    )
     with pytest.raises(PageError, match="another server"):
         take(api.list())
 
@@ -513,7 +594,9 @@ def test_endless_loops_are_errors(form, style, answer, pages):
 
 def test_a_longer_circle_is_an_error(form):
     def answer(request):
-        return page([1], next={"a": "b", "b": "c", "c": "a"}[query(request).get("after", "c")])
+        return page(
+            [1], next={"a": "b", "b": "c", "c": "a"}[query(request).get("after", "c")]
+        )
 
     api, _ = connect(form, CursorPages("after", "next", items="data"), answer)
     found = api.list().pages()
@@ -524,10 +607,16 @@ def test_a_longer_circle_is_an_error(form):
 
 def test_equal_pages_can_be_right(form):
     # Plain values may repeat, and a total says when it ends.
-    answers = [MockResponse(json=["x"]), MockResponse(json=["x"]), MockResponse(json=[])]
+    answers = [
+        MockResponse(json=["x"]),
+        MockResponse(json=["x"]),
+        MockResponse(json=[]),
+    ]
     api, _ = connect(form, OffsetPages("offset"), answers, item=str)
     assert take(api.list()) == ["x", "x"]
-    api, _ = connect(form, NumberPages("page", items="data", pages="pages"), page([1], pages=3))
+    api, _ = connect(
+        form, NumberPages("page", items="data", pages="pages"), page([1], pages=3)
+    )
     assert len(take(api.list())) == 3
 
 
@@ -537,27 +626,87 @@ NEXT = CursorPages("after", "next", items="data", more="more")
 @pytest.mark.parametrize(
     ("style", "answer", "error", "message"),
     [
-        (NEXT, page([1], more=True), PageError, "more is true, but there is no cursor at next"),
+        (
+            NEXT,
+            page([1], more=True),
+            PageError,
+            "more is true, but there is no cursor at next",
+        ),
         (NEXT, page([1], more=True, next=""), PageError, "no cursor"),
         (NEXT, page([1], more="yes"), PageError, "more should be true or false"),
         (NEXT, page([1], next=True), PageError, "next should be a string"),
         (NEXT, page([1], next=1.5), PageError, "next should be a string"),
         (NEXT, page([1], next={"a": 1}), PageError, "next should be a string"),
-        (CursorPages("after", "next.x", items="data"), page([1], next="a"), PageError, "no object around 'x'"),
-        (CursorPages("after", "next[0]", items="data"), page([1], next="a"), PageError, "no list around"),
-        (LinkPages(items="data", more="more"), page([1], more=True), PageError, "no link"),
-        (OffsetPages("o", items="data", more="more"), page([], more=True), PageError, "page is empty"),
-        (OffsetPages("o", items="data", total="t"), page([1], t="3"), PageError, "t should be a whole"),
-        (OffsetPages("o", items="data", total="t"), page([1], t=True), PageError, "t should be a whole"),
+        (
+            CursorPages("after", "next.x", items="data"),
+            page([1], next="a"),
+            PageError,
+            "no object around 'x'",
+        ),
+        (
+            CursorPages("after", "next[0]", items="data"),
+            page([1], next="a"),
+            PageError,
+            "no list around",
+        ),
+        (
+            LinkPages(items="data", more="more"),
+            page([1], more=True),
+            PageError,
+            "no link",
+        ),
+        (
+            OffsetPages("o", items="data", more="more"),
+            page([], more=True),
+            PageError,
+            "page is empty",
+        ),
+        (
+            OffsetPages("o", items="data", total="t"),
+            page([1], t="3"),
+            PageError,
+            "t should be a whole",
+        ),
+        (
+            OffsetPages("o", items="data", total="t"),
+            page([1], t=True),
+            PageError,
+            "t should be a whole",
+        ),
         (OffsetPages("o", items="data", step="s"), page([1], s=0), PageError, "from 1"),
-        (NumberPages("p", items="data", pages="n"), page([1], n=-1), PageError, "whole number"),
+        (
+            NumberPages("p", items="data", pages="n"),
+            page([1], n=-1),
+            PageError,
+            "whole number",
+        ),
         (LinkPages(items="x"), page([1]), DecodeError, "no list at x.*may_omit_items"),
-        (LinkPages(items="x", may_omit_items=True), MockResponse(json={"x": {}}), DecodeError, "x should be a list"),
+        (
+            LinkPages(items="x", may_omit_items=True),
+            MockResponse(json={"x": {}}),
+            DecodeError,
+            "x should be a list",
+        ),
         (LinkPages(), page([1]), DecodeError, "the body should be a list"),
-        (LinkPages(items="data"), MockResponse(json=[1]), DecodeError, "no object around"),
+        (
+            LinkPages(items="data"),
+            MockResponse(json=[1]),
+            DecodeError,
+            "no object around",
+        ),
         (LinkPages(items="data"), MockResponse(204), DecodeError, "no list at data"),
-        (LinkPages(items="data"), MockResponse(content=b"<p>"), DecodeError, "not JSON"),
-        (LinkPages(), MockResponse(json=[{"id": 1}, {"id": "x"}]), DecodeError, r"the body\[1\]\.id"),
+        (
+            LinkPages(items="data"),
+            MockResponse(content=b"<p>"),
+            DecodeError,
+            "not JSON",
+        ),
+        (
+            LinkPages(),
+            MockResponse(json=[{"id": 1}, {"id": "x"}]),
+            DecodeError,
+            r"the body\[1\]\.id",
+        ),
     ],
 )
 def test_wrong_answers(form, style, answer, error, message):
@@ -567,7 +716,10 @@ def test_wrong_answers(form, style, answer, error, message):
     assert info.value.response is not None
 
 
-@pytest.mark.parametrize("answer", [MockResponse(json={}), MockResponse(204), MockResponse(json={"data": None})])
+@pytest.mark.parametrize(
+    "answer",
+    [MockResponse(json={}), MockResponse(204), MockResponse(json={"data": None})],
+)
 def test_lists_that_are_left_out(form, answer):
     api, _ = connect(form, LinkPages(items="data", may_omit_items=True), answer)
     assert take(api.list()) == []
@@ -579,7 +731,9 @@ def test_null_is_an_empty_list(form):
 
 
 def test_a_start_that_does_not_fit(form):
-    api, transport = connect(form, NumberPages("page", items="data", pages="n"), page([1], n=3))
+    api, transport = connect(
+        form, NumberPages("page", items="data", pages="n"), page([1], n=3)
+    )
     assert len(take(api.list().pages(start="2"))) == 2
     assert query(transport.requests[0]) == {"page": "2"}
     for wrong in ("x", "", "-1", "²", True, 1.5, "9" * 5000):
@@ -605,7 +759,24 @@ def test_places():
     assert _steps("[-1].id") == (-1, "id")
     assert _steps("a[0][1]") == ("a", 0, 1)
     assert _steps(("a.b", -1)) == ("a.b", -1)
-    for wrong in ("", ".a", "a.", "a..b", "a[", "a[]", "a[x]", "a]b", "a[1]b", "[1", "a[1.2]", (), ("a", 1.5), ("a", True), 3, ["a"]):
+    for wrong in (
+        "",
+        ".a",
+        "a.",
+        "a..b",
+        "a[",
+        "a[]",
+        "a[x]",
+        "a]b",
+        "a[1]b",
+        "[1",
+        "a[1.2]",
+        (),
+        ("a", 1.5),
+        ("a", True),
+        3,
+        ["a"],
+    ):
         with pytest.raises(TypeError):
             _steps(wrong) if not isinstance(wrong, list) else LinkPages(items=wrong)
 
@@ -638,27 +809,69 @@ def declare(result, base=Service, method=GET, coroutine=False, **options):
     function.__name__ = "list"
     function.__annotations__["return"] = result
     api = Client if base is Service else AsyncClient
-    return type("Api", (api,), {"list": method("/x", **options)(function), "base_url": HOME})
+    return type(
+        "Api", (api,), {"list": method("/x", **options)(function), "base_url": HOME}
+    )
 
 
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
         ({"result": Paginated[Item]}, "needs the option pagination"),
-        ({"result": List[Item], "pagination": LinkPages()}, "needs the result type Paginated"),
-        ({"result": Optional[Paginated[Item]], "pagination": LinkPages()}, "needs the result type"),
-        ({"result": WithResponse[Paginated[Item]], "pagination": LinkPages()}, "needs the result type"),
+        (
+            {"result": List[Item], "pagination": LinkPages()},
+            "needs the result type Paginated",
+        ),
+        (
+            {"result": Optional[Paginated[Item]], "pagination": LinkPages()},
+            "needs the result type",
+        ),
+        (
+            {"result": WithResponse[Paginated[Item]], "pagination": LinkPages()},
+            "needs the result type",
+        ),
         ({"result": WithResponse[Paginated[Item]]}, "whole result"),
         ({"result": Response, "pagination": LinkPages()}, "needs the result type"),
-        ({"result": AsyncPaginated[Item], "pagination": LinkPages()}, "a synchronous client needs Paginated"),
-        ({"result": Paginated[Item], "pagination": LinkPages}, "with its arguments"),
-        ({"result": Paginated[Item], "pagination": LinkPages(), "none_on": 404}, "none_on"),
-        ({"result": Paginated[Item], "pagination": LinkPages(), "stream": True}, "stream"),
-        ({"result": Paginated[Item], "pagination": LinkPages(), "raise_for_status": False}, "raise_for_status"),
-        ({"result": Paginated[Item], "pagination": LinkPages(), "method": HEAD}, "HEAD"),
-        ({"result": Paginated[Item], "pagination": LinkPages(), "base": AsyncService}, "an asynchronous client needs"),
         (
-            {"result": AsyncPaginated[Item], "pagination": LinkPages(), "base": AsyncService, "coroutine": True},
+            {"result": AsyncPaginated[Item], "pagination": LinkPages()},
+            "a synchronous client needs Paginated",
+        ),
+        ({"result": Paginated[Item], "pagination": LinkPages}, "with its arguments"),
+        (
+            {"result": Paginated[Item], "pagination": LinkPages(), "none_on": 404},
+            "none_on",
+        ),
+        (
+            {"result": Paginated[Item], "pagination": LinkPages(), "stream": True},
+            "stream",
+        ),
+        (
+            {
+                "result": Paginated[Item],
+                "pagination": LinkPages(),
+                "raise_for_status": False,
+            },
+            "raise_for_status",
+        ),
+        (
+            {"result": Paginated[Item], "pagination": LinkPages(), "method": HEAD},
+            "HEAD",
+        ),
+        (
+            {
+                "result": Paginated[Item],
+                "pagination": LinkPages(),
+                "base": AsyncService,
+            },
+            "an asynchronous client needs",
+        ),
+        (
+            {
+                "result": AsyncPaginated[Item],
+                "pagination": LinkPages(),
+                "base": AsyncService,
+                "coroutine": True,
+            },
             "plain `def`",
         ),
         ({"result": Paginated[object()], "pagination": LinkPages()}, "Api"),

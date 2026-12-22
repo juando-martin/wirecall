@@ -86,13 +86,25 @@ class Api(Client):
     converter = money_converter()
 
     @GET("/q")
-    def query(self, a: Query[Any] = None, page_size: Union[int, List[str], None] = None): ...
+    def query(
+        self, a: Query[Any] = None, page_size: Union[int, List[str], None] = None
+    ): ...
 
     @GET("/q")
-    def typed(self, ids: List[int], color: Color, when: dt.datetime, user: UserId, kind: Literal["x"] = "x", limit: int = 20) -> None: ...
+    def typed(
+        self,
+        ids: List[int],
+        color: Color,
+        when: dt.datetime,
+        user: UserId,
+        kind: Literal["x"] = "x",
+        limit: int = 20,
+    ) -> None: ...
 
     @GET("/q")
-    def csv(self, ids: Annotated[List[int], QueryParam("the ids", style="csv")]) -> None: ...
+    def csv(
+        self, ids: Annotated[List[int], QueryParam("the ids", style="csv")]
+    ) -> None: ...
 
     @GET("/q")
     def money(self, price: Query[Money]) -> None: ...
@@ -107,7 +119,12 @@ class Api(Client):
     def multi(self, path: Annotated[str, PathParam(multi=True)]) -> None: ...
 
     @GET("/h")
-    def headers_(self, x_api_key: Header[Optional[str]] = None, tags: Header[List[str]] = [], renamed: Annotated[bool, HeaderParam("X-Flag")] = True) -> None: ...
+    def headers_(
+        self,
+        x_api_key: Header[Optional[str]] = None,
+        tags: Header[List[str]] = [],
+        renamed: Annotated[bool, HeaderParam("X-Flag")] = True,
+    ) -> None: ...
 
     @POST("/b")
     def body(self, pet: Pet) -> None: ...
@@ -116,16 +133,28 @@ class Api(Client):
     def body_list(self, ids: Body[List[int]]) -> None: ...
 
     @POST("/b")
-    def two(self, store_id: Body[int], reason: Body[Optional[str]] = None, note: Body[Optional[str]] = "n", gone: Body[Union[str, None, Unset]] = UNSET) -> None: ...
+    def two(
+        self,
+        store_id: Body[int],
+        reason: Body[Optional[str]] = None,
+        note: Body[Optional[str]] = "n",
+        gone: Body[Union[str, None, Unset]] = UNSET,
+    ) -> None: ...
 
     @POST("/b")
-    def embedded(self, name: Annotated[str, BodyParam("theName", embed=True)]) -> None: ...
+    def embedded(
+        self, name: Annotated[str, BodyParam("theName", embed=True)]
+    ) -> None: ...
 
     @POST("/b")
-    def xml(self, doc: Annotated[str, BodyParam(content_type="application/xml")]) -> None: ...
+    def xml(
+        self, doc: Annotated[str, BodyParam(content_type="application/xml")]
+    ) -> None: ...
 
     @POST("/b")
-    def raw(self, data: Body[Union[bytes, io.BytesIO, Path, Iterator[bytes]]]) -> None: ...
+    def raw(
+        self, data: Body[Union[bytes, io.BytesIO, Path, Iterator[bytes]]]
+    ) -> None: ...
 
     @POST("/b")
     def text(self, data: Body[str]) -> None: ...
@@ -134,7 +163,12 @@ class Api(Client):
     def maybe(self, data: Body[Optional[Pet]] = None) -> None: ...
 
     @POST("/b")
-    def form(self, name: Form[str], page_size: Form[Optional[int]] = None, tags: Optional[Form[List[str]]] = None) -> None: ...
+    def form(
+        self,
+        name: Form[str],
+        page_size: Form[Optional[int]] = None,
+        tags: Optional[Form[List[str]]] = None,
+    ) -> None: ...
 
     @POST("/b")
     def upload(self, title: Form[str], files: File[Any]) -> None: ...
@@ -160,10 +194,16 @@ def test_query_values():
     assert url(api.typed, [1, 2], Color.RED, when, UserId(7)) == (
         "/q?ids=1&ids=2&color=red&when=2026-12-19T10%3A00%3A00%2B00%3A00&user=7&kind=x&limit=20"
     )
-    assert url(api.query, a=True, page_size=["x y", "&="]) == "/q?a=true&pageSize=x%20y&pageSize=%26%3D"
+    assert (
+        url(api.query, a=True, page_size=["x y", "&="])
+        == "/q?a=true&pageSize=x%20y&pageSize=%26%3D"
+    )
     assert url(api.query, a=UNSET) == "/q"
     assert url(api.query, a=decimal.Decimal("1.50")) == "/q?a=1.50"
-    assert url(api.query, a=uuid.UUID(int=1)) == "/q?a=00000000-0000-0000-0000-000000000001"
+    assert (
+        url(api.query, a=uuid.UUID(int=1))
+        == "/q?a=00000000-0000-0000-0000-000000000001"
+    )
     assert url(api.csv, [1, 2]) == "/q?the%20ids=1%2C2"
     assert url(api.csv, []) == "/q"
     assert url(api.money, Money("10 EUR")) == "/q?price=10%20EUR"
@@ -178,11 +218,15 @@ def test_model_in_a_query_fails_on_the_call():
 
 
 def test_path_values():
-    assert url(api.path, "docs/a.txt", "ñ?") == "/p/docs%2Fa.txt/%C3%B1%3F?format=json&n=1"
+    assert (
+        url(api.path, "docs/a.txt", "ñ?") == "/p/docs%2Fa.txt/%C3%B1%3F?format=json&n=1"
+    )
     assert url(api.path, "50%", False) == "/p/50%25/false?format=json&n=1"
 
 
-@pytest.mark.parametrize("value", ["", ".", "..", "../admin", "a/../b", "a\\..\\b", None, UNSET])
+@pytest.mark.parametrize(
+    "value", ["", ".", "..", "../admin", "a/../b", "a\\..\\b", None, UNSET]
+)
 def test_unsafe_path_values(value):
     with pytest.raises(ValueError, match="Api.path"):
         build_request(api.path, value, 1)
@@ -218,10 +262,16 @@ def test_headers():
 
 def test_json_bodies():
     assert content(api.body, Pet(1)) == (b'{"id":1}', "application/json")
-    assert content(api.body, Pet(1, ["ñ"])) == ('{"id":1,"photoUrls":["ñ"]}'.encode(), "application/json")
+    assert content(api.body, Pet(1, ["ñ"])) == (
+        '{"id":1,"photoUrls":["ñ"]}'.encode(),
+        "application/json",
+    )
     assert content(api.body_list, [1, 2])[0] == b"[1,2]"
     assert content(api.two, 7)[0] == b'{"storeId":7,"note":"n"}'
-    assert content(api.two, 7, None, None, None)[0] == b'{"storeId":7,"note":null,"gone":null}'
+    assert (
+        content(api.two, 7, None, None, None)[0]
+        == b'{"storeId":7,"note":null,"gone":null}'
+    )
     assert content(api.embedded, "Rex")[0] == b'{"theName":"Rex"}'
     assert content(api.text, "x") == (b'"x"', "application/json")
     assert content(api.maybe) == (None, None)
@@ -232,7 +282,11 @@ def test_raw_bodies(tmp_path):
     path.write_bytes(b"from a path")
     assert content(api.raw, b"x") == (b"x", "application/octet-stream")
     assert content(api.xml, "<a/>") == (b"<a/>", "application/xml")
-    for value, replayable in [(path, True), (io.BytesIO(b"file"), True), (iter([b"a"]), False)]:
+    for value, replayable in [
+        (path, True),
+        (io.BytesIO(b"file"), True),
+        (iter([b"a"]), False),
+    ]:
         request = build_request(api.raw, value)
         assert request.replayable is replayable
         first = b"".join(request.content)
@@ -318,16 +372,35 @@ def declare(decorator, **annotations):
         ("body of a GET", lambda: declare(GET("/"), pet=Pet)),
         ("has no marker", lambda: declare(POST("/"), pet=Pet, other=Body[int])),
         ("has no marker", lambda: declare(POST("/"), a=Pet, b=Pet)),
-        ("cannot be combined with a form", lambda: declare(POST("/"), a=Form[str], b=Body[int])),
-        ("raw body", lambda: declare(POST("/"), a=Body[int], b=Annotated[bytes, BodyParam(content_type="x/y")])),
+        (
+            "cannot be combined with a form",
+            lambda: declare(POST("/"), a=Form[str], b=Body[int]),
+        ),
+        (
+            "raw body",
+            lambda: declare(
+                POST("/"),
+                a=Body[int],
+                b=Annotated[bytes, BodyParam(content_type="x/y")],
+            ),
+        ),
         ("needs a marker", lambda: declare(POST("/"), data=bytes)),
         ("needs a marker", lambda: declare(POST("/"), data=io.BytesIO)),
-        ("several markers", lambda: declare(POST("/"), a=Annotated[str, QueryParam(), HeaderParam()])),
+        (
+            "several markers",
+            lambda: declare(POST("/"), a=Annotated[str, QueryParam(), HeaderParam()]),
+        ),
         ("placeholder of the path", lambda: declare(GET("/{a}"), a=Query[str])),
         ("Stream", lambda: declare(GET("/"), returns=Iterator[bytes])),
-        ("result type Response", lambda: declare(GET("/", raise_for_status=False), returns=str)),
+        (
+            "result type Response",
+            lambda: declare(GET("/", raise_for_status=False), returns=str),
+        ),
         ("result type Response", lambda: declare(GET("/", stream=True), returns=str)),
-        ("follow_redirects", lambda: declare(GET("/", follow_redirects=False), returns=str)),
+        (
+            "follow_redirects",
+            lambda: declare(GET("/", follow_redirects=False), returns=str),
+        ),
         ("allows None", lambda: declare(GET("/", none_on=404), returns=str)),
         ("4xx", lambda: declare(GET("/", none_on=500), returns=None)),
         ("HEAD has no body", lambda: declare(HEAD("/"), returns=str)),
@@ -373,11 +446,15 @@ def test_body_with_code_is_rejected():
 
 @pytest.mark.parametrize("name", ["client", "headers", "timeout"])
 def test_reserved_names(name):
-    reject("used by the library", lambda: type("S", (Service,), {name: service(Service)}))
+    reject(
+        "used by the library", lambda: type("S", (Service,), {name: service(Service)})
+    )
 
 
 def test_reserved_names_of_a_client():
-    reject("used by the library", lambda: type("C", (Client,), {"auth": service(Service)}))
+    reject(
+        "used by the library", lambda: type("C", (Client,), {"auth": service(Service)})
+    )
     type("S", (Service,), {"auth": service(Service)})
 
 
@@ -390,7 +467,10 @@ def test_parameter_types_are_checked_with_the_converter():
         converter = money_converter()
         prices = service(Prices)
 
-    reject("Prices.find.*Money", lambda: type("Bad", (Client,), {"prices": service(Prices)}))
+    reject(
+        "Prices.find.*Money",
+        lambda: type("Bad", (Client,), {"prices": service(Prices)}),
+    )
 
 
 def test_endpoint_outside_a_service():
@@ -470,7 +550,9 @@ def test_generic_service(store, mock):
 
 
 def test_super_reaches_the_parent_endpoint(store, mock):
-    mock.on("GET", "/pet/special/1", json={"id": 10}).on("GET", "/pet/1", json={"id": 1})
+    mock.on("GET", "/pet/special/1", json={"id": 10}).on(
+        "GET", "/pet/1", json={"id": 1}
+    )
     assert store.special.both(1) == (Pet(10), Pet(1))
 
 
@@ -479,10 +561,14 @@ def test_open_generic_service_cannot_be_attached():
 
 
 def test_nested_paths(store):
-    assert build_request(store.users.orders.get, 5, 6).url == "http://api/users/5/orders/6"
+    assert (
+        build_request(store.users.orders.get, 5, 6).url == "http://api/users/5/orders/6"
+    )
     assert build_request(store.users.one, 5).url == "http://api/users/5/"
     assert build_request(store.users.slash, 5).url == "http://api/users/5/"
-    assert endpoint_of(store.users.orders.get).path == "/users/{user_id}/orders/{order_id}"
+    assert (
+        endpoint_of(store.users.orders.get).path == "/users/{user_id}/orders/{order_id}"
+    )
     assert store.users.orders is store.users.orders
     assert store.users.orders.client is store
 
@@ -493,7 +579,9 @@ def test_enclosing_placeholder_is_required():
         def all(self) -> None: ...
 
     outer = type("Outer", (Service,), {"items": service(Items)}, path="/o/{outer_id}")
-    reject("Items.all.*outer_id", lambda: type("C", (Client,), {"outer": service(outer)}))
+    reject(
+        "Items.all.*outer_id", lambda: type("C", (Client,), {"outer": service(outer)})
+    )
 
 
 def test_same_service_at_two_places(mock):
@@ -503,7 +591,9 @@ def test_same_service_at_two_places(mock):
 
     a = type("A", (Service,), {"items": service(Items)}, path="/a")
     b = type("B", (Service,), {"items": service(Items)}, path="/b")
-    api = type("C", (Client,), {"a": service(a), "b": service(b)})("http://api", transport=mock)
+    api = type("C", (Client,), {"a": service(a), "b": service(b)})(
+        "http://api", transport=mock
+    )
     mock.on("GET", "/a/items/1", json=1).on("GET", "/b/items/1", json=2)
     assert (api.a.items.get(1), api.b.items.get(1)) == (1, 2)
 
@@ -534,6 +624,8 @@ def test_patch_is_partial():
 def test_undeclared_response(store, mock):
     mock.on("GET", "/x", status=200, json={"a": [1]})
     assert store.request("GET", "/x") == {"a": [1]}
-    assert store.request("GET", "/x", returns=Dict[str, List[int]], query={"s": ["a", "b"], "n": None}) == {"a": [1]}
+    assert store.request(
+        "GET", "/x", returns=Dict[str, List[int]], query={"s": ["a", "b"], "n": None}
+    ) == {"a": [1]}
     assert mock.requests[-1].url == "http://api/x?s=a&s=b"
     assert isinstance(store.request("GET", "/x", returns=Response), Response)

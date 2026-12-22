@@ -34,15 +34,23 @@ def test_build_is_fresh_and_strict(tmp_path, monkeypatch):
 def test_preview_is_local_only(capsys):
     server = Mock(server_port=8123)
     server.serve_forever.side_effect = KeyboardInterrupt
-    manager = Mock(__enter__=Mock(return_value=server), __exit__=Mock(return_value=False))
-    with patch("docs.build"), patch("docs.ThreadingHTTPServer", return_value=manager) as factory:
+    manager = Mock(
+        __enter__=Mock(return_value=server), __exit__=Mock(return_value=False)
+    )
+    with (
+        patch("docs.build"),
+        patch("docs.ThreadingHTTPServer", return_value=manager) as factory,
+    ):
         assert docs.main(["serve", "--port", "8123"]) == 0
     assert factory.call_args.args[0] == ("127.0.0.1", 8123)
 
 
 def test_failed_build_is_not_served(capsys):
     error = subprocess.CalledProcessError(1, ["sphinx"])
-    with patch("docs.build", side_effect=error), patch("docs.ThreadingHTTPServer") as serve:
+    with (
+        patch("docs.build", side_effect=error),
+        patch("docs.ThreadingHTTPServer") as serve,
+    ):
         assert docs.main(["serve"]) == 1
     serve.assert_not_called()
     assert "ERROR:" in capsys.readouterr().err
@@ -78,9 +86,13 @@ def pages(tmp_path_factory):
 
 def entry(page, name):
     """Return the HTML of the signatures of one object, and their text."""
-    found = re.search(rf'<dt class="sig[^"]*" id="{re.escape(name)}">.*?</dt>\s*<dd>', page, re.S)
+    found = re.search(
+        rf'<dt class="sig[^"]*" id="{re.escape(name)}">.*?</dt>\s*<dd>', page, re.S
+    )
     assert found, name
-    return found[0], re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", found[0])))
+    return found[0], re.sub(
+        r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", found[0]))
+    )
 
 
 def test_types_link_to_their_definitions(pages):
@@ -99,8 +111,14 @@ def test_overloads_are_listed(pages):
 
 
 def test_every_public_name_is_documented(pages):
-    ids = "".join(pages(name) for name in ("api.html", "extending.html", "testing.html"))
-    missing = [name for name in wirecall.__all__ if f'id="wirecall.{name}"' not in ids and not name.startswith("__")]
+    ids = "".join(
+        pages(name) for name in ("api.html", "extending.html", "testing.html")
+    )
+    missing = [
+        name
+        for name in wirecall.__all__
+        if f'id="wirecall.{name}"' not in ids and not name.startswith("__")
+    ]
     assert missing == []
 
 
@@ -126,19 +144,44 @@ class Shop(Client):
     def poll(self, *, request: Request = INJECTED) -> Generator[Request, Response, int]:
         """Poll."""
         return (yield request).parse(int)
-'''
+'''  # noqa: E501
     )
-    conf = (ROOT / "docs" / "conf.py").read_text().replace("Path(__file__).resolve().parents[1]", f"Path({str(ROOT)!r})")
-    conf = conf.replace('"_inventories/python.inv"', repr(str(ROOT / "docs/_inventories/python.inv")))
-    conf = conf.replace('["_static"]', "[]").replace("nitpicky = True", "nitpicky = False")
-    (tmp_path / "conf.py").write_text(conf + f"\nsys.path.insert(0, {str(tmp_path)!r})\n")
+    conf = (
+        (ROOT / "docs" / "conf.py")
+        .read_text()
+        .replace("Path(__file__).resolve().parents[1]", f"Path({str(ROOT)!r})")
+    )
+    conf = conf.replace(
+        '"_inventories/python.inv"', repr(str(ROOT / "docs/_inventories/python.inv"))
+    )
+    conf = conf.replace('["_static"]', "[]").replace(
+        "nitpicky = True", "nitpicky = False"
+    )
+    (tmp_path / "conf.py").write_text(
+        conf + f"\nsys.path.insert(0, {str(tmp_path)!r})\n"
+    )
     (tmp_path / "index.rst").write_text(
-        "Shop\n====\n\n.. autoclass:: shop.Shop\n   :members:\n\n.. autodata:: wirecall.Form\n   :no-value:\n"
+        "Shop\n====\n\n.. autoclass:: shop.Shop\n   :members:\n\n"
+        ".. autodata:: wirecall.Form\n   :no-value:\n"
     )
-    command = [sys.executable, "-m", "sphinx", "-q", "-b", "html", str(tmp_path), str(tmp_path / "out")]
+    command = [
+        sys.executable,
+        "-m",
+        "sphinx",
+        "-q",
+        "-b",
+        "html",
+        str(tmp_path),
+        str(tmp_path / "out"),
+    ]
     subprocess.run(command, check=True, capture_output=True, text=True)
     page = (tmp_path / "out" / "index.html").read_text()
     code, text = entry(page, "shop.Shop.rename")
-    assert "name: str" in text and "new: Form[str]" in text and "tags: Query[" in text and "Param" not in text
+    assert (
+        "name: str" in text
+        and "new: Form[str]" in text
+        and "tags: Query[" in text
+        and "Param" not in text
+    )
     assert 'href="#wirecall.Form"' in code and "stdtypes.html#str" in code
     assert entry(page, "shop.Shop.poll")[1].startswith(" poll() → int[")

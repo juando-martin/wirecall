@@ -97,7 +97,7 @@ BUCKETS = f"""<?xml version="1.0"?>
     <x:Bucket><x:Name> two </x:Name><x:CreationDate>Fri, 02 Jan 2026 03:04:05 GMT</x:CreationDate></x:Bucket>
   </x:Buckets>
   <x:New>ignored</x:New>
-</x:ListAllMyBucketsResult>"""
+</x:ListAllMyBucketsResult>"""  # noqa: E501
 WHEN = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
@@ -105,7 +105,8 @@ def test_a_wrapped_list_is_read_and_sent():
     found = load_xml(BUCKETS, Buckets)
     assert found == Buckets(None, [Bucket("one", WHEN), Bucket(" two ", WHEN)])
     assert written(Buckets("me", [Bucket("a", WHEN)])) == (
-        f'<ListAllMyBucketsResult xmlns="{S3}"><Owner>me</Owner><Buckets><Bucket><Name>a</Name>'
+        f'<ListAllMyBucketsResult xmlns="{S3}">'
+        "<Owner>me</Owner><Buckets><Bucket><Name>a</Name>"
         "<CreationDate>2026-01-02T03:04:05+00:00</CreationDate></Bucket></Buckets>"
         "</ListAllMyBucketsResult>"
     )
@@ -234,7 +235,10 @@ class Grant:
 
 
 def test_attributes_and_text():
-    data = '<Grant xmlns="urn:a" xmlns:b="urn:b" b:type="x&quot;&#10;" size=" 5 ">hi <!-- --> </Grant>'
+    data = (
+        '<Grant xmlns="urn:a" xmlns:b="urn:b" b:type="x&quot;&#10;" '
+        'size=" 5 ">hi <!-- --> </Grant>'
+    )
     value = Grant('x"\n', None, 5, "hi  ")
     assert load_xml(data, Grant) == value
     value.lang = "es"
@@ -357,7 +361,8 @@ def test_flags_and_the_rest():
     assert (found.length, found.collection) == (None, True)
     assert [e.tag for e in found.rest] == ["{urn:o}color", "{DAV:}new"]
     assert written(found) == (
-        '<prop xmlns:ns1="urn:o" xmlns="DAV:"><collection/><ns1:color a="1">red<ns1:x/> '
+        '<prop xmlns:ns1="urn:o" xmlns="DAV:">'
+        '<collection/><ns1:color a="1">red<ns1:x/> '
         "</ns1:color><new/></prop>"
     )
     assert found.rest[0].tail == "\n"
@@ -383,7 +388,10 @@ class Page(Generic[T]):
 
 def test_generic_and_recursive_models():
     value = Page([Blob("a")], Page([Blob("b")]))
-    data = "<Page><items><Name>a</Name></items><next><items><Name>b</Name></items></next></Page>"
+    data = (
+        "<Page><items><Name>a</Name></items>"
+        "<next><items><Name>b</Name></items></next></Page>"
+    )
     assert load_xml(data, Page[Blob]) == value
     assert load_xml(data.replace("Name>", "Name >"), Page[Blob]) == value
 
@@ -814,7 +822,10 @@ def test_the_core_does_not_load_it():
     import subprocess
     import sys
 
-    code = "import sys, wirecall; print('wirecall._xml' in sys.modules, 'xml.etree' in sys.modules)"
+    code = (
+        "import sys, wirecall; "
+        "print('wirecall._xml' in sys.modules, 'xml.etree' in sys.modules)"
+    )
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )

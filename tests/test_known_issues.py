@@ -67,7 +67,9 @@ def test_deep_arrays_for_pydantic():
 # -- lines and events ---------------------------------------------------------
 
 
-@pytest.mark.parametrize(("charset", "unit"), [("utf-16-le", 2), ("utf-16", 2), ("utf-32-le", 4)])
+@pytest.mark.parametrize(
+    ("charset", "unit"), [("utf-16-le", 2), ("utf-16", 2), ("utf-32-le", 4)]
+)
 def test_wide_lines_count_the_bytes_that_arrived(charset, unit):
     fits = LineSplitter(charset, 2 * unit)
     assert list(fits.feed("ab\r\ncd\n".encode(charset))) == ["ab", "cd"]
@@ -83,7 +85,9 @@ def test_wide_lines_count_the_bytes_that_arrived(charset, unit):
 def test_a_character_beyond_ffff_takes_four_bytes_of_utf_16():
     with pytest.raises(LineTooLong):
         list(LineSplitter("utf-16-le", 2).feed("\U0001f600\n".encode("utf-16-le")))
-    assert list(LineSplitter("utf-16-le", 4).feed("\U0001f600\n".encode("utf-16-le"))) == ["\U0001f600"]
+    assert list(
+        LineSplitter("utf-16-le", 4).feed("\U0001f600\n".encode("utf-16-le"))
+    ) == ["\U0001f600"]
 
 
 EVENTS = b"id: 1\ndata: a\n\nid: 42\n\n: comment\nid: 7\n"
@@ -122,7 +126,9 @@ def test_the_id_of_a_block_without_data_in_an_async_stream():
 
     async def main():
         mock = AsyncMockTransport()
-        mock.on("GET", "/e", content=EVENTS, headers={"Content-Type": "text/event-stream"})
+        mock.on(
+            "GET", "/e", content=EVENTS, headers={"Content-Type": "text/event-stream"}
+        )
         stream = Api(transport=mock).events()
         assert stream.last_event_id is None
         async with stream as events:
@@ -156,7 +162,11 @@ def test_an_error_body_that_is_not_json_is_noted(make):
 
 
 def test_a_relative_server_of_an_operation(make):
-    operation = {"operationId": "get", "servers": [{"url": "/v2"}], "responses": ok(INT)}
+    operation = {
+        "operationId": "get",
+        "servers": [{"url": "/v2"}],
+        "responses": ok(INT),
+    }
     definition = spec({"/x": {"get": operation}})
     definition["servers"] = [{"url": "https://api.example/v1"}]
     make(definition)
@@ -185,13 +195,28 @@ def test_data_with_a_property_called_data(make):
 
 def test_null_as_a_member_of_a_union(make):
     schemas = {"M": obj(p={"anyOf": [ref("A"), {"const": None}]}), "A": obj(a=STR)}
-    make(spec({"/x": {"get": {"operationId": "get", "responses": ok(ref("M"))}}}, schemas))
+    make(
+        spec(
+            {"/x": {"get": {"operationId": "get", "responses": ok(ref("M"))}}}, schemas
+        )
+    )
     assert "    p: Optional[A] = None" in make.result.files["models.py"].splitlines()
 
 
 def test_a_tuple_in_a_union(make):
     pair = {"type": "array", "prefixItems": [INT, STR], "items": False, "minItems": 2}
-    api = make(spec({"/x": {"get": {"operationId": "get", "responses": ok({"anyOf": [pair, STR]})}}}))
+    api = make(
+        spec(
+            {
+                "/x": {
+                    "get": {
+                        "operationId": "get",
+                        "responses": ok({"anyOf": [pair, STR]}),
+                    }
+                }
+            }
+        )
+    )
     assert "Union[Tuple[int, str], str]" in make.result.files["client.py"]
     make.mock.on("GET", "/x", json=[1, "a"])
     assert api.x.get() == (1, "a")
@@ -211,15 +236,34 @@ def test_a_split_crlf_in_utf_16_is_one_ending():
 
 def test_a_null_field_that_is_sent(make):
     schemas = {"M": obj(n={"enum": [None]})}
-    operation = {"operationId": "post", "requestBody": body(ref("M"), required=True), "responses": ok(INT)}
+    operation = {
+        "operationId": "post",
+        "requestBody": body(ref("M"), required=True),
+        "responses": ok(INT),
+    }
     make(spec({"/x": {"post": operation}}, schemas))
-    assert "    n: Union[None, Unset] = UNSET" in make.result.files["models.py"].splitlines()
+    assert (
+        "    n: Union[None, Unset] = UNSET"
+        in make.result.files["models.py"].splitlines()
+    )
 
 
 def test_a_tuple_in_the_query(make):
     pair = {"type": "array", "prefixItems": [INT, STR], "items": False, "minItems": 2}
     parameter = {"name": "p", "in": "query", "required": True, "schema": pair}
-    api = make(spec({"/x": {"get": {"operationId": "get", "parameters": [parameter], "responses": ok(INT)}}}))
+    api = make(
+        spec(
+            {
+                "/x": {
+                    "get": {
+                        "operationId": "get",
+                        "parameters": [parameter],
+                        "responses": ok(INT),
+                    }
+                }
+            }
+        )
+    )
     assert "p=1&p=a" in build_request(api.x.get, p=(1, "a")).url
 
 
@@ -229,7 +273,10 @@ def test_a_stream_key_limited_inside_allof(make):
     assert not hasattr(api.items, "create_stream")
 
 
-@pytest.mark.parametrize(("url", "expected"), [("https://[bad", None), ("//other.example/v2", "https://other.example/v2")])
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [("https://[bad", None), ("//other.example/v2", "https://other.example/v2")],
+)
 def test_servers_of_an_operation_that_are_odd(make, url, expected):
     operation = {"operationId": "get", "servers": [{"url": url}], "responses": ok(INT)}
     definition = spec({"/x": {"get": operation}})
@@ -245,7 +292,19 @@ def test_servers_of_an_operation_that_are_odd(make, url, expected):
 def test_an_open_list_in_the_query(make):
     open_pair = {"type": "array", "prefixItems": [INT, STR]}
     parameter = {"name": "p", "in": "query", "required": True, "schema": open_pair}
-    api = make(spec({"/x": {"get": {"operationId": "get", "parameters": [parameter], "responses": ok(INT)}}}))
+    api = make(
+        spec(
+            {
+                "/x": {
+                    "get": {
+                        "operationId": "get",
+                        "parameters": [parameter],
+                        "responses": ok(INT),
+                    }
+                }
+            }
+        )
+    )
     assert "p=1&p=a" in build_request(api.x.get, p=["1", "a"]).url
 
 

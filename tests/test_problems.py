@@ -78,8 +78,11 @@ def test_the_media_type_is_compared_without_case_and_parameters():
 
 
 def test_plain_json_is_not_a_problem():
-    error = failure({"type": "invalid_request_error", "message": "no"}, status=400,
-                    headers={"content-type": "application/json"})
+    error = failure(
+        {"type": "invalid_request_error", "message": "no"},
+        status=400,
+        headers={"content-type": "application/json"},
+    )
     assert error.problem is None
     assert error.message == "no"
 
@@ -119,8 +122,9 @@ def test_a_body_that_fills_the_limit_exactly_counts_as_cut(monkeypatch):
     monkeypatch.setattr(_messages, "ERROR_BODY_LIMIT", 2)
     mock = MockTransport()
     # Reading one more piece would raise, and leave the body empty.
-    mock.on("GET", "/pay", status=400, content=[b"{}", OSError("never read")],
-            headers=MEDIA)
+    mock.on(
+        "GET", "/pay", status=400, content=[b"{}", OSError("never read")], headers=MEDIA
+    )
     with pytest.raises(HTTPError) as caught:
         Bank(transport=mock).pay()
     assert caught.value.response.content == b"{}"
@@ -266,7 +270,9 @@ def test_middleware_raises_with_the_errors_of_the_client():
                 raise
 
     mock = MockTransport()
-    mock.on("GET", "/pay", status=403, content=json.dumps(PROBLEM).encode(), headers=MEDIA)
+    mock.on(
+        "GET", "/pay", status=403, content=json.dumps(PROBLEM).encode(), headers=MEDIA
+    )
     with pytest.raises(OutOfCredit):
         Bank(transport=mock, middleware=(Strict(),)).pay()
     assert raised == [OutOfCredit]

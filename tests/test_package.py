@@ -24,7 +24,11 @@ def test_all_is_complete():
 
 
 def test_only_the_backend_imports_httpx():
-    users = {p.parent.name for p in SOURCES if re.search(r"^\s*(import|from) httpx2?\b", p.read_text(), re.M)}
+    users = {
+        p.parent.name
+        for p in SOURCES
+        if re.search(r"^\s*(import|from) httpx2?\b", p.read_text(), re.M)
+    }
     assert users == {"backends"}
 
 
@@ -44,7 +48,11 @@ from dataclasses import dataclass
 class A: x: int
 assert wirecall.Converter().structure({"x": 1}, A) == A(1)
 """
-    subprocess.run([sys.executable, "-c", script], check=True, env={**os.environ, "NETRC": "/nonexistent"})
+    subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        env={**os.environ, "NETRC": "/nonexistent"},
+    )
 
 
 @pytest.mark.parametrize("path", SOURCES, ids=lambda p: p.stem)
@@ -57,9 +65,16 @@ def test_everything_has_a_docstring(path):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.ClassDef, ast.FunctionDef)):
                 special = child.name.startswith("__") and child.name.endswith("__")
-                overload = any(getattr(d, "id", "") == "overload" for d in child.decorator_list)
-                setter = any(getattr(d, "attr", "") == "setter" for d in child.decorator_list)
-                reference = path.name == "_stubs.py" and child.name in ("_ellipsis", "_not_implemented")
+                overload = any(
+                    getattr(d, "id", "") == "overload" for d in child.decorator_list
+                )
+                setter = any(
+                    getattr(d, "attr", "") == "setter" for d in child.decorator_list
+                )
+                reference = path.name == "_stubs.py" and child.name in (
+                    "_ellipsis",
+                    "_not_implemented",
+                )
                 if setter or reference:
                     continue  # the getter has it; a reference must stay empty
                 if not special and not overload and not ast.get_docstring(child):

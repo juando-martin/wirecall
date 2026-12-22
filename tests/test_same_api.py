@@ -110,7 +110,10 @@ class Api(Client):
 
     @GET("/a", headers={"X-A": "1"}, timeout=3)
     def stub(
-        self, names: Annotated[List[str], QueryParam(name="names[]")], *, x_id: Header[str] = ""
+        self,
+        names: Annotated[List[str], QueryParam(name="names[]")],
+        *,
+        x_id: Header[str] = "",
     ) -> Dict[str, int]: ...
 
     @GET("/a")
@@ -177,7 +180,10 @@ class AsyncApi(AsyncClient):
 
     @GET("/a", headers={"X-A": "1"}, timeout=3.0)
     async def stub(
-        self, names: Annotated[List[str], QueryParam(name="names[]")], *, x_id: Header[str] = ""
+        self,
+        names: Annotated[List[str], QueryParam(name="names[]")],
+        *,
+        x_id: Header[str] = "",
     ) -> Dict[str, int]: ...
 
     @GET("/a")
@@ -217,7 +223,9 @@ class AsyncApi(AsyncClient):
     async def unknown(self): ...
 
     @POST("/b")
-    async def upload(self, data: Body[Union[bytes, AsyncIterable[bytes]]]) -> Headers: ...
+    async def upload(
+        self, data: Body[Union[bytes, AsyncIterable[bytes]]]
+    ) -> Headers: ...
 
     @POST("/b")
     async def upload_once(self, data: Body[AsyncIterator[bytes]]) -> Headers: ...
@@ -247,7 +255,10 @@ def test_examples():
 
 def differences(one, other, bases=(Service, AsyncService), **settings):
     """Compare two endpoints called `call`, and return the message."""
-    pair = [type(name, (base,), {"call": call}) for name, base, call in zip(("S", "A"), bases, (one, other), strict=True)]
+    pair = [
+        type(name, (base,), {"call": call})
+        for name, base, call in zip(("S", "A"), bases, (one, other), strict=True)
+    ]
     for name, value in settings.items():
         setattr(pair[1], name, value)
     with pytest.raises(AssertionError) as caught:
@@ -277,18 +288,49 @@ async def no_result(self, a: int, b: str = "x"): ...
     "other, expected",
     [
         (GET("/y")(same), "call: path: '/x' in the sync form, '/y' in the async one"),
-        (DELETE("/x")(same), "call: method: 'GET' in the sync form, 'DELETE' in the async one"),
-        (GET("/x", idempotent=False)(same), "call: idempotent: True in the sync form, False in the async one"),
-        (GET("/x", timeout=3)(same), "call: timeout: nothing in the sync form, 3 in the async one"),
-        (GET("/x", retry=None)(same), "call: retry: nothing in the sync form, None in the async one"),
-        (GET("/x")(other_type), "call: parameter 'a': int in the sync form, str in the async one"),
-        (GET("/x")(other_default), "call: parameter 'b': default: 'x' in the sync form, 'y' in the async one"),
-        (GET("/x")(no_default), "call: parameter 'b': default: 'x' in the sync form, nothing in the async one"),
+        (
+            DELETE("/x")(same),
+            "call: method: 'GET' in the sync form, 'DELETE' in the async one",
+        ),
+        (
+            GET("/x", idempotent=False)(same),
+            "call: idempotent: True in the sync form, False in the async one",
+        ),
+        (
+            GET("/x", timeout=3)(same),
+            "call: timeout: nothing in the sync form, 3 in the async one",
+        ),
+        (
+            GET("/x", retry=None)(same),
+            "call: retry: nothing in the sync form, None in the async one",
+        ),
+        (
+            GET("/x")(other_type),
+            "call: parameter 'a': int in the sync form, str in the async one",
+        ),
+        (
+            GET("/x")(other_default),
+            "call: parameter 'b': default: 'x' in the sync form, 'y' in the async one",
+        ),
+        (
+            GET("/x")(no_default),
+            "call: parameter 'b': default: 'x' in the sync form, "
+            "nothing in the async one",
+        ),
         (GET("/x")(other_marker), "call: parameter 'b': marker: "),
         (GET("/x")(other_kind), "call: parameter 'b': kind: "),
-        (GET("/x")(other_order), "call: parameters: 'a, b' in the sync form, 'b, a' in the async one"),
-        (GET("/x")(missing_one), "call: parameters: 'a, b' in the sync form, 'a' in the async one"),
-        (GET("/x")(other_result), "call: result: List[int] needs List[int], not List[str]"),
+        (
+            GET("/x")(other_order),
+            "call: parameters: 'a, b' in the sync form, 'b, a' in the async one",
+        ),
+        (
+            GET("/x")(missing_one),
+            "call: parameters: 'a, b' in the sync form, 'a' in the async one",
+        ),
+        (
+            GET("/x")(other_result),
+            "call: result: List[int] needs List[int], not List[str]",
+        ),
         (GET("/x")(optional_result), "call: result: "),
         (GET("/x")(no_result), "call: result: List[int] needs List[int], not nothing"),
         (same, "call: this endpoint is missing in A"),
@@ -310,10 +352,19 @@ def test_different_streams():
     def raw_open(self) -> AsyncResponse: ...
 
     get = GET("/x")
-    assert differences(get(lines), get(stream)) == ["call: result: Lines needs AsyncLines, not AsyncStream[str]"]
-    assert differences(get(lines), get(whole)) == ["call: result: Lines needs AsyncLines, not str"]
-    assert "needs AsyncStream[int], not AsyncStream[str]" in differences(get(number), get(number_text))[0]
-    assert "stream: nothing" in differences(get(raw), GET("/x", stream=True)(raw_open))[0]
+    assert differences(get(lines), get(stream)) == [
+        "call: result: Lines needs AsyncLines, not AsyncStream[str]"
+    ]
+    assert differences(get(lines), get(whole)) == [
+        "call: result: Lines needs AsyncLines, not str"
+    ]
+    assert (
+        "needs AsyncStream[int], not AsyncStream[str]"
+        in differences(get(number), get(number_text))[0]
+    )
+    assert (
+        "stream: nothing" in differences(get(raw), GET("/x", stream=True)(raw_open))[0]
+    )
 
 
 def test_different_bodies_and_markers():
@@ -325,7 +376,12 @@ def test_different_bodies_and_markers():
     def flag(self, s: int = 1) -> None: ...
     async def true(self, s: int = True) -> None: ...
 
-    for one, two, part in [(up, once, "parameter"), (up, only, "parameter"), (sid, other, "marker"), (flag, true, "default")]:
+    for one, two, part in [
+        (up, once, "parameter"),
+        (up, only, "parameter"),
+        (sid, other, "marker"),
+        (flag, true, "default"),
+    ]:
         (found,) = differences(POST("/x")(one), POST("/x")(two))
         assert part in found
 
@@ -334,13 +390,17 @@ def test_none_on_and_raw_results():
     def get(self) -> Optional[int]: ...
     async def same(self) -> Optional[int]: ...
 
-    (found,) = differences(GET("/x", none_on=404)(get), GET("/x", none_on=(404, 410))(same))
+    (found,) = differences(
+        GET("/x", none_on=404)(get), GET("/x", none_on=(404, 410))(same)
+    )
     assert found == "call: none_on: [404] in the sync form, [404, 410] in the async one"
 
 
 def test_generator_replaced_by_a_method():
     @GET("/x")
-    def steps(self, n: int, size: Query[int] = 5, *, request: Request = INJECTED) -> Generator[Request, Response, int]:
+    def steps(
+        self, n: int, size: Query[int] = 5, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, int]:
         return (yield request).parse(int)
 
     async def typed(self, n: str, size: int = 5) -> int: ...
@@ -348,14 +408,21 @@ def test_generator_replaced_by_a_method():
     async def kind(self, n: int, *, size: int = 5) -> int: ...
     async def fewer(self, n: int) -> int: ...
 
-    for method, part in [(typed, "parameter 'n'"), (default, "default"), (kind, "kind"), (fewer, "parameters")]:
+    for method, part in [
+        (typed, "parameter 'n'"),
+        (default, "default"),
+        (kind, "kind"),
+        (fewer, "parameters"),
+    ]:
         (found,) = differences(steps, method)
         assert part in found
     assert "missing in A" in differences(steps, None)[0]
 
 
 def test_different_settings_and_services():
-    assert differences(None, None, headers={"X": "1"}) == ["headers: {} in the sync form, {'X': '1'} in the async one"]
+    assert differences(None, None, headers={"X": "1"}) == [
+        "headers: {} in the sync form, {'X': '1'} in the async one"
+    ]
     for name, value in [("timeout", 5), ("deadline", 5), ("retry", Retry())]:
         (found,) = differences(None, None, **{name: value})
         assert found.startswith(name)
@@ -370,7 +437,9 @@ def test_different_settings_and_services():
         (found,) = differences(None, None, (Client, AsyncClient), **{name: value})
         assert found.startswith(name)
     assert differences(service(Numbers), None) == ["call: this service is missing in A"]
-    assert differences(None, service(AsyncNumbers)) == ["call: this service is missing in S"]
+    assert differences(None, service(AsyncNumbers)) == [
+        "call: this service is missing in S"
+    ]
 
 
 def test_differences_inside_services_are_all_listed():
@@ -407,7 +476,9 @@ def test_different_converters():
         @GET("/x")
         async def get(self, page_size: int) -> int: ...
 
-    with pytest.raises(AssertionError, match="'page_size' in the sync form, 'pageSize'"):
+    with pytest.raises(
+        AssertionError, match="'page_size' in the sync form, 'pageSize'"
+    ):
         assert_same_api(Snake, Camel)
     with pytest.raises(AssertionError, match="converter"):
         assert_same_api(Snake, Other)
@@ -444,12 +515,17 @@ def test_responses_inside_with_response():
 
     one = type("S", (Service,), {"call": GET("/x")(get)})
     assert_same_api(one, type("A", (AsyncService,), {"call": GET("/x")(same)}))
-    assert "needs WithResponse[AsyncResponse]" in differences(GET("/x")(get), GET("/x")(bare))[0]
+    assert (
+        "needs WithResponse[AsyncResponse]"
+        in differences(GET("/x")(get), GET("/x")(bare))[0]
+    )
 
 
 def test_annotations_that_exist_only_for_type_checkers():
     @GET("/x")
-    def steps(self, n: int, *, request: Request = INJECTED) -> Generator[Request, Response, int]:
+    def steps(
+        self, n: int, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, int]:
         return (yield request).parse(int)
 
     async def result(self, n: int) -> "Missing": ...  # noqa: F821
@@ -461,7 +537,9 @@ def test_annotations_that_exist_only_for_type_checkers():
         assert_same_api(one, type("A", (AsyncService,), {"call": parameter}))
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="annotations are evaluated at once")
+@pytest.mark.skipif(
+    sys.version_info < (3, 14), reason="annotations are evaluated at once"
+)
 def test_unquoted_annotations_that_exist_only_for_type_checkers():
     async def result(self, n: int) -> Missing: ...  # noqa: F821
     async def parameter(self, n: Missing) -> int: ...  # noqa: F821

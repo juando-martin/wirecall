@@ -140,7 +140,9 @@ def go(function, *args):
 
 @pytest.mark.parametrize("backend", ["asyncio", "trio"])
 def test_calls(mock, backend):
-    mock.on("GET", "/pet/1", json=REX).on("GET", "/pet/2", status=404).on("POST", "/pet", json=REX)
+    mock.on("GET", "/pet/1", json=REX).on("GET", "/pet/2", status=404).on(
+        "POST", "/pet", json=REX
+    )
     mock.on("GET", "/pet/1/info", json={"a": 1}, headers={"X-Total": "3"})
 
     async def main():
@@ -163,7 +165,11 @@ def test_results(mock):
         api = Api(BASE, transport=mock)
         assert await api.x() == b"ab"
         response = await api.raw()
-        assert isinstance(response, AsyncResponse) and response.text == "ab" and response.parse(str) == "ab"
+        assert (
+            isinstance(response, AsyncResponse)
+            and response.text == "ab"
+            and response.parse(str) == "ab"
+        )
         assert await api.nothing() is None
         assert (await api.headers_only())["X-A"] == "1"
         assert await api.request("GET", "/x", returns=str) == "ab"
@@ -190,7 +196,9 @@ def test_errors(mock):
         for call in (api.x, api.nothing, api.headers_only, api.raw):
             with pytest.raises(NotFound) as caught:
                 await call()
-            assert caught.value.message == "gone" and isinstance(caught.value.response, BaseResponse)
+            assert caught.value.message == "gone" and isinstance(
+                caught.value.response, BaseResponse
+            )
         response = await api.any_status()
         assert response.status_code == 404 and response.json() == {"message": "gone"}
         with pytest.raises(NotFound):
@@ -210,9 +218,15 @@ def test_streamed_response(mock):
                 _ = response.content
             assert [line async for line in response.iter_lines()] == ["one", "two"]
         async with await api.send(build_request(api.x), stream=True) as response:
-            assert [p async for p in response.iter_bytes(4)] == [b"one\n", b"tw", b"o\n"]
+            assert [p async for p in response.iter_bytes(4)] == [
+                b"one\n",
+                b"tw",
+                b"o\n",
+            ]
         async with await api.send(build_request(api.x), stream=True) as response:
-            assert await response.read() == b"one\ntwo\n" and response.text == "one\ntwo\n"
+            assert (
+                await response.read() == b"one\ntwo\n" and response.text == "one\ntwo\n"
+            )
 
     go(main)
 
@@ -238,7 +252,9 @@ def test_fake_clock_lets_other_tasks_run(mock):
 
     async def main():
         with fake_clock():
-            await asyncio.gather(Api(BASE, transport=mock, retry=Retry(attempts=4)).x(), other())
+            await asyncio.gather(
+                Api(BASE, transport=mock, retry=Retry(attempts=4)).x(), other()
+            )
 
     go(main)
     assert len(turns) == 3
@@ -272,7 +288,9 @@ def test_flow_can_look_at_an_error_body(mock):
                 _ = response.content
             seen.append(response.status_code)
 
-    mock.on("GET", "/x", [MockResponse(401, {"nonce": "n1"}), MockResponse(content=b"ok")])
+    mock.on(
+        "GET", "/x", [MockResponse(401, {"nonce": "n1"}), MockResponse(content=b"ok")]
+    )
 
     async def main():
         assert await Api(BASE, transport=mock, auth=Challenge()).x() == b"ok"
@@ -317,7 +335,9 @@ def test_wrong_declarations():
     def iterator(self) -> AsyncIterator[int]: ...
     def sync(self) -> int: ...
     def sync_response(self) -> AsyncResponse: ...
-    def generator(self, *, request: Request = INJECTED) -> Generator[Request, Response, int]:
+    def generator(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, int]:
         return (yield request).parse(int)
 
     for base, function, message, options in [
@@ -352,11 +372,15 @@ def test_forms_are_not_mixed(mock):
         type("Mixed", (Client,), {"pets": service(Pets)})
     with pytest.raises(TypeError, match="AsyncHttpxTransport, not MockTransport"):
         Api(BASE, transport=MockTransport())
-    with pytest.raises(TypeError, match="AsyncMockTransport is for asynchronous clients"):
+    with pytest.raises(
+        TypeError, match="AsyncMockTransport is for asynchronous clients"
+    ):
         Client(BASE, transport=mock)
     for name in ("stream", "close", "send"):
         with pytest.raises(TypeError, match="used by the library"):
+
             async def endpoint(self) -> int: ...
+
             type("Hidden", (AsyncClient,), {name: GET("/x")(endpoint)})
 
 
@@ -368,7 +392,10 @@ async def connect(handler, **options):
     """Yield a client of a `ScriptServer`, and its connection pool."""
     with ScriptServer(handler) as server:
         async with AsyncHttpxTransport(**options) as transport:
-            yield Api(server.url, transport=transport), transport._client._transport._pool
+            yield (
+                Api(server.url, transport=transport),
+                transport._client._transport._pool,
+            )
 
 
 def stall(release):
@@ -384,7 +411,10 @@ def test_real_call(backend, caplog):
     caplog.set_level(logging.DEBUG)
 
     async def main():
-        async with connect(reply(b"hello", headers=["Set-Cookie: S3CRET"])) as (api, pool):
+        async with connect(reply(b"hello", headers=["Set-Cookie: S3CRET"])) as (
+            api,
+            pool,
+        ):
             assert await api.x() == b"hello"
             assert pool.connections == []
 
@@ -451,7 +481,10 @@ def test_more_calls_than_connections():
     go(main)
 
 
-@pytest.mark.parametrize("options, deadline, error", [({"pool_timeout": 0.1}, UNSET, PoolTimeout), ({}, 0.1, DeadlineExceeded)])
+@pytest.mark.parametrize(
+    "options, deadline, error",
+    [({"pool_timeout": 0.1}, UNSET, PoolTimeout), ({}, 0.1, DeadlineExceeded)],
+)
 def test_full_pool(options, deadline, error):
     release = threading.Event()
     one = httpx2.Limits(max_connections=1)
@@ -547,7 +580,9 @@ def test_synchronous_clients_do_not_load_anyio():
         "assert Client('http://mock.test', transport=mock).request('GET', '/x') == 1\n"
         "sys.exit('anyio' in sys.modules)\n"
     )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stderr
 
 
@@ -593,12 +628,16 @@ async def items(stream):
 
 @BACKENDS
 def test_streams(mock, backend):
-    text = "{\"id\":1,\"name\":\"Ré\"}\r\n\n{\"id\":2,\"name\":\"Max\"}".encode()
+    text = '{"id":1,"name":"Ré"}\r\n\n{"id":2,"name":"Max"}'.encode()
     mock.on("GET", "/x", content=[text[:17], text[17:]], headers={"X-A": "1"})
 
     async def main():
         api = Feeds(BASE, transport=mock)
-        assert await items(api.lines()) == ['{"id":1,"name":"Ré"}', "", '{"id":2,"name":"Max"}']
+        assert await items(api.lines()) == [
+            '{"id":1,"name":"Ré"}',
+            "",
+            '{"id":2,"name":"Max"}',
+        ]
         assert mock.requests[-1].headers["Accept"] == "*/*"
         assert await items(api.pets()) == [Pet(1, "Ré"), Pet(2, "Max")]
         assert "ndjson" in mock.requests[-1].headers["Accept"]
@@ -606,7 +645,10 @@ def test_streams(mock, backend):
         assert b"".join(chunks) == text and max(map(len, chunks)) == 2
         assert "".join(await items(api.text())) == text.decode()
         async with api.lines() as lines:
-            assert lines.response.status_code == 200 and lines.response.headers["X-A"] == "1"
+            assert (
+                lines.response.status_code == 200
+                and lines.response.headers["X-A"] == "1"
+            )
             async for line in lines:
                 break
         assert lines.response._closed and [x async for x in lines] == []
@@ -637,7 +679,12 @@ def test_stream_must_be_entered_once(mock):
             await anext(lines)
         with pytest.raises(RuntimeError, match="async with"):
             _ = lines.response
-        for use in (lambda: raw.status_code, lambda: raw.content, lambda: raw.json(), raw.describe):
+        for use in (
+            lambda: raw.status_code,
+            lambda: raw.content,
+            lambda: raw.json(),
+            raw.describe,
+        ):
             with pytest.raises(RuntimeError, match="async with"):
                 use()
         assert "not sent" in repr(raw)
@@ -699,17 +746,30 @@ def test_undeclared_stream(mock):
 
     async def main():
         api = Feeds(BASE, transport=mock)
-        stream = api.stream("POST", "/x", returns=AsyncStream[int], json={"a": 1}, query={"q": 2}, headers={"X-A": "b"})
+        stream = api.stream(
+            "POST",
+            "/x",
+            returns=AsyncStream[int],
+            json={"a": 1},
+            query={"q": 2},
+            headers={"X-A": "b"},
+        )
         assert await items(stream) == [1, 2]
         sent = mock.requests[0]
-        assert (sent.content, sent.url[-4:], sent.headers["X-A"]) == (b'{"a":1}', "?q=2", "b")
+        assert (sent.content, sent.url[-4:], sent.headers["X-A"]) == (
+            b'{"a":1}',
+            "?q=2",
+            "b",
+        )
         async with api.stream("POST", "/x") as response:
             assert [line async for line in response.iter_lines()] == ["1", "2"]
         for tp in (bytes, Stream[int], Pet):
             with pytest.raises(TypeError):
                 api.stream("POST", "/x", returns=tp)
         with pytest.raises(TypeError, match="use Stream"):
-            Client(BASE, transport=MockTransport()).request("GET", "/x", returns=AsyncStream[int])
+            Client(BASE, transport=MockTransport()).request(
+                "GET", "/x", returns=AsyncStream[int]
+            )
 
     go(main)
 
@@ -719,7 +779,9 @@ def test_stream_deadline_and_retry(mock):
 
     async def main():
         with fake_clock() as clock:
-            lines = Feeds(BASE, transport=mock, deadline=5, retry=Retry(attempts=2)).lines()
+            lines = Feeds(
+                BASE, transport=mock, deadline=5, retry=Retry(attempts=2)
+            ).lines()
             clock.advance(60)  # before entering, time does not count
             async with lines:
                 clock.advance(60)  # nor does it after the response has started
@@ -731,7 +793,9 @@ def test_stream_deadline_and_retry(mock):
                 return MockResponse(503)
 
             mock.on("GET", "/x", slow)
-            response = Feeds(BASE, transport=mock, deadline=5, retry=Retry(attempts=9)).raw()
+            response = Feeds(
+                BASE, transport=mock, deadline=5, retry=Retry(attempts=9)
+            ).raw()
             with pytest.raises(ServerError):
                 await response.__aenter__()
 
@@ -740,19 +804,26 @@ def test_stream_deadline_and_retry(mock):
 
 
 # On trio, the HTTP library complains about its own generators.
-@pytest.mark.filterwarnings("ignore:Async generator '(httpcore2|httpx2):ResourceWarning")
+@pytest.mark.filterwarnings(
+    "ignore:Async generator '(httpcore2|httpx2):ResourceWarning"
+)
 @BACKENDS
 def test_lines_arrive_at_once_and_leaving_frees_the_connection(backend):
     release = threading.Event()
 
     def handler(connection):
-        connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\none\ntwo\nth")
+        connection.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\none\ntwo\nth"
+        )
         release.wait(5)
 
     async def main():
         with ScriptServer(handler) as server:
             async with AsyncHttpxTransport() as transport:
-                api, pool = Feeds(server.url, transport=transport), transport._client._transport._pool
+                api, pool = (
+                    Feeds(server.url, transport=transport),
+                    transport._client._transport._pool,
+                )
                 async with api.lines() as lines:
                     assert await anext(lines) == "one"
                 assert pool.connections == []
@@ -764,7 +835,9 @@ def test_lines_arrive_at_once_and_leaving_frees_the_connection(backend):
                     async with api.lines() as lines:
                         async for line in lines:
                             pass
-                assert scope.cancelled_caught and line == "two" and pool.connections == []
+                assert (
+                    scope.cancelled_caught and line == "two" and pool.connections == []
+                )
                 release.set()
 
     anyio.run(main, backend=backend)
@@ -794,7 +867,12 @@ def test_async_uploads(mock, tmp_path):
             await api.up(file)
             assert not build_request(api.up, file).replayable
         await api.request("POST", "/x", content=Pieces())
-        assert [r.content for r in mock.requests] == [b"abcd", b"abcd", b"one\ntwo\n", b"abcd"]
+        assert [r.content for r in mock.requests] == [
+            b"abcd",
+            b"abcd",
+            b"one\ntwo\n",
+            b"abcd",
+        ]
         async with await anyio.open_file(path, "rb") as file:
             with pytest.raises(TypeError, match="pass the path"):
                 await Api(BASE, transport=mock).attach(file)
@@ -830,7 +908,10 @@ def test_async_upload_to_a_server():
                 return server.requests[0]
 
     head, _, body = go(main).partition(b"\r\n\r\n")
-    assert b"transfer-encoding: chunked" in head.lower() and body == b"2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
+    assert (
+        b"transfer-encoding: chunked" in head.lower()
+        and body == b"2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
+    )
 
 
 # -- tokens -------------------------------------------------------------------
@@ -839,7 +920,11 @@ def test_async_upload_to_a_server():
 def authorized(*tokens):
     """Answer with 401 unless the request has one of the tokens."""
     allowed = {f"Bearer {token}" for token in tokens}
-    return lambda r: MockResponse(content=b"ok") if r.headers["Authorization"] in allowed else MockResponse(401)
+    return lambda r: (
+        MockResponse(content=b"ok")
+        if r.headers["Authorization"] in allowed
+        else MockResponse(401)
+    )
 
 
 def test_async_token_functions(mock):
@@ -859,7 +944,9 @@ def test_async_token_functions(mock):
     async def main():
         for kind in (BearerAuth, RefreshingAuth):
             for source in (token, lambda: token(), Getter(), lambda: "t"):
-                assert await Feeds(BASE, transport=mock, auth=kind(source)).get() == b"ok"
+                assert (
+                    await Feeds(BASE, transport=mock, auth=kind(source)).get() == b"ok"
+                )
             with pytest.raises(TypeError, match="must be a string, not int"):
                 await Feeds(BASE, transport=mock, auth=kind(wrong)).get()
 
@@ -891,7 +978,11 @@ def test_one_task_fetches_the_token(mock, backend, is_async):
         return token
 
     async def main():
-        api = Feeds(BASE, transport=mock, auth=RefreshingAuth(fetch_async if is_async else fetch))
+        api = Feeds(
+            BASE,
+            transport=mock,
+            auth=RefreshingAuth(fetch_async if is_async else fetch),
+        )
 
         async def work():
             results.append(await api.get())
@@ -916,7 +1007,9 @@ def test_token_through_the_same_client(mock):
             return (await asyncio.gather(api.get()))[0].decode()  # in a task of its own
 
         def wrong_thread():
-            return Client(BASE, transport=MockTransport(), auth=api.auth).request("GET", "/x", returns=str)
+            return Client(BASE, transport=MockTransport(), auth=api.auth).request(
+                "GET", "/x", returns=str
+            )
 
         for source in (wrong, wrong_thread):
             api.auth = RefreshingAuth(source)
@@ -992,7 +1085,11 @@ def test_interrupted_fetch_keeps_its_token(mock, backend, is_async, how):
         return f"t{len(calls)}"
 
     async def main():
-        api = Feeds(BASE, transport=mock, auth=RefreshingAuth(fetch_async if is_async else fetch))
+        api = Feeds(
+            BASE,
+            transport=mock,
+            auth=RefreshingAuth(fetch_async if is_async else fetch),
+        )
         if how == "deadline":
             with pytest.raises(DeadlineExceeded, match="fetching a token"):
                 await api.with_options(deadline=0.05).get()
@@ -1120,7 +1217,9 @@ def test_own_async_flow(mock):
             raise AssertionError("async_flow() comes first")
             yield
 
-        async def async_flow(self, request: Request) -> AsyncGenerator[Request, BaseResponse]:
+        async def async_flow(
+            self, request: Request
+        ) -> AsyncGenerator[Request, BaseResponse]:
             try:
                 await asyncio.sleep(0)
                 response = yield request
@@ -1136,7 +1235,9 @@ def test_own_async_flow(mock):
             return
             yield
 
-    mock.on("GET", "/x", [MockResponse(401, {"nonce": "n"}), MockResponse(content=b"ok")])
+    mock.on(
+        "GET", "/x", [MockResponse(401, {"nonce": "n"}), MockResponse(content=b"ok")]
+    )
 
     async def main():
         assert await Feeds(BASE, transport=mock, auth=Signed()).get() == b"ok"
@@ -1312,7 +1413,11 @@ def test_auth_and_streamed_error_bodies(mock):
                 request.headers["Nonce"] = response.json()["nonce"]
                 yield request
 
-    mock.on("GET", "/x", [MockResponse(401, {"nonce": "n"})] * 2 + [MockResponse(content=[b"o", b"k"])])
+    mock.on(
+        "GET",
+        "/x",
+        [MockResponse(401, {"nonce": "n"})] * 2 + [MockResponse(content=[b"o", b"k"])],
+    )
 
     async def main():
         with pytest.raises(RuntimeError, match=r"async_flow\(\)"):

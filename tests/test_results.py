@@ -60,7 +60,9 @@ class Feed(list):
             accept = "text/x-feed"
 
             def read(self, response, context):
-                return Stream(response, (args[0](line) for line in response.iter_lines()))
+                return Stream(
+                    response, (args[0](line) for line in response.iter_lines())
+                )
 
         return Reader()
 
@@ -80,7 +82,9 @@ def endpoint(tp, **options):
 
 def get(mock, tp, options=None, client=None, **response):
     mock.on("GET", "/x", **response)
-    return endpoint(tp, **(options or {}))("http://api", transport=mock, **(client or {})).get()
+    return endpoint(tp, **(options or {}))(
+        "http://api", transport=mock, **(client or {})
+    ).get()
 
 
 @pytest.mark.parametrize(
@@ -91,7 +95,14 @@ def get(mock, tp, options=None, client=None, **response):
         (bytes, dict(), b""),
         (Optional[bytes], dict(), None),
         (str, dict(content="ñ".encode()), "ñ"),
-        (str, dict(content="ñ".encode("latin-1"), headers={"Content-Type": "text/plain; charset=latin-1"}), "ñ"),
+        (
+            str,
+            dict(
+                content="ñ".encode("latin-1"),
+                headers={"Content-Type": "text/plain; charset=latin-1"},
+            ),
+            "ñ",
+        ),
         (str, dict(json="quoted"), "quoted"),
         (str, dict(json={"a": 1}), '{"a": 1}'),
         (str, dict(content=b'"kept"'), '"kept"'),
@@ -100,7 +111,11 @@ def get(mock, tp, options=None, client=None, **response):
         (int, dict(content=b"5", headers={"Content-Type": "text/plain"}), 5),
         (bool, dict(json=True), True),
         (Decimal, dict(content=b"1.10"), Decimal("1.10")),
-        (dict, dict(content=b'{"a": 1}', headers={"Content-Type": "text/html"}), {"a": 1}),
+        (
+            dict,
+            dict(content=b'{"a": 1}', headers={"Content-Type": "text/html"}),
+            {"a": 1},
+        ),
         (Pet, dict(json={"id": 1}), Pet(1)),
         (List[Pet], dict(json=[{"id": 1}]), [Pet(1)]),
         (Dict[str, Pet], dict(json={"a": {"id": 1}}), {"a": Pet(1)}),
@@ -135,7 +150,9 @@ def test_json_object(mock):
 
 
 def test_errors_name_the_endpoint_and_field(mock):
-    with pytest.raises(DecodeError, match=r"^Api\.get: Pet\.id: expected int, got str$") as caught:
+    with pytest.raises(
+        DecodeError, match=r"^Api\.get: Pet\.id: expected int, got str$"
+    ) as caught:
         get(mock, Pet, json={"id": "x"})
     assert caught.value.response.status_code == 200
     with pytest.raises(DecodeError, match="not JSON"):
@@ -145,8 +162,15 @@ def test_errors_name_the_endpoint_and_field(mock):
 
 
 def test_with_response(mock):
-    result = get(mock, WithResponse[Pet], json={"id": 1}, status=201, headers={"X-A": "b"})
-    assert (result.data, result.status_code, result.headers["x-a"], result.url) == (Pet(1), 201, "b", "http://api/x")
+    result = get(
+        mock, WithResponse[Pet], json={"id": 1}, status=201, headers={"X-A": "b"}
+    )
+    assert (result.data, result.status_code, result.headers["x-a"], result.url) == (
+        Pet(1),
+        201,
+        "b",
+        "http://api/x",
+    )
 
 
 def test_none_on(mock):
@@ -171,7 +195,13 @@ def test_accept_headers(mock):
 
 
 def test_response_result(mock):
-    response = get(mock, Response, {"raise_for_status": False}, status=500, content=b"x" * 2_000_000)
+    response = get(
+        mock,
+        Response,
+        {"raise_for_status": False},
+        status=500,
+        content=b"x" * 2_000_000,
+    )
     assert response.status_code == 500 and len(response.content) == 2_000_000
     with pytest.raises(HTTPError):
         get(mock, Response, status=500)
@@ -212,7 +242,10 @@ def test_head(mock):
 def test_size_limit(mock):
     with pytest.raises(ResponseTooLarge):
         get(mock, bytes, client={"max_response_size": 3}, content=[b"ab", b"cd"])
-    assert get(mock, bytes, client={"max_response_size": 4}, content=[b"ab", b"cd"]) == b"abcd"
+    assert (
+        get(mock, bytes, client={"max_response_size": 4}, content=[b"ab", b"cd"])
+        == b"abcd"
+    )
 
 
 # -- streams ------------------------------------------------------------------
@@ -227,12 +260,19 @@ def test_lines(mock):
 
 def test_wide_charset_lines(mock):
     text = "uno\nd\u010as\n"
-    lines = get(mock, Lines, content=text.encode("utf-16"), headers={"Content-Type": "text/plain; charset=utf-16"})
+    lines = get(
+        mock,
+        Lines,
+        content=text.encode("utf-16"),
+        headers={"Content-Type": "text/plain; charset=utf-16"},
+    )
     assert list(lines) == ["uno", "d\u010as"]
 
 
 def test_line_limit(mock):
-    lines = get(mock, Lines, client={"max_line_length": 5}, content=[b"12345\n", b"123", b"456"])
+    lines = get(
+        mock, Lines, client={"max_line_length": 5}, content=[b"12345\n", b"123", b"456"]
+    )
     assert next(lines) == "12345"
     with pytest.raises(ResponseTooLarge, match="5 bytes"):
         next(lines)
@@ -260,7 +300,9 @@ def test_broken_stream(mock):
 def test_files(mock):
     with get(mock, ByteStream, content=[b"ab", b"c\nd"]) as file:
         assert isinstance(file, io.BufferedReader)
-        assert file.read(1) == b"a" and file.readline() == b"bc\n" and file.read() == b"d"
+        assert (
+            file.read(1) == b"a" and file.readline() == b"bc\n" and file.read() == b"d"
+        )
     with get(mock, TextStream, content="ñ\r\nx".encode()) as file:
         assert file.readlines() == ["ñ\r\n", "x"]
 
@@ -290,14 +332,26 @@ class Counting:
         def close():
             self.open -= 1
 
-        return Response(self.status, {}, iter(self.content), request=request, close=close)
+        return Response(
+            self.status, {}, iter(self.content), request=request, close=close
+        )
 
     def close(self):
         pass
 
 
 def test_every_response_is_closed():
-    for tp in (None, bytes, Headers, Pet, Lines, Stream[bytes], ByteStream, TextStream, WithResponse[Lines]):
+    for tp in (
+        None,
+        bytes,
+        Headers,
+        Pet,
+        Lines,
+        Stream[bytes],
+        ByteStream,
+        TextStream,
+        WithResponse[Lines],
+    ):
         transport = Counting()
         api = endpoint(tp)("http://api", transport=transport)
         try:
@@ -363,7 +417,11 @@ def test_partial_error():
     assert (error.result, error.failures) == ({"all": 1}, ["secret", "b"])
     assert str(error) == "2 parts failed"
     for same in (copy.copy(error), pickle.loads(pickle.dumps(error))):
-        assert (same.result, same.failures, str(same)) == (error.result, error.failures, str(error))
+        assert (same.result, same.failures, str(same)) == (
+            error.result,
+            error.failures,
+            str(error),
+        )
     for wrong in ({"table": [1, 2]}, "abc"):
         with pytest.raises(TypeError, match="an item for each part"):
             PartialError(None, wrong)

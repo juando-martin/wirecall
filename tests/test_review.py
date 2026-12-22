@@ -87,7 +87,9 @@ class Box(TypedDict, Generic[T]):
 
 
 class Nested(pydantic.BaseModel):
-    price: Decimal = pydantic.Field(validation_alias=pydantic.AliasPath("offers", -1, "price"))
+    price: Decimal = pydantic.Field(
+        validation_alias=pydantic.AliasPath("offers", -1, "price")
+    )
 
 
 def test_a_tag_of_true_is_not_a_tag_of_one():
@@ -133,7 +135,9 @@ def test_a_union_without_its_tag():
 
 def test_two_keys_with_the_same_value():
     converter = Converter()
-    with pytest.raises(StructureError, match=r"\['01'\]: another key has the same value"):
+    with pytest.raises(
+        StructureError, match=r"\['01'\]: another key has the same value"
+    ):
         converter.structure({"1": "a", "01": "b"}, Dict[int, str])
     with pytest.raises(TypeError, match="two keys of a dict are sent as '1'"):
         converter.unstructure({1: "a", "1": "b"})
@@ -154,7 +158,9 @@ def test_metadata_without_a_hash():
 
 def test_digits_of_a_decimal_behind_an_alias_path():
     converter = Converter()
-    data = converter.load_json(b'{"offers":[{"price":1},{"price":0.1234567890123456789}]}', Nested)
+    data = converter.load_json(
+        b'{"offers":[{"price":1},{"price":0.1234567890123456789}]}', Nested
+    )
     assert converter.structure(data, Nested).price == Decimal("0.1234567890123456789")
 
 
@@ -213,13 +219,19 @@ def test_the_body_gets_only_the_time_that_the_headers_left():
 
 def test_a_key_called_content_stays_at_home():
     class Api(Client):
-        headers = {"Content-Api-Key": "secret", "Accept-Key": "secret", "Content-Language": "es"}
+        headers = {
+            "Content-Api-Key": "secret",
+            "Accept-Key": "secret",
+            "Content-Language": "es",
+        }
 
         @GET("/a")
         def get(self) -> Any: ...
 
     mock = MockTransport()
-    mock.on("GET", "/a", status=302, headers={"Location": "https://other.example/b"}).on("GET", "/b", json=1)
+    mock.on(
+        "GET", "/a", status=302, headers={"Location": "https://other.example/b"}
+    ).on("GET", "/b", json=1)
     Api("https://api.example.com", transport=mock).get()
     headers = mock.requests[-1].headers
     assert "Content-Api-Key" not in headers and "Accept-Key" not in headers
@@ -235,7 +247,9 @@ def test_threads_share_a_service():
         slow = service(Slow)
 
     api, found = Api("https://api.example.com", transport=MockTransport()), []
-    threads = [threading.Thread(target=lambda: found.append(api.slow)) for _ in range(4)]
+    threads = [
+        threading.Thread(target=lambda: found.append(api.slow)) for _ in range(4)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -248,13 +262,21 @@ def test_two_parameters_for_one_place():
 
         class Paths(Client):
             @GET("/{id}")
-            def get(self, x: Annotated[int, PathParam("id")], y: Annotated[int, PathParam("id")]) -> None: ...
+            def get(
+                self,
+                x: Annotated[int, PathParam("id")],
+                y: Annotated[int, PathParam("id")],
+            ) -> None: ...
 
     with pytest.raises(TypeError, match="several parameters have the key 'k'"):
 
         class Bodies(Client):
             @POST("/")
-            def put(self, x: Annotated[int, BodyParam("k")], y: Annotated[int, BodyParam("k")]) -> None: ...
+            def put(
+                self,
+                x: Annotated[int, BodyParam("k")],
+                y: Annotated[int, BodyParam("k")],
+            ) -> None: ...
 
 
 def test_an_embedded_body_has_no_media_type():
@@ -262,7 +284,9 @@ def test_an_embedded_body_has_no_media_type():
 
         class Api(Client):
             @POST("/")
-            def put(self, x: Annotated[int, JsonBody(embed=True, content_type="a/b+json")]) -> None: ...
+            def put(
+                self, x: Annotated[int, JsonBody(embed=True, content_type="a/b+json")]
+            ) -> None: ...
 
 
 def test_an_empty_none_on_with_a_stream():
@@ -301,7 +325,9 @@ def test_read_request_knows_headers_by_their_whole_name():
         server.settimeout(2)
         client.sendall(b"GET / HTTP/1.1\r\nX-Content-Length: 5\r\n\r\n")
         assert read_request(server).endswith(b"\r\n\r\n")
-        client.sendall(b"POST / HTTP/1.1\r\nX-Content-Length: 9\r\nContent-Length: 2\r\n\r\nab")
+        client.sendall(
+            b"POST / HTTP/1.1\r\nX-Content-Length: 9\r\nContent-Length: 2\r\n\r\nab"
+        )
         assert read_request(server).endswith(b"\r\n\r\nab")
 
 
@@ -325,7 +351,10 @@ def test_a_link_in_the_folder_is_not_followed(make, tmp_path):  # noqa: F811
 def test_flow_yaml(tmp_path):
     pytest.importorskip("yaml")
     path = tmp_path / "api.yaml"
-    path.write_text("{openapi: 3.0.0, info: {title: T}, paths: {/x: {get: {responses: {'200': {description: ok}}}}}}")
+    path.write_text(
+        "{openapi: 3.0.0, info: {title: T}, "
+        "paths: {/x: {get: {responses: {'200': {description: ok}}}}}}"
+    )
     assert generate(path).endpoints == 1
 
 
@@ -339,12 +368,36 @@ def test_one_login_with_two_keys_is_not_two_logins(make):  # noqa: F811
 
 
 def test_notes_on_what_the_client_cannot_do(make):  # noqa: F811
-    place = {"name": "id", "in": "path", "required": True, "style": "label", "schema": INT}
+    place = {
+        "name": "id",
+        "in": "path",
+        "required": True,
+        "style": "label",
+        "schema": INT,
+    }
     data = {**obj(["x"], x=STR), "additionalProperties": True}
-    make(spec({"/x/{id}": {"post": {"parameters": [place], "requestBody": body(data), "responses": ok()}}}))
-    assert notes(make, "path parameter in a special style, now plain") == ["POST /x/{id} id"]
-    assert notes(make, "optional body, which its fields make necessary") == ["POST /x/{id}"]
-    assert notes(make, "keys that the model does not name, left out") == ["POST /x/{id}"]
+    make(
+        spec(
+            {
+                "/x/{id}": {
+                    "post": {
+                        "parameters": [place],
+                        "requestBody": body(data),
+                        "responses": ok(),
+                    }
+                }
+            }
+        )
+    )
+    assert notes(make, "path parameter in a special style, now plain") == [
+        "POST /x/{id} id"
+    ]
+    assert notes(make, "optional body, which its fields make necessary") == [
+        "POST /x/{id}"
+    ]
+    assert notes(make, "keys that the model does not name, left out") == [
+        "POST /x/{id}"
+    ]
 
 
 def test_parts_that_repeat_are_worked_out_once(make):  # noqa: F811
@@ -356,7 +409,9 @@ def test_parts_that_repeat_are_worked_out_once(make):  # noqa: F811
 
 
 def test_properties_next_to_a_reference(make):  # noqa: F811
-    result_of(make, ref("B"), {"A": obj(a=INT), "B": {**ref("A"), "properties": {"b": STR}}})
+    result_of(
+        make, ref("B"), {"A": obj(a=INT), "B": {**ref("A"), "properties": {"b": STR}}}
+    )
     assert list(fields(make, "B")) == ["a", "b"]
 
 
@@ -383,7 +438,11 @@ def test_a_later_part_can_describe_the_values(make):  # noqa: F811
 
 
 def test_every_pattern_counts(make):  # noqa: F811
-    schema = {"type": "object", "patternProperties": {"^s": STR, "^n": INT}, "additionalProperties": False}
+    schema = {
+        "type": "object",
+        "patternProperties": {"^s": STR, "^n": INT},
+        "additionalProperties": False,
+    }
     api = result_of(make, schema)
     assert signature(make, "get").endswith("-> Dict[str, Union[int, str]]")
     make.mock.on("GET", "/x", json={"s": "a", "n": 1})
@@ -439,7 +498,9 @@ def test_typeddict_that_inherits_from_a_generic_one():
 def test_typeddict_key_that_may_be_declared_again():
     # Python has the same annotations for both, but their types are not the same.
     # Type checkers accept this one, because the type of the base was Any.
-    with pytest.raises(TypeError, match=r"Narrow\.value may come from Box or be declared again"):
+    with pytest.raises(
+        TypeError, match=r"Narrow\.value may come from Box or be declared again"
+    ):
         Converter().check(Narrow[int])
     Converter().check(Narrow[Any])
 
@@ -463,7 +524,9 @@ def test_names_that_differ_only_with_the_converter():
         converter = Converter(field_name=camel_case)
 
         @POST("/")
-        def put(self, photo_url: Body[str], other: Annotated[str, BodyParam("photo_url")]) -> None: ...
+        def put(
+            self, photo_url: Body[str], other: Annotated[str, BodyParam("photo_url")]
+        ) -> None: ...
 
     mock = MockTransport()
     mock.on("POST", "/", status=204)
@@ -476,7 +539,9 @@ def test_names_that_differ_only_with_the_converter():
             converter = Converter(field_name=camel_case)
 
             @POST("/")
-            def put(self, photo_url: Body[str], other: Annotated[str, BodyParam("photoUrl")]) -> None: ...
+            def put(
+                self, photo_url: Body[str], other: Annotated[str, BodyParam("photoUrl")]
+            ) -> None: ...
 
 
 def test_alternatives_allow_the_values_of_each(make):  # noqa: F811
@@ -530,19 +595,32 @@ def test_an_alternative_that_takes_any_text(make):  # noqa: F811
     parts = [obj(kind={**STR, "enum": ["b"]}), obj(kind=STR)]
     for order in (parts, parts[::-1]):
         sent(make, ref("M"), {"M": {**obj(id=STR), "anyOf": order}})
-        assert fields(make, "M")["kind"].startswith(("str", "Optional[str]", "Union[str"))
+        assert fields(make, "M")["kind"].startswith(
+            ("str", "Optional[str]", "Union[str")
+        )
 
 
 def test_nested_alternatives_of_a_form(make):  # noqa: F811
     schemas = {"L0": obj(a=STR)}
     for level in range(1, 41):
         schemas[f"L{level}"] = {"oneOf": [ref(f"L{level - 1}")] * 2}
-    form = {"operationId": "put", "requestBody": body(ref("L40"), "multipart/form-data"), "responses": ok()}
+    form = {
+        "operationId": "put",
+        "requestBody": body(ref("L40"), "multipart/form-data"),
+        "responses": ok(),
+    }
     make(spec({"/x": {"post": form}}, schemas))
     assert "a:" in signature(make, "put")
 
 
 def test_a_pattern_that_allows_anything(make):  # noqa: F811
     patterns = {"^x-": True, "^n": INT, "^no": False}
-    result_of(make, {"type": "object", "patternProperties": patterns, "additionalProperties": False})
+    result_of(
+        make,
+        {
+            "type": "object",
+            "patternProperties": patterns,
+            "additionalProperties": False,
+        },
+    )
     assert signature(make, "get").endswith("-> Dict[str, Any]")

@@ -64,7 +64,9 @@ class Gone(HTTPError):
 
 class Store(Client):
     base_url = "https://api.example/v2"
-    converter = Converter(field_name=lambda n: n.split("_")[0] + "Urls" if "_" in n else n)
+    converter = Converter(
+        field_name=lambda n: n.split("_")[0] + "Urls" if "_" in n else n
+    )
     errors = {"https://api.example/gone": Gone}
     pets = service(Pets)
 
@@ -183,7 +185,9 @@ def test_a_paginated_example_gives_one_page_and_never_loops():
 
         @GET(
             "/items",
-            pagination=CursorPages("after", next="data[-1].id", more="has_more", items="data"),
+            pagination=CursorPages(
+                "after", next="data[-1].id", more="has_more", items="data"
+            ),
             examples={200: page},
         )
         def items(self) -> Paginated[Item]: ...
@@ -295,9 +299,7 @@ def test_check_examples():
     class Fine(Store):
         bad = service(Bad)
 
-    skipped = check_examples(
-        Fine, {"GET /bad": {200: {**REX}, 404: {"code": 1}}}
-    )
+    skipped = check_examples(Fine, {"GET /bad": {200: {**REX}, 404: {"code": 1}}})
     assert skipped == [
         "GET /bad/raw 200: the result is not read from JSON",
         "GET /bad/text 200: the example is not JSON",

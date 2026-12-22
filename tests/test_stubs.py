@@ -12,33 +12,73 @@ from wirecall._stubs import body_mode
 
 
 def dots(self): ...
-def empty(self): pass
+def empty(self):
+    pass
+
+
 def doc(self):
     """Doc."""
+
+
 def doc_dots(self):
     """Doc."""
     ...
+
+
 def doc_nie(self):
     """Doc."""
     raise NotImplementedError
-def nie(self): raise NotImplementedError
-def nothing(self): return None
+
+
+def nie(self):
+    raise NotImplementedError
+
+
+def nothing(self):
+    return None
+
+
 def defaults(self, a=1, *, b="x"): ...
 
 
-def five(self): return 5
-def text(self): return "abc"
-def true(self): return True
-def other_error(self): raise ValueError
-def message(self): raise NotImplementedError("later")
-def calls(self): self.run()
-def super_call(self): return super().get()
+def five(self):
+    return 5
+
+
+def text(self):
+    return "abc"
+
+
+def true(self):
+    return True
+
+
+def other_error(self):
+    raise ValueError
+
+
+def message(self):
+    raise NotImplementedError("later")
+
+
+def calls(self):
+    self.run()
+
+
+def super_call(self):
+    return super().get()
+
+
 def branch(self):
     if self.x:
         return 1
+
+
 def doc_five(self):
     """Doc."""
     return 5
+
+
 def doc_text(self):
     """Doc."""
     return "Doc."
@@ -50,25 +90,58 @@ def generator(self):
 
 async def async_generator(self):
     yield 1
+
+
 async def async_dots(self): ...
 async def async_doc(self):
     """Doc."""
+
+
 async def async_doc_dots(self):
     """Doc."""
     ...
+
+
 async def async_doc_nie(self):
     """Doc."""
     raise NotImplementedError
-async def async_nie(self): raise NotImplementedError
+
+
+async def async_nie(self):
+    raise NotImplementedError
+
+
 async def async_defaults(self, a=1, *, b="x"): ...
-async def async_five(self): return 5
-async def async_calls(self): await self.run()
+async def async_five(self):
+    return 5
 
 
-ASYNC_STUBS = [async_dots, async_doc, async_doc_dots, async_doc_nie, async_nie, async_defaults]
+async def async_calls(self):
+    await self.run()
+
+
+ASYNC_STUBS = [
+    async_dots,
+    async_doc,
+    async_doc_dots,
+    async_doc_nie,
+    async_nie,
+    async_defaults,
+]
 ASYNC_BODIES = [async_five, async_calls, async_generator]
 STUBS = [dots, empty, doc, doc_dots, doc_nie, nie, nothing, defaults, *ASYNC_STUBS]
-BODIES = [five, text, true, other_error, message, calls, super_call, branch, doc_five, doc_text]
+BODIES = [
+    five,
+    text,
+    true,
+    other_error,
+    message,
+    calls,
+    super_call,
+    branch,
+    doc_five,
+    doc_text,
+]
 
 
 @pytest.mark.parametrize("function", STUBS, ids=lambda f: f.__name__)
@@ -106,6 +179,8 @@ def test_optimized_python(flag):
         "sys.exit(' '.join(bad) or 0)\n"
     )
     result = subprocess.run(
-        [sys.executable, flag, "-c", code, os.path.dirname(__file__)], capture_output=True, text=True
+        [sys.executable, flag, "-c", code, os.path.dirname(__file__)],
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 0, result.stderr

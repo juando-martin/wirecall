@@ -50,7 +50,9 @@ def test_run_rejects_a_real_wait():
 
 
 def test_sync_client_works_inside_an_event_loop():
-    mock = MockTransport().on("GET", "/number", [MockResponse(503), MockResponse(json=5)])
+    mock = MockTransport().on(
+        "GET", "/number", [MockResponse(503), MockResponse(json=5)]
+    )
     api = Api("http://api.test", transport=mock, retry=Retry(attempts=2))
 
     async def main():

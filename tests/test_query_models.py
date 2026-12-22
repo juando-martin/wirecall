@@ -59,7 +59,9 @@ def test_a_secret_field_is_hidden(caplog):
 
 def test_names_follow_the_converter():
     class Camel(Api):
-        converter = Converter(field_name=lambda n: n.split("_")[0] + "Size" if "_" in n else n)
+        converter = Converter(
+            field_name=lambda n: n.split("_")[0] + "Size" if "_" in n else n
+        )
 
     assert url(Camel().pets, Filters()) == "pageSize=20"
 

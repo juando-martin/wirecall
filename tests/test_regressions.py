@@ -74,7 +74,9 @@ from wirecall.pydantic import PydanticConverter
 from wirecall.testing import MockResponse, MockTransport, ScriptServer
 
 BASE = "https://api.example.com"
-BOTH = pytest.mark.parametrize("converter", [Converter(), PydanticConverter()], ids=["builtin", "pydantic"])
+BOTH = pytest.mark.parametrize(
+    "converter", [Converter(), PydanticConverter()], ids=["builtin", "pydantic"]
+)
 
 
 def read(converter, text, tp):
@@ -97,7 +99,12 @@ def test_query_key_stays_hidden_after_a_redirect(mock, caplog):
     with pytest.raises(ServerError) as caught:
         Plain(BASE, transport=mock, auth=ApiKeyAuth("appid", "S3CRET", "query")).get()
     assert "S3CRET" not in caplog.text + str(caught.value) + repr(caught.value.response)
-    mock.on("GET", "/b", status=302, headers={"Location": "http://api.example.com/c?appid=S3CRET"})
+    mock.on(
+        "GET",
+        "/b",
+        status=302,
+        headers={"Location": "http://api.example.com/c?appid=S3CRET"},
+    )
     with pytest.raises(RedirectError) as blocked:
         Plain(BASE, transport=mock, auth=ApiKeyAuth("appid", "S3CRET", "query")).get()
     assert "S3CRET" not in str(blocked.value) + caplog.text
@@ -114,7 +121,12 @@ def test_query_key_stays_hidden_in_a_followed_link(mock, caplog):
 
 def test_international_host_gets_credentials(mock):
     mock.on("GET", "/a", json={})
-    Plain("https://münchen.example", transport=mock, auth=BearerAuth("t"), headers={"X-Tenant": "1"}).get()
+    Plain(
+        "https://münchen.example",
+        transport=mock,
+        auth=BearerAuth("t"),
+        headers={"X-Tenant": "1"},
+    ).get()
     sent = mock.requests[0].headers
     assert sent["Authorization"] == "Bearer t" and sent["X-Tenant"] == "1"
 
@@ -132,9 +144,16 @@ def test_international_origin_may_receive_a_body(mock):
 
 def test_explicit_headers_survive_a_redirect_on_the_same_foreign_host(mock):
     mock.on("GET", "https://o.example/a", status=301, headers={"Location": "/b"})
-    mock.on("GET", "https://o.example/b", status=302, headers={"Location": "https://third.example/c"})
+    mock.on(
+        "GET",
+        "https://o.example/b",
+        status=302,
+        headers={"Location": "https://third.example/c"},
+    )
     mock.on("GET", "https://third.example/c", json={})
-    Plain(BASE, transport=mock).request("GET", "https://o.example/a", headers={"X-Key": "k"})
+    Plain(BASE, transport=mock).request(
+        "GET", "https://o.example/a", headers={"X-Key": "k"}
+    )
     assert [r.headers.get("X-Key") for r in mock.requests] == ["k", "k", None]
 
 
@@ -152,15 +171,22 @@ class Slow(Client):
     def stream(self) -> Stream[bytes]: ...
 
 
-@pytest.mark.parametrize("name, status", [("none", 200), ("headers_only", 200), ("stream", 500)])
+@pytest.mark.parametrize(
+    "name, status", [("none", 200), ("headers_only", 200), ("stream", 500)]
+)
 def test_deadline_covers_bodies_that_are_not_handed_over(name, status):
     done = threading.Event()
 
     def stalls(connection):
-        connection.sendall(b"HTTP/1.1 %d Any\r\nContent-Length: 100\r\n\r\nhalf" % status)
+        connection.sendall(
+            b"HTTP/1.1 %d Any\r\nContent-Length: 100\r\n\r\nhalf" % status
+        )
         done.wait(4)
 
-    with ScriptServer(stalls) as server, Slow(server.url, deadline=0.3, timeout=(2, 3)) as api:
+    with (
+        ScriptServer(stalls) as server,
+        Slow(server.url, deadline=0.3, timeout=(2, 3)) as api,
+    ):
         started = time.monotonic()
         try:
             getattr(api, name)()
@@ -193,7 +219,9 @@ def test_arguments_of_request_win_over_with_options(mock):
 # -- broken responses ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("failure", [TransportError("cut off"), DecodeError("bad gzip", Response(200))])
+@pytest.mark.parametrize(
+    "failure", [TransportError("cut off"), DecodeError("bad gzip", Response(200))]
+)
 def test_status_survives_a_broken_error_body(mock, clock, failure):
     class Api(Client):
         @GET("/a")
@@ -213,13 +241,17 @@ def test_status_survives_a_broken_error_body(mock, clock, failure):
             call()
         assert len(mock.requests) == 1
     assert api.maybe() is None
-    mock.on("GET", "/a", [MockResponse(503, content=[failure]), MockResponse(json={"a": 1})])
+    mock.on(
+        "GET", "/a", [MockResponse(503, content=[failure]), MockResponse(json={"a": 1})]
+    )
     assert api.get().a == 1
 
 
 def test_broken_body_of_a_redirect_does_not_matter(mock):
     broken = [DecodeError("bad gzip", Response(200))]
-    mock.on("GET", "/a", status=302, headers={"Location": "/b"}, content=broken).on("GET", "/b", json={"a": 1})
+    mock.on("GET", "/a", status=302, headers={"Location": "/b"}, content=broken).on(
+        "GET", "/b", json={"a": 1}
+    )
     assert Plain(BASE, transport=mock).get().a == 1
 
 
@@ -242,7 +274,12 @@ def test_impossible_charsets_mean_utf8(mock, charset):
         @GET("/a")
         def file(self) -> TextStream: ...
 
-    mock.on("GET", "/a", content="ñ".encode(), headers={"Content-Type": f"text/plain; charset={charset}"})
+    mock.on(
+        "GET",
+        "/a",
+        content="ñ".encode(),
+        headers={"Content-Type": f"text/plain; charset={charset}"},
+    )
     api = Api(BASE, transport=mock)
     assert api.text() == "ñ"
     with api.file() as file:
@@ -262,11 +299,16 @@ class Bodies(Client):
     @POST("/f")
     def form(self, name: Form[str]) -> None: ...
 
-    @POST("/f", headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"})
+    @POST(
+        "/f",
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
+    )
     def form_with_header(self, name: Form[str]) -> None: ...
 
     @POST("/f")
-    def csv(self, data: Annotated[bytes, BodyParam(content_type="text/csv")]) -> None: ...
+    def csv(
+        self, data: Annotated[bytes, BodyParam(content_type="text/csv")]
+    ) -> None: ...
 
     @POST("/f")
     def own(self, data: Body[bytes], content_type: Header[str]) -> None: ...
@@ -276,7 +318,9 @@ class Bodies(Client):
 
 
 def test_media_type_follows_the_body(mock):
-    api = Bodies(BASE, transport=mock, headers={"content-type": "application/vnd.api+json"})
+    api = Bodies(
+        BASE, transport=mock, headers={"content-type": "application/vnd.api+json"}
+    )
 
     def sent(method, *args):
         return build_request(method, *args).headers["Content-Type"]
@@ -296,16 +340,25 @@ def test_query_is_added_before_a_fragment(mock):
     api = Plain(BASE, transport=mock)
     for path in ("/j#frag", "/j?b=2#frag", "/j?", f"{BASE}/j#a?b"):
         api.request("GET", path, query={"a": 1})
-    assert [r.url.removeprefix(BASE) for r in mock.requests] == ["/j?a=1", "/j?b=2&a=1", "/j?a=1", "/j?a=1"]
+    assert [r.url.removeprefix(BASE) for r in mock.requests] == [
+        "/j?a=1",
+        "/j?b=2&a=1",
+        "/j?a=1",
+        "/j?a=1",
+    ]
 
 
 def test_marker_for_a_placeholder_of_the_enclosing_service():
     class Repos(Service, path="/repos"):
         @GET("/{repo}")
-        def get(self, user: Annotated[str, PathParam(multi=True)], repo: str) -> None: ...
+        def get(
+            self, user: Annotated[str, PathParam(multi=True)], repo: str
+        ) -> None: ...
 
         @GET("/{repo}/owner")
-        def renamed(self, owner: Annotated[str, PathParam("user")], repo: str) -> None: ...
+        def renamed(
+            self, owner: Annotated[str, PathParam("user")], repo: str
+        ) -> None: ...
 
     class User(Service, path="/users/{user}"):
         repos = service(Repos)
@@ -314,8 +367,13 @@ def test_marker_for_a_placeholder_of_the_enclosing_service():
         user = service(User)
 
     api = Api(BASE)
-    assert build_request(api.user.repos.get, "a/b", "r").url == f"{BASE}/users/a/b/repos/r"
-    assert build_request(api.user.repos.renamed, "me", "r").url == f"{BASE}/users/me/repos/r/owner"
+    assert (
+        build_request(api.user.repos.get, "a/b", "r").url == f"{BASE}/users/a/b/repos/r"
+    )
+    assert (
+        build_request(api.user.repos.renamed, "me", "r").url
+        == f"{BASE}/users/me/repos/r/owner"
+    )
     api.close()
     with pytest.raises(TypeError, match="no placeholder {user}"):
 
@@ -325,7 +383,15 @@ def test_marker_for_a_placeholder_of_the_enclosing_service():
 
 @pytest.mark.parametrize(
     "name, key",
-    [("_id", "_id"), ("__a_b", "__aB"), ("photo_urls", "photoUrls"), ("id_", "id"), ("a__b", "aB"), ("x_1", "x1"), ("_", "_")],
+    [
+        ("_id", "_id"),
+        ("__a_b", "__aB"),
+        ("photo_urls", "photoUrls"),
+        ("id_", "id"),
+        ("a__b", "aB"),
+        ("x_1", "x1"),
+        ("_", "_"),
+    ],
 )
 def test_camel_case(name, key):
     assert camel_case(name) == key
@@ -348,7 +414,10 @@ def test_optional_keys_with_postponed_annotations():
     converter = Converter()
     converter.check(Derived)
     assert converter.structure({"id": 1}, Base) == {"id": 1}
-    assert converter.structure({"id": 1, "kind": "k"}, Derived) == {"id": 1, "kind": "k"}
+    assert converter.structure({"id": 1, "kind": "k"}, Derived) == {
+        "id": 1,
+        "kind": "k",
+    }
     for data, key in (({"nick": "x"}, "id"), ({"id": 1}, "kind")):
         with pytest.raises(ValueError, match=f"{key}: missing"):
             converter.structure(data, Derived if "id" in data else Base)
@@ -371,7 +440,10 @@ class Strict(pydantic.BaseModel):
 
 @BOTH
 def test_strict_pydantic_model(converter):
-    text = '{"when": "2026-01-01T00:00:00Z", "day": "2026-01-02", "color": "red", "pair": [1, 2], "price": 12345678901234567.8910, "ratio": 0.5}'
+    text = (
+        '{"when": "2026-01-01T00:00:00Z", "day": "2026-01-02", "color": "red", '
+        '"pair": [1, 2], "price": 12345678901234567.8910, "ratio": 0.5}'
+    )
     value = read(converter, text, Strict)
     assert value.when.year == 2026 and value.color is Color.RED and value.pair == (1, 2)
     assert value.price == Decimal("12345678901234567.8910") and value.ratio == 0.5
@@ -419,10 +491,17 @@ def test_pydantic_decimals_keep_their_digits(converter):
     ).replace("L", LONG)
     value, exact = read(converter, text, Money), Decimal(LONG)
     assert (value.d, value.maybe, value.rows[0]["k"].price) == (exact,) * 3
-    assert value.pair == ("a", exact) and value.root.root == [exact] and value.typed == {"d": exact}
+    assert (
+        value.pair == ("a", exact)
+        and value.root.root == [exact]
+        and value.typed == {"d": exact}
+    )
     assert value.either == 1.5 and value.free == [1.5] and type(value.free[0]) is float
     assert read(converter, f'{{"d": {BIG}}}', Money).d == Decimal(BIG)
-    assert read(converter, f'{{"item": {{"unitPrice": {LONG}}}}}', Box[Inner]).item.price == exact
+    assert (
+        read(converter, f'{{"item": {{"unitPrice": {LONG}}}}}', Box[Inner]).item.price
+        == exact
+    )
     assert read(converter, f'[{{"d": {LONG}}}]', List[Money])[0].d == exact
 
 
@@ -452,7 +531,9 @@ def test_model_derived_from_a_filled_in_generic():
     for tp in (AmountPage, Keyed[Amount]):
         converter.check(tp)
         value = read(converter, f'{{"items": [{{"value": {LONG}}}]}}', tp)
-        assert value.items == [Amount(Decimal(LONG))] and type(value).__name__ in str(tp)
+        assert value.items == [Amount(Decimal(LONG))] and type(value).__name__ in str(
+            tp
+        )
 
 
 class Patch(pydantic.BaseModel):
@@ -469,11 +550,15 @@ class Wrapper(pydantic.BaseModel):
 def test_unset_pydantic_fields_are_left_out(converter):
     assert "status" not in converter.unstructure(Patch())
     assert converter.unstructure(Patch(status=None))["status"] is None
-    assert converter.unstructure(Patch(status=UNSET, name="x"), partial=True) == {"name": "x"}
+    assert converter.unstructure(Patch(status=UNSET, name="x"), partial=True) == {
+        "name": "x"
+    }
     nested = Wrapper(patches=[Patch(), Patch(status="s")], by_name={"k": Patch()})
     for partial in (False, True):
         assert "UNSET" not in json.dumps(converter.unstructure(nested, partial=partial))
-        assert "UNSET" not in json.dumps(converter.unstructure([nested], partial=partial))
+        assert "UNSET" not in json.dumps(
+            converter.unstructure([nested], partial=partial)
+        )
     assert converter.unstructure(nested)["patches"][1]["status"] == "s"
 
 
@@ -511,16 +596,25 @@ class VC(pydantic.BaseModel):
 
 
 class VD(pydantic.BaseModel):
-    pet_type: Literal["dog"] = pydantic.Field(validation_alias=pydantic.AliasChoices("petType", "type"))
+    pet_type: Literal["dog"] = pydantic.Field(
+        validation_alias=pydantic.AliasChoices("petType", "type")
+    )
 
 
 @pytest.mark.parametrize(
     "first, second, key, tags",
-    [(Cat, Dog, "kind", ("cat", "dog")), (RC, RD, "k", ("c", "d")), (VC, VD, "petType", ("cat", "dog"))],
+    [
+        (Cat, Dog, "kind", ("cat", "dog")),
+        (RC, RD, "k", ("c", "d")),
+        (VC, VD, "petType", ("cat", "dog")),
+    ],
 )
 def test_tagged_unions(first, second, key, tags):
     converter = Converter()
-    for tp in (Union[first, second], Annotated[Union[first, second], Discriminator(key)]):
+    for tp in (
+        Union[first, second],
+        Annotated[Union[first, second], Discriminator(key)],
+    ):
         converter.check(tp)
         values = [converter.structure({key: tag}, tp) for tag in tags]
         if first is RC:
@@ -642,7 +736,9 @@ def test_real_or_explicit_end_of_a_stream_is_not_an_error():
         with getattr(broken_streams(b"1\n", b"2\n"), name)() as closed:
             next(closed)
         assert list(closed) == []
-        with getattr(broken_streams(b"1\n", TransportError("cut off")), name)() as broken:
+        with getattr(
+            broken_streams(b"1\n", TransportError("cut off")), name
+        )() as broken:
             next(broken)
             with pytest.raises(TransportError):
                 next(broken)

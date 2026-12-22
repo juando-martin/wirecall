@@ -33,7 +33,10 @@ async def _stub(self): ...
 
 def _async_endpoint(declaration):
     """Write a stub again with ``async def``; streams have no such form yet."""
-    function, hints = declaration.function, typing.get_type_hints(declaration.function, include_extras=True)
+    function, hints = (
+        declaration.function,
+        typing.get_type_hints(declaration.function, include_extras=True),
+    )
     if inspect.isgeneratorfunction(function):
         return None
     result = hints.get("return")
@@ -67,7 +70,9 @@ def async_form(cls):
                 body[name] = value
         options = {"path": cls._path} if cls._path else {}
         base = async_form(cls.__mro__[1])
-        _classes[cls] = types.new_class(cls.__name__, (base,), options, lambda space: space.update(body))
+        _classes[cls] = types.new_class(
+            cls.__name__, (base,), options, lambda space: space.update(body)
+        )
     return _classes[cls]
 
 

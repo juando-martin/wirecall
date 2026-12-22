@@ -16,7 +16,9 @@ BLOCK = re.compile(
     r"^(?P<kind>\.\. setup|\.\. code-block:: python\n)\n(?P<code>(?:   .*\n|\n)+)", re.M
 )
 GUIDES = sorted(
-    path for path in (ROOT / "docs").glob("*.rst") if "code-block:: python" in path.read_text()
+    path
+    for path in (ROOT / "docs").glob("*.rst")
+    if "code-block:: python" in path.read_text()
 )
 
 
@@ -24,9 +26,14 @@ def blocks(path):
     """Return the code of a page, with blank lines so that tracebacks fit."""
     text = path.read_text()
     if path.suffix == ".md":
-        found = [(m.start(1), m[1]) for m in re.finditer(r"^```python\n(.*?)^```", text, re.M | re.S)]
+        found = [
+            (m.start(1), m[1])
+            for m in re.finditer(r"^```python\n(.*?)^```", text, re.M | re.S)
+        ]
     else:
-        found = [(m.start("code"), textwrap.dedent(m["code"])) for m in BLOCK.finditer(text)]
+        found = [
+            (m.start("code"), textwrap.dedent(m["code"])) for m in BLOCK.finditer(text)
+        ]
     return [(text[:start].count("\n"), code) for start, code in found]
 
 
@@ -51,7 +58,9 @@ def test_readme(monkeypatch, capsys):
     space = {"__name__": "readme"}
     for line, code in blocks(ROOT / "README.md"):
         exec(compile("\n" * line + code, "README.md", "exec", dont_inherit=True), space)
-    assert capsys.readouterr().out == "Pet(id=1, name='Rex', status=None)\n404 none\nMax\n"
+    assert (
+        capsys.readouterr().out == "Pet(id=1, name='Rex', status=None)\n404 none\nMax\n"
+    )
 
 
 def test_readme_links():

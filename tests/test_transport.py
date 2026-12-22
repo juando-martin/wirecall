@@ -102,7 +102,11 @@ def test_bytes_arrive_promptly_and_in_small_pieces():
         got_first.wait(3)
         chunked(conn, b"gh", b"")
 
-    with ScriptServer(handler) as server, Api(server.url) as api, api.chunks() as pieces:
+    with (
+        ScriptServer(handler) as server,
+        Api(server.url) as api,
+        api.chunks() as pieces,
+    ):
         assert next(pieces) == b"abcd"
         assert next(pieces) == b"ef"
         got_first.set()
@@ -125,7 +129,11 @@ def test_broken_chunked_body():
         conn.sendall(HEAD + b"Transfer-Encoding: chunked\r\n\r\n")
         chunked(conn, b"abc")
 
-    with ScriptServer(handler) as server, Api(server.url) as api, pytest.raises(TransportError):
+    with (
+        ScriptServer(handler) as server,
+        Api(server.url) as api,
+        pytest.raises(TransportError),
+    ):
         api.get()
 
 
@@ -138,7 +146,15 @@ def test_characters_are_not_split():
 def test_gzip_is_decoded_in_streams():
     def handler(conn):
         body = gzip.compress(b"one\ntwo\n" * 100)
-        conn.sendall(HEAD + b"Connection: close\r\nContent-Encoding: gzip\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        conn.sendall(
+            HEAD
+            + (
+                b"Connection: close\r\nContent-Encoding: gzip\r\n"
+                b"Content-Length: %d\r\n\r\n"
+            )
+            % len(body)
+            + body
+        )
 
     with ScriptServer(handler) as server, Api(server.url) as api:
         with api.tail() as lines:
@@ -150,21 +166,29 @@ def test_gzip_is_decoded_in_streams():
 
 
 def test_bad_gzip_is_a_decode_error():
-    with ScriptServer(reply(b"not gzip", headers=["Content-Encoding: gzip"])) as server, Api(server.url) as api:
+    with (
+        ScriptServer(reply(b"not gzip", headers=["Content-Encoding: gzip"])) as server,
+        Api(server.url) as api,
+    ):
         with pytest.raises(DecodeError):
             api.get()
 
 
 def test_text_file_keeps_endings():
     body = "uno\r\nd\ros\u2028x\n".encode("latin-1", "replace")
-    with ScriptServer(reply(body, headers=["Content-Type: text/plain; charset=latin-1"])) as server:
+    with ScriptServer(
+        reply(body, headers=["Content-Type: text/plain; charset=latin-1"])
+    ) as server:
         with Api(server.url) as api, api.text_file() as file:
             assert list(file) == ["uno\r\n", "d\ros?x\n"]
 
 
 def test_read_timeout():
     release = threading.Event()
-    with ScriptServer(lambda conn: release.wait(3)) as server, Api(server.url, timeout=0.1) as api:
+    with (
+        ScriptServer(lambda conn: release.wait(3)) as server,
+        Api(server.url, timeout=0.1) as api,
+    ):
         with pytest.raises(RequestTimeout) as caught:
             api.get()
         release.set()
@@ -193,7 +217,11 @@ def test_stream_outlives_the_deadline():
         go.wait(3)
         conn.sendall(b"two\n")
 
-    with ScriptServer(handler) as server, Api(server.url, deadline=0.3) as api, api.tail() as lines:
+    with (
+        ScriptServer(handler) as server,
+        Api(server.url, deadline=0.3) as api,
+        api.tail() as lines,
+    ):
         assert next(lines) == "one"
         threading.Timer(0.5, go.set).start()
         assert next(lines) == "two"
@@ -222,7 +250,11 @@ def test_multipart_has_a_length_and_starts_at_the_offset():
         api.send_file("a title", file)
         head, _, body = server.requests[0].partition(b"\r\n\r\n")
         assert b"Content-Length: %d" % len(body) in head
-        assert b"a title" in body and b"\r\n\r\ncontent\r\n" in body and b"skipped" not in body
+        assert (
+            b"a title" in body
+            and b"\r\n\r\ncontent\r\n" in body
+            and b"skipped" not in body
+        )
     assert not file.closed
 
 
@@ -235,7 +267,10 @@ def test_method_is_sent_as_written():
 def test_backend_logs_hold_no_secrets(caplog):
     caplog.set_level(logging.DEBUG)
     auth = ApiKeyAuth("api_key", "S3CRET", location="query")
-    with ScriptServer(reply(b"ok", headers=["Set-Cookie: sid=S3CRET"])) as server, Api(server.url, auth=auth) as api:
+    with (
+        ScriptServer(reply(b"ok", headers=["Set-Cookie: sid=S3CRET"])) as server,
+        Api(server.url, auth=auth) as api,
+    ):
         api.get()
         with api.tail() as lines:
             list(lines)
@@ -267,7 +302,9 @@ def test_pool_timeout_is_not_retried():
         hold.wait(3)
 
     with ScriptServer(handler) as server, HttpxTransport(limits=limits) as transport:
-        api = Api(server.url, transport=transport, timeout=(0.1, 2), retry=Retry(3, backoff=0))
+        api = Api(
+            server.url, transport=transport, timeout=(0.1, 2), retry=Retry(3, backoff=0)
+        )
         lines = api.tail()
         with pytest.raises(PoolTimeout, match="streams left open"):
             api.get()
@@ -306,7 +343,10 @@ def test_tls_and_client_certificate():
     with ScriptServer(reply(b"ok"), ssl_context=server_context) as server:
         with HttpxTransport(verify=complete) as transport:
             assert Api(server.url, transport=transport).get() == b"ok"
-        with HttpxTransport(verify=trusting) as transport, pytest.raises(TransportError):
+        with (
+            HttpxTransport(verify=trusting) as transport,
+            pytest.raises(TransportError),
+        ):
             Api(server.url, transport=transport).get()
         with Api(server.url) as api, pytest.raises(ConnectError):
             api.get()
@@ -328,7 +368,10 @@ def test_transport_returns_before_the_body():
 
 
 def test_own_httpx_client_stays_open():
-    with httpx2.Client(auth=("user", "pw"), trust_env=False) as client, ScriptServer(reply(b"ok")) as server:
+    with (
+        httpx2.Client(auth=("user", "pw"), trust_env=False) as client,
+        ScriptServer(reply(b"ok")) as server,
+    ):
         with HttpxTransport(client=client) as transport:
             Api(server.url, transport=transport).get()
         assert not client.is_closed

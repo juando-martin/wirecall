@@ -80,7 +80,7 @@ ignore = ["D105", "D107", "UP007", "UP006", "UP035", "UP045"]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["D", "E501", "B"]
+"tests/**" = ["D", "B"]
 "docs/conf.py" = ["D"]
 
 [tool.mypy]

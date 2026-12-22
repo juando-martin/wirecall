@@ -76,13 +76,18 @@ class Styles(Client):
     converter = Converter(field_name=camel_case)
 
     @GET("/x")
-    def deep(self, created: Annotated[Union[Range, int, None], QueryParam(style="deep")] = None) -> None: ...
+    def deep(
+        self,
+        created: Annotated[Union[Range, int, None], QueryParam(style="deep")] = None,
+    ) -> None: ...
 
     @GET("/x")
     def flat(self, filter_by: Annotated[Range, QueryParam(style="flat")]) -> None: ...
 
     @GET("/x")
-    def json(self, filter_by: Annotated[Dict[str, Any], QueryParam(style="json")]) -> None: ...
+    def json(
+        self, filter_by: Annotated[Dict[str, Any], QueryParam(style="json")]
+    ) -> None: ...
 
     @GET("/x")
     def joined(
@@ -104,13 +109,18 @@ class Styles(Client):
 def query(method, *args, **kwargs):
     from urllib.parse import parse_qsl, urlsplit
 
-    return parse_qsl(urlsplit(build_request(method, *args, **kwargs).url).query, keep_blank_values=True)
+    return parse_qsl(
+        urlsplit(build_request(method, *args, **kwargs).url).query,
+        keep_blank_values=True,
+    )
 
 
 def form(method, *args, **kwargs):
     from urllib.parse import parse_qsl
 
-    return parse_qsl(build_request(method, *args, **kwargs).content.decode(), keep_blank_values=True)
+    return parse_qsl(
+        build_request(method, *args, **kwargs).content.decode(), keep_blank_values=True
+    )
 
 
 def test_styles_of_nested_values():
@@ -121,7 +131,13 @@ def test_styles_of_nested_values():
     assert query(api.flat, Range(lt=3)) == [("lt", "3")]
     assert query(api.json, {"a": [1, None]}) == [("filterBy", '{"a":[1,null]}')]
     assert query(api.joined, [1, 2], [3, 4]) == [("a", "1|2"), ("b", "3 4")]
-    sent = form(api.form, [Item("p", ["a", "b"], Range(1)), Item("q", [])], {"k y": "v"}, Range(2), [1, 2])
+    sent = form(
+        api.form,
+        [Item("p", ["a", "b"], Range(1)), Item("q", [])],
+        {"k y": "v"},
+        Range(2),
+        [1, 2],
+    )
     assert sent == [
         ("items[0][price]", "p"),
         ("items[0][tags][]", "a"),
@@ -137,7 +153,9 @@ def test_styles_of_nested_values():
 def test_nested_null_and_secret():
     class Api(Client):
         @GET("/x")
-        def get(self, f: Annotated[Dict[str, Any], QueryParam(style="deep", secret=True)]) -> None: ...
+        def get(
+            self, f: Annotated[Dict[str, Any], QueryParam(style="deep", secret=True)]
+        ) -> None: ...
 
     request = build_request(Api(BASE).get, {"a": {"b": None, "c": True}, "d": 1.5})
     assert request.url.endswith("?f%5Ba%5D%5Bb%5D=&f%5Ba%5D%5Bc%5D=true&f%5Bd%5D=1.5")
@@ -149,6 +167,7 @@ def test_wrong_styles():
         QueryParam(style="other")
     with pytest.raises(ValueError, match="style must be"):
         FormParam(style="other")
+
     # A model without a style is sent flat, since 0.7.0.
     class Plain(Client):
         @GET("/x")
@@ -158,7 +177,9 @@ def test_wrong_styles():
 
     class Flat(Client):
         @GET("/x")
-        def get(self, f: Annotated[Dict[str, Any], QueryParam(style="flat")]) -> None: ...
+        def get(
+            self, f: Annotated[Dict[str, Any], QueryParam(style="flat")]
+        ) -> None: ...
 
     with pytest.raises(TypeError, match="nested"):
         build_request(Flat(BASE).get, {"a": {"b": 1}})
@@ -226,7 +247,9 @@ def test_open_literals_are_tags():
     with pytest.raises(ValueError):
         converter.structure({"kind": "cow"}, Union[Cat, Dog])
     assert converter.structure({"kind": "lion"}, Cat) == Cat("lion")
-    assert Converter(unions="best").structure({"kind": "cow"}, Union[Cat, Dog]) == Cat("cow")
+    assert Converter(unions="best").structure({"kind": "cow"}, Union[Cat, Dog]) == Cat(
+        "cow"
+    )
 
 
 # -- error bodies -------------------------------------------------------------
@@ -284,8 +307,12 @@ def test_typed_error_bodies(mock):
     error = failure(api.things.add, mock, 409, json={"owner": "Ana"})
     assert isinstance(error, Conflict) and error.body == Clash("Ana")
     # The most specific place decides, and there the most specific key.
-    assert failure(api.things.add, mock, 404, json={"code": 1, "id": 2}).body == Problem(1)
-    assert failure(api.things.all, mock, 404, json={"code": 1, "id": 2}).body == Simple(2)
+    assert failure(
+        api.things.add, mock, 404, json={"code": 1, "id": 2}
+    ).body == Problem(1)
+    assert failure(api.things.all, mock, 404, json={"code": 1, "id": 2}).body == Simple(
+        2
+    )
     assert failure(api.things.all, mock, 500, json={"code": 1}).body == Problem(1)
     # It never hides the error itself.
     assert failure(api.get, mock, 404, content=b"<html>").body is None
@@ -373,7 +400,9 @@ def test_credentials_do_not_follow_back_to_the_first_server(mock):
     assert "Authorization" not in mock.requests[-1].headers
 
 
-@pytest.mark.parametrize("url", ["/relative", "ftp://x.com", "https://u:p@x.com", "https://x.com/?a=1"])
+@pytest.mark.parametrize(
+    "url", ["/relative", "ftp://x.com", "https://u:p@x.com", "https://x.com/?a=1"]
+)
 def test_wrong_base_url_of_an_endpoint(url):
     with pytest.raises(TypeError, match="base_url"):
 
@@ -412,10 +441,16 @@ def test_several_credentials_with_a_refreshed_token(mock):
     tokens = iter(["old", "new"])
 
     def answer(request):
-        return MockResponse(200 if request.headers["Authorization"] == "Bearer new" else 401)
+        return MockResponse(
+            200 if request.headers["Authorization"] == "Bearer new" else 401
+        )
 
     mock.on("GET", "/x", answer)
-    Errors(BASE, transport=mock, auth=MultiAuth(ApiKeyAuth("X-Id", "i"), RefreshingAuth(lambda: next(tokens)))).get()
+    Errors(
+        BASE,
+        transport=mock,
+        auth=MultiAuth(ApiKeyAuth("X-Id", "i"), RefreshingAuth(lambda: next(tokens))),
+    ).get()
     assert len(mock.requests) == 2 and mock.requests[-1].headers["X-Id"] == "i"
 
 
@@ -425,7 +460,13 @@ def test_several_credentials_in_async_clients():
 
     tokens = iter(["old", "new"])
     twin = AsyncMockTransport()
-    twin.on("GET", "/x", lambda r: MockResponse(200 if r.headers["Authorization"] == "Bearer new" else 401))
+    twin.on(
+        "GET",
+        "/x",
+        lambda r: MockResponse(
+            200 if r.headers["Authorization"] == "Bearer new" else 401
+        ),
+    )
     auth = MultiAuth(RefreshingAuth(token), ApiKeyAuth("X-Id", "i"))
     asyncio.run(AsyncErrors(BASE, transport=twin, auth=auth).get())
     assert len(twin.requests) == 2 and twin.requests[-1].headers["X-Id"] == "i"
@@ -454,7 +495,9 @@ def test_several_credentials_with_copies(last, is_async):
     others = [ApiKeyAuth("X-Id", "i"), ApiKeyAuth("key", "q", location="query")]
     auth = MultiAuth(*others, Signing()) if last else MultiAuth(Signing(), *others)
     transport = AsyncMockTransport() if is_async else MockTransport()
-    transport.on("GET", "/x", lambda r: MockResponse(200 if r.headers["Sign"] == "2" else 401))
+    transport.on(
+        "GET", "/x", lambda r: MockResponse(200 if r.headers["Sign"] == "2" else 401)
+    )
     if is_async:
         asyncio.run(AsyncErrors(BASE, transport=transport, auth=auth).get())
     else:
@@ -502,7 +545,9 @@ class Refund:
 @pytest.mark.parametrize("unions", ["strict", "best"])
 def test_open_tags_are_only_a_hint(unions):
     read = Converter(unions=unions).structure
-    assert read({"amount": 5, "status": "closed"}, Union[Order, Refund]) == Refund(5, "closed")
+    assert read({"amount": 5, "status": "closed"}, Union[Order, Refund]) == Refund(
+        5, "closed"
+    )
     assert read({"number": 5, "status": "new"}, Union[Order, Refund]) == Order(5, "new")
     with pytest.raises(StructureError, match="number: missing"):
         read({"status": "open"}, Union[Order, Refund])
@@ -583,7 +628,9 @@ class Twig:
     name: str
 
 
-@pytest.mark.parametrize("options", [{}, {"unions": "best"}, {"unions": "best", "coerce": True}])
+@pytest.mark.parametrize(
+    "options", [{}, {"unions": "best"}, {"unions": "best", "coerce": True}]
+)
 def test_nested_unions_do_not_multiply_the_work(options):
     """Each level used to be read several times, for wrong and for misleading data."""
 
@@ -604,7 +651,10 @@ def test_nested_unions_do_not_multiply_the_work(options):
     with pytest.raises(StructureError):
         Counting(**options).structure(wrong, Union[Branch, Twig])
     # The kind suggests the other model at every level.
-    tree = Counting(**options).structure(nest({"kind": "twig", "nodes": [], "name": "n"}, kind="branch", name="n"), Union[Branch, Twig])
+    tree = Counting(**options).structure(
+        nest({"kind": "twig", "nodes": [], "name": "n"}, kind="branch", name="n"),
+        Union[Branch, Twig],
+    )
     for _ in range(40):
         assert type(tree) is Twig
         tree = tree.nodes[0]
@@ -620,10 +670,17 @@ class JsonTexts(Client):
     headers = {"Content-Type": "application/json"}
 
     @POST("/a")
-    def text(self, value: Annotated[str, JsonBody(content_type="application/vnd.x+json")]) -> None: ...
+    def text(
+        self, value: Annotated[str, JsonBody(content_type="application/vnd.x+json")]
+    ) -> None: ...
 
     @POST("/b")
-    def model(self, value: Annotated[Dict[str, int], BodyParam(content_type="application/vnd.x+json")]) -> None: ...
+    def model(
+        self,
+        value: Annotated[
+            Dict[str, int], BodyParam(content_type="application/vnd.x+json")
+        ],
+    ) -> None: ...
 
     @GET("/c")
     def blob(self) -> Blob: ...
@@ -682,13 +739,22 @@ class Forms(Client):
     headers = {"X-Key": "secret"}
 
     @POST("/a", multipart=True)
-    def text(self, *, name: Form[Optional[str]] = None, meta: Annotated[Any, FormParam(style="json", content_type="application/json")] = None) -> None: ...
+    def text(
+        self,
+        *,
+        name: Form[Optional[str]] = None,
+        meta: Annotated[
+            Any, FormParam(style="json", content_type="application/json")
+        ] = None,
+    ) -> None: ...
 
     @POST("/b", base_url="https://other.example.com", auth=None, headers={"X-Own": "1"})
     def other(self) -> None: ...
 
     @POST("/c")
-    def mixed(self, *, value: Annotated[Any, FormParam(style="mixed")] = None) -> None: ...
+    def mixed(
+        self, *, value: Annotated[Any, FormParam(style="mixed")] = None
+    ) -> None: ...
 
 
 def test_multipart_without_files():
@@ -728,7 +794,13 @@ def test_other_server_without_credentials():
 def test_upload_type(mock, tmp_path):
     class Files(Client):
         @POST("/x/{path}")
-        def put(self, path: Annotated[str, PathParam(multi=True)], *, file: File[Upload], more: File[Optional[List[Upload]]] = None) -> None: ...
+        def put(
+            self,
+            path: Annotated[str, PathParam(multi=True)],
+            *,
+            file: File[Upload],
+            more: File[Optional[List[Upload]]] = None,
+        ) -> None: ...
 
     mock.on("POST", "/x/a/b")
     path = tmp_path / "n.txt"

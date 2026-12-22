@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Juan Domingo Martín
-"""Three cases written as generators and as plain methods; see design/implemented/generators.md."""
+"""Three cases written as generators and as plain methods;
+see design/implemented/generators.md.
+"""
 
 from dataclasses import dataclass
 from typing import Dict, Generator
@@ -28,7 +30,9 @@ class Order:
 
 class WithGenerators(Client):
     @GET("/orders/export", deadline=60)
-    def export(self, *, request: Request = INJECTED) -> Generator[Request, Response, Order]:
+    def export(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Order]:
         response = yield request
         while response.status_code == 202:
             response.wait(default=1)
@@ -36,7 +40,9 @@ class WithGenerators(Client):
         return response.parse(Order)
 
     @GET("/inventory")
-    def inventory(self, *, request: Request = INJECTED) -> Generator[Request, Response, Dict[str, int]]:
+    def inventory(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Dict[str, int]]:
         try:
             return (yield request).parse(Dict[str, int])
         except (TransportError, HTTPError):
@@ -44,7 +50,9 @@ class WithGenerators(Client):
             return (yield request).parse(Dict[str, int])
 
     @GET("/order/1")
-    def traced(self, *, request: Request = INJECTED) -> Generator[Request, Response, Order]:
+    def traced(
+        self, *, request: Request = INJECTED
+    ) -> Generator[Request, Response, Order]:
         request.headers["X-Trace-Id"] = "t1"
         return (yield request).parse(Order)
 
@@ -85,13 +93,19 @@ both = pytest.mark.parametrize("cls", [WithGenerators, WithPlainMethods])
 
 @both
 def test_polling(cls, mock, clock):
-    mock.on("GET", "/orders/export", [MockResponse(202), MockResponse(202), MockResponse(json={"id": 1})])
+    mock.on(
+        "GET",
+        "/orders/export",
+        [MockResponse(202), MockResponse(202), MockResponse(json={"id": 1})],
+    )
     assert cls("http://api", transport=mock).export() == Order(1)
 
 
 @both
 def test_fallback(cls, mock):
-    mock.on("GET", "/inventory", status=503).on("GET", "/inventory/cached", json={"sold": 1})
+    mock.on("GET", "/inventory", status=503).on(
+        "GET", "/inventory/cached", json={"sold": 1}
+    )
     assert cls("http://api", transport=mock).inventory() == {"sold": 1}
 
 

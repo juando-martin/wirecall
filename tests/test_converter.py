@@ -88,7 +88,11 @@ class Page(Generic[T]):
         (1.5, float, 1.5),
         (True, bool, True),
         ("2026-12-19", dt.date, dt.date(2026, 12, 19)),
-        ("2026-12-19T10:00:00Z", dt.datetime, dt.datetime(2026, 12, 19, 10, tzinfo=dt.UTC)),
+        (
+            "2026-12-19T10:00:00Z",
+            dt.datetime,
+            dt.datetime(2026, 12, 19, 10, tzinfo=dt.UTC),
+        ),
         ("10:30:00", dt.time, dt.time(10, 30)),
         ("1.10", D, D("1.10")),
         (str(uuid.UUID(int=5)), uuid.UUID, uuid.UUID(int=5)),
@@ -129,7 +133,11 @@ def test_reads(data, tp, value):
         ({}, List[int], "expected array, got object"),
         ([1], Tuple[int, int], "expected 2 items, got 1"),
         ("x", Literal["a"], "expected one of 'a', got str"),
-        ({"id": 1, "tags": [{"id": 1}, {"id": "x"}]}, Pet, r"\.tags\[1\]\.id: expected int"),
+        (
+            {"id": 1, "tags": [{"id": 1}, {"id": "x"}]},
+            Pet,
+            r"\.tags\[1\]\.id: expected int",
+        ),
         ({}, Pet, r"\.id: missing"),
         ({"a": "x"}, Dict[str, int], r"\['a'\]: expected int"),
         ("nope", dt.date, "expected date"),
@@ -179,10 +187,16 @@ def test_unknown_keys():
 def test_names_and_none():
     pet = Pet(1, ["u"], [Tag(2)], limit=None)
     assert send(pet, field_name=camel_case) == {
-        "id": 1, "photoUrls": ["u"], "tags": [{"id": 2}], "petKind": "dog", "limit": None,
+        "id": 1,
+        "photoUrls": ["u"],
+        "tags": [{"id": 2}],
+        "petKind": "dog",
+        "limit": None,
     }
     assert send(Tag(1), omit_none=False) == {"id": 1, "name": None}
-    assert read({"id": 1, "photoUrls": ["u"], "petKind": "cat"}, Pet, field_name=camel_case) == Pet(1, ["u"], kind="cat")
+    assert read(
+        {"id": 1, "photoUrls": ["u"], "petKind": "cat"}, Pet, field_name=camel_case
+    ) == Pet(1, ["u"], kind="cat")
 
 
 def test_required_nullable_field_round_trips():
@@ -206,8 +220,12 @@ def test_unset():
 
 
 def test_dicts_are_kept_as_they_are():
-    assert send({"a_b": None, 5: dt.date(2026, 1, 1), "t": Tag(1)}, field_name=camel_case) == {
-        "a_b": None, "5": "2026-01-01", "t": {"id": 1},
+    assert send(
+        {"a_b": None, 5: dt.date(2026, 1, 1), "t": Tag(1)}, field_name=camel_case
+    ) == {
+        "a_b": None,
+        "5": "2026-01-01",
+        "t": {"id": 1},
     }
 
 
@@ -282,7 +300,13 @@ def test_classes_that_cannot_be_converted():
         def __init__(self, id: int, needed: int) -> None: ...
 
     Point = namedtuple("Point", "x")
-    for cls, message in [(Nothing, "no annotated fields"), (Mismatch, "'id'"), (Extra, "'needed'"), (Point, "NamedTuple"), (T, "not filled in")]:
+    for cls, message in [
+        (Nothing, "no annotated fields"),
+        (Mismatch, "'id'"),
+        (Extra, "'needed'"),
+        (Point, "NamedTuple"),
+        (T, "not filled in"),
+    ]:
         with pytest.raises(TypeError, match=message):
             Converter().check(cls)
     with pytest.raises(TypeError, match="no annotated fields"):
@@ -334,7 +358,9 @@ def test_hooks():
     assert converter.to_param(Tag(7)) == "7"
     with pytest.raises(StructureError, match=r"\[0\]: ValueError"):
         converter.structure(["x"], List[Tag])
-    converter.register_subclass_resolver(Animal, lambda data: {"cat": Cat, "dog": Dog}[data["kind"]])
+    converter.register_subclass_resolver(
+        Animal, lambda data: {"cat": Cat, "dog": Dog}[data["kind"]]
+    )
     converter.check(Animal)
     assert converter.structure({"kind": "cat"}, Animal) == Cat("cat")
     with pytest.raises(StructureError):
@@ -343,9 +369,13 @@ def test_hooks():
 
 def test_unions_of_models():
     assert read({"kind": "dog", "name": "Rex"}, Union[Cat, Dog]) == Dog("dog", "Rex")
-    assert read({"kind": "dog"}, Annotated[Union[Cat, Dog], Discriminator("kind")]) == Dog("dog")
+    assert read(
+        {"kind": "dog"}, Annotated[Union[Cat, Dog], Discriminator("kind")]
+    ) == Dog("dog")
     assert read({"b": 1}, Union[ByKeysA, ByKeysB]) == ByKeysB(1)
-    assert read(None, Optional[Annotated[Union[Cat, Dog], Discriminator("kind")]]) is None
+    assert (
+        read(None, Optional[Annotated[Union[Cat, Dog], Discriminator("kind")]]) is None
+    )
     with pytest.raises(StructureError, match="no model for 'cow'"):
         read({"kind": "cow"}, Annotated[Union[Cat, Dog], Discriminator("kind")])
     with pytest.raises(StructureError, match=r"\.lives"):
@@ -371,7 +401,9 @@ def test_ambiguous_unions(tp, message):
     with pytest.raises(TypeError, match=message):
         Converter().check(tp)
     with pytest.raises(TypeError, match="Holder.value"):
-        Converter().check(dataclass(type("Holder", (), {"__annotations__": {"value": tp}})))
+        Converter().check(
+            dataclass(type("Holder", (), {"__annotations__": {"value": tp}}))
+        )
     if "no Literal" not in message:
         Converter().check_send(tp)
 
@@ -401,7 +433,12 @@ def test_pydantic():
     model = read({"id": 1, "theName": "Rex"}, Model)
     assert model.the_name == "Rex"
     model = Model(id=1, limit=None, inner=[Inner(), Inner(x=1)])
-    assert send(model) == {"id": 1, "theName": "n", "limit": None, "inner": [{}, {"x": 1}]}
+    assert send(model) == {
+        "id": 1,
+        "theName": "n",
+        "limit": None,
+        "inner": [{}, {"x": 1}],
+    }
     assert send(Model(id=1, owner=None), partial=True) == {"id": 1, "owner": None}
     assert send({"m": Inner(x=2)}) == {"m": {"x": 2}}
     with pytest.raises(StructureError, match=r"\.inner\[0\]\.x"):
@@ -422,7 +459,9 @@ class Node:
 def test_models_are_checked_once(monkeypatch):
     converter, checked = Converter(), []
     original = Converter._model
-    monkeypatch.setattr(Converter, "_model", lambda self, tp: checked.append(tp) or original(self, tp))
+    monkeypatch.setattr(
+        Converter, "_model", lambda self, tp: checked.append(tp) or original(self, tp)
+    )
     converter.check(Node)
     first = len(checked)
     converter.check(List[Node])
