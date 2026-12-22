@@ -48,7 +48,11 @@ $ wirecall export shop.client:PetStore -o openapi.json [--check] [--title T] [--
 - **Methods without a place in OpenAPI**, such as `PROPFIND`, are left out with a note.
 - **Two endpoints with one method and one path**, where the names of placeholders do not count: the
   first stays, and the other is left out with a note. If only their results differ, and in the media
-  type, the responses are joined.
+  type, the responses are joined. The requests may then differ in one fixed value of the query or
+  the body, such as `stream` in many AI APIs: both values are described, two booleans as `boolean`,
+  for which the generator makes two methods again if one answers with events. OpenAPI cannot say which value gives which answer.
+  Endpoints are not joined if only one of them has a body in its answer, or if one status and media
+  type has two schemas.
 
 ## Parameters
 

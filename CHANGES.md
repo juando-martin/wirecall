@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- `wirecall export` describes two endpoints as one operation if they differ only in one fixed value,
+  such as `stream`, and in the media type of the answer. Before, it left the second one out.
+
 ## 0.7.0 (2026-12-22)
 
 **Before you upgrade:** these raise a `TypeError` when the client class is created, though 0.6.0

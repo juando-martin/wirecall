@@ -844,27 +844,25 @@ class _Exporter:
             item[method.lower()] = operation
 
     def _join(self, first: Json, second: Json, where: str) -> None:
-        """Add the media types of a second endpoint with the same request."""
+        """Add the media types of a second endpoint with the same request.
+
+        The requests may differ in one fixed value, such as ``stream``.
+        """
         described = {"operationId", "tags", "summary", "description", "responses"}
 
         def request(operation: Json) -> Json:
             return {k: v for k, v in operation.items() if k not in described}
 
-        ours, theirs = first["responses"], second["responses"]
-        apart = all(
-            not ours[status].get("content", {}).keys()
-            & answer.get("content", {}).keys()
-            or ours[status] == answer
-            for status, answer in theirs.items()
-            if status in ours
-        )
-        if request(first) != request(second) or not apart or ours == theirs:
+        either = _either(request(first), request(second))
+        answers = _both_answers(first["responses"], second["responses"])
+        if (
+            either is None
+            or answers is None
+            or (either == request(first) and answers == first["responses"])
+        ):
             self.note(f"left out, because {first['operationId']} has {where} already")
             return
-        for status, answer in theirs.items():
-            mine = ours.setdefault(status, answer)
-            if "content" in answer:
-                mine.setdefault("content", {}).update(answer["content"])
+        first.update(either, responses=answers)
         self.note(f"described together with {first['operationId']}")
 
     # -- parameters -----------------------------------------------------------
@@ -1375,6 +1373,123 @@ def _without(tp: Any, *kinds: Any) -> Any:
         return tp
     rest = [m for m in members(tp) if strip(m) not in (None, *kinds)]
     return typing.Union[tuple(rest)] if rest else tp
+
+
+def _spread(answers: Json, others: Json) -> Json:
+    """Repeat what a range of statuses says for the exact statuses of others.
+
+    An exact status hides the range, so both have to be described with the same ones.
+    """
+    found: Json = copy.deepcopy(answers)
+    for status in others:
+        wide = answers.get(f"{status[0]}XX")
+        if wide is None and status[0] in "345":
+            wide = answers.get("default")
+        if status in found or wide is None:
+            continue
+        found[status] = {**copy.deepcopy(wide), "description": _phrase(status)}
+        if status in ("204", "205"):  # these never have a body
+            found[status].pop("content", None)
+    exact = any(status[0] == "2" and status not in ("204", "205") for status in others)
+    if "2XX" not in others and exact:
+        found.pop("2XX", None)  # the exact ones are what is known
+    return found
+
+
+def _both_answers(first: Json, second: Json) -> Optional[Json]:
+    """Describe the answers of two endpoints together, unless they contradict."""
+    found, more = _spread(first, second), _spread(second, first)
+    for status, answer in more.items():
+        if status not in found:
+            found[status] = answer
+            continue
+        mine = found[status]
+        if ("content" in mine) != ("content" in answer):
+            return None  # OpenAPI cannot say that there may be no body
+        for media, content in answer.get("content", {}).items():
+            known = mine["content"].setdefault(media, content)
+            if known.get("schema") != content.get("schema"):
+                return None
+            if "examples" in content:
+                known.setdefault("examples", content["examples"])
+    return dict(sorted(found.items()))
+
+
+def _values_in(request: Json) -> dict[tuple[Any, ...], Any]:
+    """Return the schemas of the parameters and of the keys of a body, by place."""
+    found: dict[tuple[Any, ...], Any] = {}
+    for index, parameter in enumerate(request.get("parameters", ())):
+        if "schema" in parameter:
+            found["parameters", index, "schema"] = parameter["schema"]
+    for media, content in request.get("requestBody", {}).get("content", {}).items():
+        schema = content.get("schema")
+        fields = schema.get("properties") if isinstance(schema, dict) else None
+        if isinstance(fields, dict):
+            place = ("requestBody", "content", media, "schema", "properties")
+            found.update({(*place, key): value for key, value in fields.items()})
+    return found
+
+
+def _either(first: Json, second: Json) -> Optional[Json]:
+    """Describe two requests as one, if at most one fixed value is different."""
+    if first == second:
+        return first
+    ours, theirs = _values_in(first), _values_in(second)
+    places = [place for place in ours if ours[place] != theirs.get(place)]
+    if len(places) != 1 or places[0] not in theirs:
+        return None
+    (place,) = places
+    schema = _either_value(ours[place], theirs[place], place[0] == "parameters")
+    if schema is None:
+        return None
+    made = []
+    for request in (first, second):
+        node = request = copy.deepcopy(request)
+        for key in place[:-1]:
+            node = node[key]
+        node[place[-1]] = schema
+        made.append(request)
+    return made[0] if made[0] == made[1] else None
+
+
+def _either_value(first: Any, second: Any, text: bool) -> Optional[Json]:
+    """Return a schema for the values of two schemas that list theirs.
+
+    Args:
+        first: A schema.
+        second: Another one.
+        text: Whether the values are sent as text, so that ``true`` is a boolean.
+    """
+    values: list[Any] = []
+    others = []
+    for schema in (first, second):
+        if not isinstance(schema, dict):
+            return None
+        rest = {k: v for k, v in schema.items() if k not in ("const", "enum")}
+        if "const" in schema:
+            found = [schema["const"]]
+        elif "enum" in schema:
+            found = schema["enum"]
+        elif schema.get("type") == "boolean":
+            found = ["false", "true"] if text else [False, True]
+        else:
+            return None
+        if text or all(isinstance(value, bool) for value in found):
+            found = [{"false": False, "true": True}.get(str(v), v) for v in found]
+        # In Python, but not in JSON, true is equal to 1.
+        known = [(type(value), value) for value in values]
+        values += [value for value in found if (type(value), value) not in known]
+        others.append(rest)
+    if all(isinstance(value, bool) for value in values):
+        for rest in others:
+            rest.pop("type", None)
+        if others[0] != others[1]:
+            return None
+        only = {"const": values[0]} if len(values) == 1 else {}
+        return {"type": "boolean", **only, **others[0]}
+    if text:
+        values = [str(v).lower() if isinstance(v, bool) else v for v in values]
+    return {**others[0], "enum": values} if others[0] == others[1] else None
 
 
 def _joined(style: str) -> Json:

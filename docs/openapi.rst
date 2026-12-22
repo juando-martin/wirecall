@@ -327,5 +327,8 @@ The definition says only what the client knows, and the command lists what it le
   ``PriceInput``, only if it is written differently from how it is read.
 - **Not described:** the bodies of XML, streams and pages, the answers behind generators, and methods
   that OpenAPI does not have, such as ``PROPFIND``.
+- **Two endpoints with one method and path** are described as one if they send the same and answer with
+  different media types. They may differ in one fixed value, such as ``stream``. Otherwise the second one is
+  left out, with a note.
 - **Fixed headers** are left out, because they can hold keys; the notes give their names. The same goes for fixed
   values with names such as ``api_key`` or ``token``. Other fixed values, docstrings and examples are included, so look at them before you publish the file.

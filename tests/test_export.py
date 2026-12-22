@@ -892,6 +892,142 @@ def test_two_endpoints_for_one_request():
     ]
 
 
+def test_endpoints_that_differ_in_a_fixed_value(tmp_path):
+    class Api(Client):
+        @POST("/chat", json={"stream": False})
+        def chat(self, name: Body[str], to: Body[str]) -> Pet: ...
+
+        @POST("/chat", json={"stream": True})
+        def chat_stream(self, name: Body[str], to: Body[str]) -> Stream[Event[Pet]]: ...
+
+        @GET("/chat", query={"stream": "false"})
+        def read(self) -> Pet: ...
+
+        @GET("/chat", query={"stream": "true"})
+        def read_stream(self) -> Stream[Event[Pet]]: ...
+
+    definition, notes = exported(Api)
+    item = definition["paths"]["/chat"]
+    schema = item["post"]["requestBody"]["content"]["application/json"]["schema"]
+    assert schema["properties"]["stream"] == {"type": "boolean"}
+    assert "stream" in schema["required"]
+    assert by_name(item["get"])["stream"]["schema"] == {"type": "boolean"}
+    for operation in item.values():
+        assert list(operation["responses"]["2XX"]["content"]) == [
+            "application/json",
+            "text/event-stream",
+        ]
+    assert [note for note in notes if "described together" in note] == [
+        "chat_stream: described together with chat",
+        "read_stream: described together with read",
+    ]
+    # The generator makes the four methods again.
+    (tmp_path / "api.json").write_text(json.dumps(definition), "utf-8")
+    assert generate(tmp_path / "api.json", tmp_path / "made").endpoints == 4
+
+
+def test_fixed_values_that_are_not_booleans():
+    class Api(Client):
+        @GET("/", query={"as": "json"})
+        def one(self) -> Pet: ...
+
+        @GET("/", query={"as": "lines"})
+        def two(self) -> Stream[Pet]: ...
+
+        @GET("/", query={"as": "true"})
+        def three(self) -> bytes: ...
+
+        @GET("/", query={"as": "again"})
+        def same_answer(self) -> Point: ...
+
+        @GET("/", query={"as": "json", "more": "1"})
+        def another_key(self) -> str: ...
+
+    operation, notes = only(Api)
+    schema = by_name(operation)["as"]["schema"]
+    assert schema == {"type": "string", "enum": ["json", "lines", "true"]}
+    assert len(operation["responses"]["2XX"]["content"]) == 3
+    assert [note for note in notes if "left out" in note] == [
+        "same_answer: left out, because one has GET / already",
+        "another_key: left out, because one has GET / already",
+    ]
+
+
+def test_joined_answers_with_an_exact_status():
+    class Api(Client):
+        @GET("/", query={"as": "a"}, examples={200: {"name": "Rex"}})
+        def one(self) -> Pet: ...
+
+        @GET("/", query={"as": "b"})
+        def two(self) -> Stream[Event[Pet]]: ...
+
+        @GET("/", query={"as": "c"})
+        def another_model(self) -> Point: ...
+
+        @GET("/", query={"as": "d"})
+        def same_model(self) -> Pet: ...
+
+    operation, notes = only(Api)
+    assert by_name(operation)["as"]["schema"]["enum"] == ["a", "b", "d"]
+    assert list(operation["responses"]) == ["200"]
+    content = operation["responses"]["200"]["content"]
+    assert list(content) == ["application/json", "text/event-stream"]
+    assert content["application/json"]["examples"]
+    assert "another_model: left out, because one has GET / already" in notes
+
+    class Turned(Client):
+        @GET("/", query={"as": "b"})
+        def two(self) -> Stream[Event[Pet]]: ...
+
+        @GET("/", query={"as": "a"}, examples={200: {"name": "Rex"}})
+        def one(self) -> Pet: ...
+
+    answers = only(Turned)[0]["responses"]
+    assert list(answers) == ["200"] and len(answers["200"]["content"]) == 2
+
+
+def test_an_answer_without_a_body_is_not_joined_with_one():
+    class Api(Client):
+        @POST("/", json={"wait": False})
+        def start(self) -> None: ...
+
+        @POST("/", json={"wait": True})
+        def run(self) -> Pet: ...
+
+    operation, notes = only(Api)
+    assert "content" not in operation["responses"]["2XX"]
+    assert notes == ["run: left out, because start has POST / already"]
+
+
+def test_one_fixed_boolean_written_in_two_ways():
+    class Api(Client):
+        @POST("/")
+        def one(self, to: Body[str], stream: Body[Literal[True]]) -> Stream[Pet]: ...
+
+        @POST("/", json={"stream": True})
+        def two(
+            self, to: Annotated[str, BodyParam(embed=True)]
+        ) -> Stream[Event[Pet]]: ...
+
+    operation, _ = only(Api)
+    assert len(operation["responses"]["2XX"]["content"]) == 2
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert schema["properties"]["stream"] == {"type": "boolean", "const": True}
+
+
+def test_two_differences_are_not_joined():
+    class Api(Client):
+        @POST("/", json={"a": 1, "b": 1})
+        def one(self) -> Pet: ...
+
+        @POST("/", json={"a": 2, "b": 2})
+        def two(self) -> Stream[Pet]: ...
+
+    operation, notes = only(Api)
+    assert list(operation["responses"]["2XX"]["content"]) == ["application/json"]
+    assert "two: left out, because one has POST / already" in notes
+
+
 def test_async_clients():
     class Api(AsyncClient):
         @GET("/a")
