@@ -12,7 +12,7 @@ Decorators, markers, options, models and converters are the same:
    from typing import Optional
 
    from wirecall import GET, POST, AsyncClient, AsyncService, service
-   from wirecall.testing import AsyncMockTransport
+   from wirecall.testing import AsyncMockTransport, MockResponse
 
    @dataclass
    class Pet:
@@ -49,12 +49,53 @@ What is different
 -----------------
 
 - **No generators.** For an endpoint that needs several requests, write a plain
-  ``async def`` method without a decorator, and call other endpoints from it.
+  ``async def`` method without a decorator, and call other endpoints from it, or send one
+  request several times; see below.
 - **Streams** are opened with ``async with``; see below.
 - **The response of an error** is a `wirecall.BaseResponse`, whose body has been read.
 - **Token functions** can be async; see below.
 - **One event loop.** Tasks can share a client, but it cannot be kept between two calls
   of ``asyncio.run()``.
+
+Logic around a request
+----------------------
+
+To look at a response before its status is checked, to change a request, or to send it again,
+declare a private endpoint. `wirecall.build_request` makes its request, and ``send()`` of the
+client sends it. Here the server says in which region an account lives:
+
+.. code-block:: python
+
+   from wirecall import build_request
+
+   class AsyncAccounts(AsyncClient):
+       @GET("/accounts/{account_id}", deadline=60)
+       async def _account(self, account_id: int) -> Pet: ...
+
+       async def account(self, account_id: int) -> Pet:
+           request = build_request(self._account, account_id)
+           response = await self.send(request, stream=False)
+           if response.status_code == 421:
+               request.headers["X-Region"] = response.headers["X-Region"]
+               response = await self.send(request, stream=False)
+           return response.parse(Pet)
+
+   mock.on("GET", "/accounts/1", [
+       MockResponse(421, headers={"X-Region": "eu"}),
+       MockResponse(json={"id": 1, "name": "Eva"}),
+   ])
+   api = AsyncAccounts("https://api.example.com", transport=mock)
+   assert asyncio.run(api.account(1)).name == "Eva"
+   assert mock.requests[-1].headers["X-Region"] == "eu"
+
+- In a service, use ``self.client.send()``.
+- The deadline starts in ``build_request()`` and covers all the sends.
+- ``parse()`` checks the status and reads the body. ``parse(..., check=False)`` reads an error
+  body too, but only its first MiB. For larger ones, let the private endpoint return
+  `wirecall.AsyncResponse`, with ``raise_for_status=False``.
+- Retries follow the method that is sent. If you change a ``GET`` to a ``POST``, it is not
+  repeated.
+- To wait until a job is done, `wirecall.async_wait_until` is shorter.
 
 Streams
 -------

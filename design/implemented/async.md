@@ -2,7 +2,7 @@
 
 `AsyncClient` and `AsyncService` mirror `Client` and `Service`. Decorators, markers, options,
 models and converters are the same, and so is the code for retries, redirects, authentication
-and deadlines. An endpoint that sends several requests is an [idea for later](../proposed/async-call.md).
+and deadlines. For several requests in one call, see [Logic around a request](#logic-around-a-request).
 
 ```python
 class AsyncPets(AsyncService, path="/pet"):
@@ -53,6 +53,39 @@ is known about a response until `async with` is entered, so some sync forms have
 
 An async generator cannot return a value, and a plain generator could not `await` anything.
 That is why async clients have no generator endpoints.
+
+## Logic around a request
+
+A plain `async def` method can do what a generator does, with a private endpoint and two public
+functions:
+
+```python
+@GET("/report/{report_id}", deadline=300)
+async def _report(self, report_id: int) -> Report: ...
+
+async def report(self, report_id: int) -> Report:
+    request = build_request(self._report, report_id)
+    response = await self.client.send(request, stream=False)
+    while response.status_code == 202:
+        await response.wait(default=1)
+        response = await self.client.send(request, stream=False)
+    return response.parse(Report)
+```
+
+- The deadline starts in `build_request()` and covers every send of that request and the waits.
+  It does not interrupt other code of the method.
+- `send()` returns the response whatever its status; `parse()` checks it. The body has been read
+  and the connection is free by then.
+- An error body is read up to 1 MiB, as in a generator, and `parse(..., check=False)` does not
+  tell that it was cut. A private endpoint that returns `AsyncResponse` with
+  `raise_for_status=False` gives it whole.
+- `none_on` has no effect, because the method reads the response itself.
+
+An object `call`, injected into the body of an `async def` endpoint, was designed and dropped on
+Dec 22, 2026. It would save the private endpoint, and nothing else that this pattern lacks. In
+return it needed rules for overlapping sends, for cancellation and for most options, and type
+checkers would show callers a parameter that is not theirs. It can still be added without
+breaking anything.
 
 ## Structure
 

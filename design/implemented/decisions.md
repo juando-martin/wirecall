@@ -61,6 +61,7 @@
 | Async API | `AsyncClient` next to `Client`, with the same method names; no module `wirecall.aio` | Names that say what they are, and only `await` differs |
 | Sync endpoints when async arrived | Unchanged, generators included | Existing clients keep working |
 | Sharing code between sync and async | One `async` core, which sync clients run without an event loop | Each rule exists once. Generated sync code (`unasync`) needs a build step, and a core of generators loses the types |
+| Logic in async endpoints | A plain method with `build_request()` and `send()`; no injected object | It already shares the deadline; see [Async clients](async.md#logic-around-a-request) |
 | Async streams | A plain `def`, opened with `async with` | `async def` would need `async with await`, and the garbage collector cannot clean up async objects reliably |
 | `HTTPError.response` | Annotated as `BaseResponse` | Type checkers would otherwise accept `error.response.wait()` without `await` |
 | Wait for a free connection in async clients | `pool_timeout` of 60 s | Many calls at once are normal there |

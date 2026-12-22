@@ -18,8 +18,9 @@ sync clients.
 
 Keep generator mode as designed.
 
-- Polling is clearly better with it, and the shared deadline is something that a
-  plain method cannot have at all.
+- Polling is clearly better with it. A plain method that calls endpoints has no
+  shared deadline. One that sends the request of `build_request()` again does, as
+  [async clients](async.md#logic-around-a-request) do, but it needs a second method.
 - The same holds for what the test suite also covers: deciding on a redirect,
   and reading an error body as another type.
 - `response.parse()` passes mypy and pyright in strict mode. Only

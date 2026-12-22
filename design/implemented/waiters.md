@@ -123,7 +123,7 @@ that a call got no answer. Here every call was answered.
 | --- | --- |
 | Wait for an object of any endpoint | `wait_until()` |
 | An endpoint of your own that answers 202 until it is ready | A [generator](bodies.md#generator-full-control-over-request-and-response), in sync clients |
-| The same in async clients | [Async endpoints with logic](../proposed/async-call.md), later |
+| The same in async clients | A plain method with [`build_request()` and `send()`](async.md#logic-around-a-request) |
 | A method that callers find on the service | A plain method that calls `wait_until()` |
 
 About 60 operations in ten public definitions declare a 202. Often only the status tells that the

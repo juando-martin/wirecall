@@ -56,7 +56,6 @@ This is how version 0.6.0 works, and why.
 | --- | --- |
 | [Roadmap](design/proposed/roadmap.md) | Everything that may come, in order |
 | [Problem details, middleware and query models](design/proposed/problems-middleware-queries.md) | Designed for 0.7.0, under review |
-| [Async endpoints with logic](design/proposed/async-call.md) | Designed, not tried, not reviewed |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is
 deleted.
