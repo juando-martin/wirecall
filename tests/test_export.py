@@ -520,7 +520,8 @@ def test_simple_schemas(tp, wanted):
         Optional[Literal["a"]],
         Union[int, str],
     ):
-        tp, wanted = List[tp], {"type": "array", "items": wanted}
+        # Not List[tp]: typing may return an equal one with another order.
+        tp, wanted = list[tp], {"type": "array", "items": wanted}
     assert schema_of(tp)[0] == wanted
 
 
