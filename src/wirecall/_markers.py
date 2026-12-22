@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import collections.abc as cabc
+import dataclasses
 import io
 import re
 import secrets
@@ -577,6 +578,30 @@ def _field_value(value: Any, field: QueryField) -> Any:
     return getattr(value, field.attribute, None)
 
 
+def _is_default(value: Any, field: QueryField, given: Any) -> bool:
+    """Tell whether a field of a model has its default value."""
+    cls = type(value)
+    default: Any = UNSET
+    if dataclasses.is_dataclass(cls):
+        for item in dataclasses.fields(cls):
+            if item.name == field.attribute:
+                if item.default_factory is not dataclasses.MISSING:
+                    default = item.default_factory()
+                elif item.default is not dataclasses.MISSING:
+                    default = item.default
+    elif hasattr(cls, "__attrs_attrs__"):
+        for item in cls.__attrs_attrs__:
+            if item.name == field.attribute:
+                factory = getattr(item.default, "factory", None)
+                if factory is None:
+                    default = item.default
+                elif not item.default.takes_self:
+                    default = factory()
+    elif (info := getattr(cls, "model_fields", {}).get(field.attribute)) is not None:
+        default = info.get_default(call_default_factory=True)
+    return default is not UNSET and bool(given == default)
+
+
 def _has_own_hook(converter: ConverterProtocol, cls: Any) -> bool:
     """Tell whether the converter writes a class with a hook of the author."""
     hooks = getattr(converter, "_unstructure_hooks", None)
@@ -588,9 +613,18 @@ def _has_own_hook(converter: ConverterProtocol, cls: Any) -> bool:
 
 
 def _styled(
-    request: RequestBuilder, name: str, value: Any, style: str
+    request: RequestBuilder,
+    name: str,
+    value: Any,
+    style: str,
+    nulls: bool = True,
+    written: Optional[set[str]] = None,
 ) -> list[tuple[str, str]]:
-    """Return the names and texts that a value gives in a style."""
+    """Return the names and texts that a value gives in a style.
+
+    A null in a flat object is an empty text, or nothing without ``nulls``. The keys
+    of the object go into ``written``, also those that send nothing.
+    """
     if style not in _NESTED:
         texts = _texts(request, value)
         if texts and style in _JOINERS:
@@ -615,7 +649,11 @@ def _styled(
             f"be an object"
         )
     pairs = []
+    if written is not None:
+        written.update(data)
     for key, item in data.items():
+        if item is None and not nulls:
+            continue
         for one in item if isinstance(item, list) else [item]:
             if isinstance(one, (dict, list)):
                 raise TypeError(
@@ -778,7 +816,8 @@ class QueryParam(ParamMarker):
             if fields:
                 self._apply_fields(request, name, value, fields)
                 return
-        for key, text in _styled(request, name, value, style):
+        nulls = not is_query_model(request.param.type)
+        for key, text in _styled(request, name, value, style, nulls):
             request.add_query(key, text, secret=self.secret)
 
     def _apply_fields(
@@ -789,10 +828,18 @@ class QueryParam(ParamMarker):
         fields: dict[str, QueryField],
     ) -> None:
         """Send a flat model whose fields carry markers."""
-        pairs = _styled(request, name, value, "flat")
-        seen = {key for key, _ in pairs}
+        written: set[str] = set()
+        pairs = _styled(request, name, value, "flat", False, written)
+        model = _model_of(request.param.type)
+        known = {key for _, key, _ in _raw_fields(model, request.converter)}
         for marked in fields.values():
-            if marked.key not in seen and not _is_empty(_field_value(value, marked)):
+            if marked.key in written:
+                continue
+            given = _field_value(value, marked)
+            # Some converters leave out what is the default. A key that no field
+            # has may be the field under another name.
+            left_out = written <= known and _is_default(value, marked, given)
+            if not _is_empty(given) and not left_out:
                 # The converter wrote the field under another key: its marker,
                 # maybe secret=True, would be lost.
                 raise TypeError(

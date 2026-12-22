@@ -1,7 +1,7 @@
 # Middleware
 
 Dec 21, 2026 · implemented for 0.7.0; designed in
-[problems-middleware-queries.md](../proposed/problems-middleware-queries.md#middleware)
+[problems-middleware-queries.md](problems-middleware-queries.md#middleware)
 
 Tracing, metrics and extra headers used to need an override of `Client.send()`, written once for
 sync clients and once for async ones, or a transport wrapper, which sees only the last step and

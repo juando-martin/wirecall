@@ -147,8 +147,7 @@ What to expect
 - ``error.body`` has the model that the definition gives for an error; see :doc:`sending`.
 - The docstring of the client shows how to pass the credentials.
 
-The command lists everything that it could not express, such as callbacks, parameters in
-cookies, XML, and an optional body that cannot be left out because it has required fields. Add ``--verbose`` to see every place.
+The command lists everything that it could not express, such as parameters in cookies, XML, and an optional body that cannot be left out because it has required fields. Add ``--verbose`` to see every place.
 
 Lists in pages
 --------------
@@ -322,7 +321,7 @@ plain data:
 The definition says only what the client knows, and the command lists what it leaves out:
 
 - **The success status** is ``2XX``, unless the endpoint has ``examples`` for certain ones.
-- **Error answers** come from ``error_models`` and ``none_on``.
+- **Error answers** come from ``error_models``, ``none_on`` and ``examples``.
 - **Schemas** follow the default `Converter`. A class with a hook needs one in ``schemas=``, and with
   another converter the schemas stay open. A class has two schemas, such as ``Price`` and
   ``PriceInput``, only if it is written differently from how it is read.

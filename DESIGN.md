@@ -23,7 +23,7 @@ Clients can be synchronous or asynchronous. `wirecall generate` writes readable 
 
 ## Implemented
 
-This is how version 0.6.0 works, and why.
+This is how version 0.7.0 works, and why.
 
 | Document | What it covers |
 | --- | --- |
@@ -51,6 +51,8 @@ This is how version 0.6.0 works, and why.
 | [Typing and IDE support](design/implemented/typing.md) | How type checkers see endpoints |
 | [Testing](design/implemented/testing.md) | Tools for authors, and how the library is tested |
 | [Documentation](design/implemented/documentation.md) | Docstrings and the generated pages |
+| [Problem details, middleware and query models](design/implemented/problems-middleware-queries.md) | The design of the three as it was reviewed, with what was rejected |
+| [Example responses and bound service paths](design/implemented/examples-and-bound-paths.md) | The same for these two |
 | [Decisions and milestones](design/implemented/decisions.md) | Each decision with its reason, and the steps of version 1 |
 
 ## Proposed
@@ -58,7 +60,6 @@ This is how version 0.6.0 works, and why.
 | Document | Status |
 | --- | --- |
 | [Roadmap](design/proposed/roadmap.md) | Everything that may come, in order |
-| [Problem details, middleware and query models](design/proposed/problems-middleware-queries.md) | Designed for 0.7.0, under review |
 
 When a proposal is implemented, its text moves to the documents above, and the proposal is
 deleted.

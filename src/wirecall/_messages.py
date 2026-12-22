@@ -843,9 +843,10 @@ class _Release:
         """Put the error of the close in the log, if nobody has taken it."""
         if (error := self.take_error()) is not None:
             _logger.warning(
-                "%s: releasing the connection failed: %r",
+                # Its text may hold the URL with its secrets.
+                "%s: releasing the connection failed (%s)",
                 self.response.describe(),
-                error,
+                type(error).__name__,
             )
 
 
@@ -935,12 +936,16 @@ class AsyncResponse(BaseResponse):
         if raw_error is not None:
             if error is not None:
                 _logger.warning(
-                    "%s: releasing the connection failed: %r", self.describe(), error
+                    "%s: releasing the connection failed (%s)",
+                    self.describe(),
+                    type(error).__name__,
                 )
             if being_cancelled and isinstance(raw_error, Exception):
                 # An error must not take the place of the cancellation.
                 _logger.warning(
-                    "%s: closing the body failed: %r", self.describe(), raw_error
+                    "%s: closing the body failed (%s)",
+                    self.describe(),
+                    type(raw_error).__name__,
                 )
                 return
             raise raw_error

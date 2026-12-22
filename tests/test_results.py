@@ -30,7 +30,10 @@ from wirecall import (
     ResponseTooLarge,
     Stream,
     TextStream,
+    TokenError,
     TransportError,
+    WaitTimeout,
+    WirecallError,
     WithResponse,
 )
 from wirecall.testing import MockResponse
@@ -425,3 +428,45 @@ def test_partial_error():
     for wrong in ({"table": [1, 2]}, "abc"):
         with pytest.raises(TypeError, match="an item for each part"):
             PartialError(None, wrong)
+
+
+class OwnError(WirecallError):
+    """An exception of a user, with a constructor of its own."""
+
+    def __init__(self, *, code: int) -> None:
+        super().__init__(f"code {code}")
+        self.code = code
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        WaitTimeout("late", last={"a": 1}, calls=3, seconds=2.5),
+        TokenError("no", error="invalid_grant", description="gone"),
+        DecodeError("bad"),
+        OwnError(code=5),
+    ],
+)
+def test_errors_can_be_copied_and_pickled(error):
+    error.add_note("a note")
+    for same in (copy.copy(error), pickle.loads(pickle.dumps(error))):
+        assert type(same) is type(error) and str(same) == str(error)
+        assert vars(same) == vars(error)
+
+
+def test_an_error_with_a_response_can_be_copied():
+    error = HTTPError(Response(404, content=b"no"))
+    assert copy.copy(error).response is error.response
+    assert str(copy.copy(error)) == str(error)
+
+
+def test_errors_that_lead_back_to_themselves_or_have_another_base():
+    error = OwnError(code=5)
+    error.job = {"error": error}
+    for same in (copy.deepcopy(error), pickle.loads(pickle.dumps(error))):
+        assert same.job["error"] is same and same.code == 5
+
+    class FileError(WirecallError, OSError): ...
+
+    same = copy.copy(FileError(2, "nope", "f.txt"))
+    assert same.filename == "f.txt" and "f.txt" in str(same)

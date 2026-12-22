@@ -299,7 +299,7 @@ def decode(
         data = converter.load_json(body, tp)
     except (ValueError, RecursionError) as error:
         # A body nested deeper than Python can follow is not usable JSON either.
-        if not plain_text:
+        if not plain_text or isinstance(error, RecursionError):
             raise DecodeError(
                 f"{prefix}the body is not JSON: {error}", response
             ) from error

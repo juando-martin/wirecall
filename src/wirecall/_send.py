@@ -148,6 +148,9 @@ class Sender(Generic[ResponseT]):
             TransportError: The last attempt got no complete response.
         """
         middleware = self.settings.middleware
+        if middleware:
+            # A generator may yield its request again, without what they changed.
+            request = request.copy()
         started = enter(middleware, request, self.stream) if middleware else []
         response: Optional[ResponseT] = None
         error: Optional[BaseException] = None
@@ -652,7 +655,9 @@ async def _release_quietly(response: BaseResponse) -> None:
         await response._shut()
     except Exception as error:
         logger.debug(
-            "%s: releasing the connection failed: %r", response.describe(), error
+            "%s: releasing the connection failed (%s)",
+            response.describe(),
+            type(error).__name__,
         )
 
 

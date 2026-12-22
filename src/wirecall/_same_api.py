@@ -132,6 +132,14 @@ class _Comparison:
             ours, theirs = getattr(left, name), getattr(right, name)
             if not _same(ours, theirs):
                 yield _differ(where + name, ours, theirs)
+        if is_client:
+            # Each form may have objects of its own, so only their classes count.
+            kinds = [
+                [type(item).__name__ for item in cls.middleware]
+                for cls in (left, right)
+            ]
+            if kinds[0] != kinds[1]:
+                yield _differ(where + "middleware", *kinds)
         yield from self._bindings(where, left, right)
         bound = (
             bound[0].union(left._wirecall_binds),

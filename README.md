@@ -50,6 +50,12 @@ body. The return type says how to read the response.
 - **Your own models.** Dataclasses, annotated classes, `TypedDict` and pydantic
   models work as they are. There are adapters for clients built on pydantic or
   cattrs.
+- **XML.** `Xml[Model]` reads and sends XML with dataclasses, namespaces included, and needs only
+  the standard library.
+- **Typed errors.** Errors have models, and problem details (RFC 9457) are read for you.
+- **Middleware.** One class wraps every call, for tracing, metrics or headers, in sync and async
+  clients alike.
+- **Easy tests.** Endpoints can carry example responses, which `MockTransport` answers with.
 - **Pagination.** Loop over a long list, and each page is requested when it is needed.
 - **Streams and files.** Lines, JSON lines, server-sent events and bytes are available as they arrive.
   Uploads are not read into memory.
@@ -60,14 +66,15 @@ body. The return type says how to read the response.
   credentials are sent only to the origin of the API.
 - **Webhooks.** `read_webhook()` checks the signature of a webhook, of Standard Webhooks,
   Stripe, Slack or an HMAC, and reads its body into a model.
-- **Waiting for jobs. `wait_until()` calls an endpoint until a condition holds, with an
+- **Waiting for jobs.** `wait_until()` calls an endpoint until a condition holds, with an
   interval and a deadline.
-- **OAuth2 tokens. Client credentials and refresh tokens, renewed before they expire, with
+- **OAuth2 tokens.** Client credentials and refresh tokens, renewed before they expire, with
   a callback that saves a refresh token that the server replaces.
 - **Sync and async.** An async client has the same decorators, options and models, and
   runs the same code for retries, redirects and authentication.
 - **OpenAPI.** `wirecall generate` writes readable clients, with dataclasses for the
-  models, from an OpenAPI 3 definition.
+  models, from an OpenAPI 3 definition. `wirecall export` writes the definition of a client that
+  you wrote by hand.
 - **Full control when needed.** A generator endpoint can change the request, see the
   raw response and send again.
 
@@ -186,7 +193,7 @@ The site follows the `main` branch, so it can be ahead of the latest release.
 
 This is an early version, and its interfaces may change before 1.0.
 [CHANGES.md](https://github.com/juando-martin/wirecall/blob/main/CHANGES.md) lists
-the changes. Its newest parts are the OpenAPI generator, lists in pages and server-sent events.
+the changes. Its newest parts are XML, middleware, bound service paths and `wirecall export`.
 
 ## Development
 

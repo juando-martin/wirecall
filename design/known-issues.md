@@ -26,14 +26,13 @@ Each row was checked against the code of Dec 21, 2026, most of them with a test.
 | Fixes, Dec 21 | Terra and `/code-review`, reviews of the fixes for 0.6.0 |
 | Design 0.7.0, Dec 21 | Terra, design review of problem details, middleware and query models, 12 findings |
 | 0.7.0, Dec 22 | `/code-review` of each feature and Terra of the three together, reviews of the code for 0.7.0 |
+| OpenAPI export, Dec 22 | Two `/code-review` rounds and two of Terra, reviews of the export |
+| Release review, Dec 22 | `/code-review` and Terra, everything since 0.6.0, before 0.7.0 |
 | Risks, Dec 21 | Six `/code-review` rounds and Terra, reviews of the fixes of three open risks after 0.6.0 |
 
 ## Open bugs
 
-- A `WaitTimeout` cannot be pickled, so it cannot pass from one process to another. The same may hold
-  for other exceptions with arguments of their own (0.7.0, Dec 22).
-
-Of the 15 that the reviews of Dec 19 to 21 left open, 13 were fixed for 0.6.0 (see
+None. Of the 15 that the reviews of Dec 19 to 21 left open, 13 were fixed for 0.6.0 (see
 `CHANGES.md`). One became a decision below, because its fix broke the meaning of `expires_in`. Of
 another, relative servers, only the servers of operations were fixed; that of the whole definition
 is a decision below.
@@ -92,6 +91,15 @@ and memory for one huge piece of a body. One is left.
 | Webhooks | A payload model that the client also sends reads a missing nullable field as `UNSET` | The rule of every model used in both directions; two classes would need a third name | [Webhooks](implemented/webhooks.md#generated-code) |
 | Webhooks | GitHub webhooks keep no `match`, and are found by name | Some declare `action` as any text, so picking by body could be wrong | [Webhooks](implemented/webhooks.md#generated-code) |
 | Webhooks | Schemas called `Webhooks` or `Callbacks` get other names | `webhooks.py` defines those classes | [Webhooks](implemented/webhooks.md#the-generator) |
+| Errors | An exception with a response, such as `HTTPError`, cannot be pickled, only copied | A response holds its client and its connection, and its request can hold credentials, which must not end up in a pickle by accident (0.7.0, Dec 22) | [Errors and settings](implemented/errors-and-settings.md) |
+| OpenAPI export | With `none_on`, the schema of the success does not allow `null`, although the client accepts one | The `Optional` is there for the other status, and `null` would be wrong for almost every API (OpenAPI export, Dec 22) | [Export](implemented/openapi-export.md) |
+| OpenAPI export | A list without a default is a required parameter, although an empty one sends nothing | The class says that it is required, and a definition has no other place to say so (OpenAPI export, Dec 22) | [Export](implemented/openapi-export.md) |
+| OpenAPI export | With `examples` for some success statuses, the definition names only those, not `2XX` as well | They are what the class says that the server answers (OpenAPI export, Dec 22) | [Export](implemented/openapi-export.md) |
+| OpenAPI export | A dataclass used directly and inside a pydantic model still has two schemas if pydantic reads it differently, such as with other names | One schema would be wrong for one of the two (OpenAPI export, Dec 22) | [Export](implemented/openapi-export.md) |
+| Middleware | An `exchange()` that changes the body object of its copy of the request changes the one that is sent | Bodies can be streams, so they cannot be copied; `exchange()` is for listening (Release review, Dec 22) | [Middleware](implemented/middleware.md) |
+| Sending | An auth that removes the idempotency key from the request does not stop the retries that the key allows | The key is what the endpoint asked for, and an auth has no reason to remove it (Release review, Dec 22) | [Sending](implemented/sending.md) |
+| Async | A body from an async generator whose own cleanup never ends keeps `close()` waiting | It has to be closed in the task that read it, without a cancel scope around it (Release review, Dec 22) | [Async](implemented/async.md) |
+| Bound paths | An endpoint cannot have a parameter with the name of a bound value, not even one marked `Query` | One name for two values would confuse; rename it, with `QueryParam(name=...)` for the name that is sent (Release review, Dec 22) | [Endpoints](implemented/endpoints.md) |
 
 ## Not bugs
 
@@ -130,13 +138,4 @@ Findings that were checked and are wrong, or have no effect:
     empty list leaves no trace in XML, and a list with such a default is rare.
 - **Pages design, Dec 20:** the other 23 points were adopted in the code, or are decisions above.
 - **OpenAPI export, Dec 22:**
-  - With `none_on`, the schema of the success does not allow `null`, although the client accepts one.
-    The `Optional` is there for the other status, and `null` would be wrong for almost every API.
-  - A list without a default is a required parameter, although an empty one sends nothing. The class
-    says that it is required, and a definition has no other place to say so.
-  - With `examples` for some success statuses, the definition names only those, not `2XX` as well. They
-    are what the class says that the server answers.
-  - An enum or a dataclass that is used directly and also inside a pydantic model has two schemas, such
-    as `Color` and `Color2`. Pydantic gives only the names of what is inside, and describes it in
-    its own way.
   - The export fills the caches of the plans and of the converter, as the first call does.

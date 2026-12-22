@@ -41,7 +41,7 @@ Checks at import time:
 
 **Objects in a query or a form.** There is no standard, so a model needs a style: `"deep"` (`total[gte]=5`, `items[0][name]=x`, `tags[]=a`), `"flat"` (each key is a parameter) `"json"`, or `"mixed"` (JSON only for objects, for fields that also take a text). Lists of plain values get `[]` and not an index, which servers accept more widely. In a form, and for a `dict` in the query, a model without a style stays an error at import time, because any guess would be wrong for most servers.
 
-**Query models.** Since 0.7.0 a model in `Query[...]`, without a style, is sent `"flat"`: a search with many options is one argument, and each field is a parameter. A model is a dataclass, an attrs class, a pydantic model or a `TypedDict`. The rules, from the [design](../proposed/problems-middleware-queries.md#query-models):
+**Query models.** Since 0.7.0 a model in `Query[...]`, without a style, is sent `"flat"`: a search with many options is one argument, and each field is a parameter. A model is a dataclass, an attrs class, a pydantic model or a `TypedDict`. The rules, from the [design](problems-middleware-queries.md#query-models):
 
 - A field may carry a `QueryParam` with a name, a list style (`"repeat"`, `"csv"`, `"pipe"`, `"space"`) and `secret=True`. A nested style there, or another marker such as `HeaderParam`, is an error when the class is created.
 - Field markers work only in a flat model. In another style, such as `"json"`, a secret field would travel inside one value, so they are an error there; mark the whole parameter `secret=True` instead.

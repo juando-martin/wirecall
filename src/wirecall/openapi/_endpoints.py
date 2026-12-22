@@ -887,6 +887,8 @@ class Endpoints:
             found.append(self._path_parameter(operation, wire, data, ref, taken))
             names[wire] = found[-1].name
         path = re.sub(r"\{([^{}]*)\}", lambda match: f"{{{names[match[1]]}}}", path)
+        # The names that each query parameter sends, and whether it is an object.
+        sent: list[tuple[set[str], bool, Parameter, str]] = []
         fixed = self._fixed_query(query, operation, seen, used)
         if variant.place == "query":
             seen.pop(("query", "stream"), None)
@@ -921,6 +923,34 @@ class Endpoints:
                     self._about(data),
                 )
             )
+            if place == "query" and options.get("style") != "deep":
+                flat = options.get("style") == "flat"
+                keys = {wire}
+                if flat:
+                    schema, _ = self.definition.follow(data.get("schema"))
+                    fields = self.models.shape(schema).flat().properties
+                    parts = {
+                        key: self.definition.follow(item)[0]
+                        for key, item in fields.items()
+                    }
+                    # The model has no fields that only the server sends.
+                    keys = {
+                        key
+                        for key, part in parts.items()
+                        if part.get("readOnly") is not True
+                        or part.get("writeOnly") is True
+                    }
+                sent.append((keys, flat, found[-1], where))
+        # The library sends each name once, so the object keeps it, whose field
+        # can still be given.
+        claimed: set[str] = set()
+        for keys, flat, parameter, where in sorted(sent, key=lambda item: not item[1]):
+            if keys & claimed:
+                what = "query parameter with a name that another one sends, left out"
+                self.notes.add(what, where)
+                found = [item for item in found if item is not parameter]
+            elif flat:
+                claimed |= keys
         return path, found, fixed
 
     def _fixed_query(
@@ -1843,7 +1873,7 @@ def render_examples(api: Api) -> str:
         for endpoint in service.endpoints:
             if endpoint.examples:
                 statuses = [
-                    f"        {status}: {_example_code(value, 8)},"
+                    f"        {status}: {_example_code(value, 8, status)},"
                     for status, value in endpoint.examples.items()
                 ]
                 body = "\n".join(statuses)
@@ -1853,12 +1883,13 @@ def render_examples(api: Api) -> str:
     return "EXAMPLES: Dict[str, Dict[int, Any]] = {\n" + "\n".join(entries) + "\n}\n"
 
 
-def _example_code(value: Any, indent: int) -> str:
+def _example_code(value: Any, indent: int, status: int) -> str:
     """Write an example as Python code, one item on each line."""
     if isinstance(value, Text):
         pad = " " * (indent + 4)
         body = "json" if value.json else "content"
         lines = [
+            *([f"{pad}{status},"] if status != 200 else []),
             f"{pad}{body}={_data_code(value.data, indent + 4)},",
             f"{pad}headers={{{literal('Content-Type')}: {literal(value.media)}}},",
         ]

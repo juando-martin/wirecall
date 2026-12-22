@@ -168,7 +168,7 @@ says `Optional`.
   `/bookings/{bookingId}` becomes `GET /bookings/{booking_id}`. Each status gets the example of the
   media type that the endpoint reads; ranges, `default`, `externalValue`, examples over 64 KiB or
   50 levels deep, and those of two endpoints with one key are left out with a note. See the
-  [design](../proposed/examples-and-bound-paths.md#generated-clients).
+  [design](examples-and-bound-paths.md#generated-clients).
 - Links, cookie parameters and XML are reported.
 
 ## What wirecall got for it

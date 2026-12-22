@@ -212,7 +212,11 @@ decides, and there the status goes before ``"4XX"`` and ``"default"``:
    except HTTPError as error:
        assert error.body == Fault("short and stout")
 
-``error.body`` is ``None`` if the body does not fit the model.
+``error.body`` is ``None`` if the body does not fit the model. A type that brings its own reader,
+such as ``Xml[Fault]`` or one with ``ReadWith``, works too.
+
+Exceptions can be copied and pickled, for example to pass them from one process to another. One that
+has a response, such as ``HTTPError``, can only be copied: its request may hold credentials.
 
 Many APIs describe errors in the format of RFC 9457, with the media type
 ``application/problem+json``. ``error.problem`` is then a `wirecall.Problem`, with

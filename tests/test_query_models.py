@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """Models in the query: flat by default, with markers on their fields."""
 
+import enum
 import logging
 from dataclasses import dataclass, field
 from typing import Annotated, List, Optional, TypedDict
@@ -10,8 +11,10 @@ import pytest
 
 from wirecall import (
     GET,
+    POST,
     Client,
     Converter,
+    FormParam,
     HeaderParam,
     Query,
     QueryParam,
@@ -383,3 +386,117 @@ def test_a_deep_parameter_and_a_plain_one_with_its_name_are_allowed():
         ) -> None: ...
 
     assert url(Api11().get, Plain()) == "f%5Ba%5D=1&f=v"
+
+
+def test_none_is_left_out_whatever_the_converter_writes():
+    pydantic = pytest.importorskip("pydantic")
+    from wirecall.pydantic import PydanticConverter
+
+    class Filters(pydantic.BaseModel):
+        status: Optional[str] = None
+
+    @dataclass
+    class Needed:
+        status: Optional[str]
+
+    class Api12(Client):
+        base_url = "https://api.example"
+        converter = PydanticConverter()
+
+        @GET("/x")
+        def get(self, f: Query[Filters]) -> None: ...
+
+    class Api13(Client):
+        base_url = "https://api.example"
+
+        @GET("/x")
+        def get(self, f: Query[Needed]) -> None: ...
+
+    assert build_request(Api12().get, Filters()).url == "https://api.example/x"
+    assert build_request(Api13().get, Needed(None)).url == "https://api.example/x"
+    assert build_request(Api13().get, Needed("")).url.endswith("/x?status=")
+
+
+def test_a_converter_that_leaves_out_defaults():
+    pytest.importorskip("cattrs")
+    from cattrs.preconf.json import make_converter
+
+    from wirecall.cattrs import CattrsConverter
+
+    @dataclass
+    class Filters:
+        lang: Annotated[str, QueryParam("l")] = "en"
+        tags: Annotated[List[str], QueryParam("t")] = field(
+            default_factory=lambda: ["a"]
+        )
+
+    class Api14(Client):
+        base_url = "https://api.example"
+        converter = CattrsConverter(make_converter(omit_if_default=True))
+
+        @GET("/x")
+        def get(self, f: Query[Filters]) -> None: ...
+
+    assert build_request(Api14().get, Filters()).url == "https://api.example/x"
+    assert build_request(Api14().get, Filters("es")).url.endswith("/x?l=es")
+
+
+def test_a_secret_default_that_the_converter_renames_is_an_error():
+    pytest.importorskip("cattrs")
+    from cattrs.gen import make_dict_unstructure_fn, override
+    from cattrs.preconf.json import make_converter
+
+    from wirecall.cattrs import CattrsConverter
+
+    @dataclass
+    class Sec:
+        token: Annotated[str, QueryParam("t", secret=True)] = "dflt-secret"
+
+    made = make_converter()
+    hook = make_dict_unstructure_fn(Sec, made, token=override(rename="tok"))
+    made.register_unstructure_hook(Sec, hook)
+
+    class Api15(Client):
+        base_url = "https://api.example"
+        converter = CattrsConverter(made)
+
+        @GET("/x")
+        def get(self, f: Query[Sec]) -> None: ...
+
+    for value in (Sec(), Sec("other")):
+        with pytest.raises(TypeError, match="was not written under the key"):
+            build_request(Api15().get, value)
+
+
+def test_a_marked_field_that_is_written_as_null():
+    class Kind(enum.Enum):
+        NONE = None
+        X = "x"
+
+    @dataclass
+    class Find:
+        kind: Annotated[Kind, QueryParam("k")]
+
+    class Api16(Client):
+        base_url = "https://api.example"
+
+        @GET("/x")
+        def get(self, f: Query[Find]) -> None: ...
+
+    assert build_request(Api16().get, Find(Kind.NONE)).url == "https://api.example/x"
+    assert build_request(Api16().get, Find(Kind.X)).url.endswith("/x?k=x")
+
+
+def test_a_form_still_sends_null_as_an_empty_text():
+    @dataclass
+    class Note:
+        name: str
+        note: Optional[str]
+
+    class Api17(Client):
+        base_url = "https://api.example"
+
+        @POST("/x")
+        def post(self, f: Annotated[Note, FormParam(style="flat")]) -> None: ...
+
+    assert build_request(Api17().post, Note("a", None)).content == b"name=a&note="

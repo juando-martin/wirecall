@@ -1,22 +1,32 @@
 # Changes
 
-## Unreleased
+## 0.7.0 (2026-12-22)
 
+- **Fixed in this version, so upgrade if you use generators with `Retry`:** in 0.6.0 and before, a
+  request could be retried, and so take effect twice, when a generator sent a `POST` or `PATCH`
+  from an endpoint declared with an idempotent method such as `GET`, or a new request without the
+  key from an endpoint with `idempotency_key`. Now the method that is sent decides, unless the
+  request has the key. `Retry(unsafe=True)` still repeats everything. So a `GET` that a generator
+  sends from a `POST` endpoint is now retried too.
 - Problem details: `error.problem` reads an error body of the media type `application/problem+json`
   (RFC 9457) into a `Problem`, with `type`, `title`, `status`, `detail`, `instance` and
   `extensions`. `errors` on a client takes problem types as keys, before statuses.
 - `errors` on a client is checked when the class is created: its keys must be statuses from 300
-  to 599 or problem types, and its values `HTTPError` classes.
+  to 599 or problem types, and its values `HTTPError` classes. Anything else, such as a function that
+  makes the exception, is now an error; override `error_for_response()` for that.
 - Middleware: subclasses of `Middleware` wrap every call of a client, for sync and async clients
   alike. `call()` is a generator around the retries, redirects and auth of one call, and may change
   the request before it is signed; `exchange()` hears each message exchanged with the transport,
   with copies of the request and of the headers of the response. Set `middleware` on the client
-  class, the constructor or `with_options()`.
+  class, the constructor or `with_options()`. The name `middleware` is now reserved on clients, so an
+  endpoint, a service or another attribute of that name has to be renamed.
 - Query models: a model in `Query[...]` (a dataclass, an attrs class, a pydantic model or a
   `TypedDict`) sends each field as a query parameter, without naming a style. Fields may carry a
   `QueryParam` with a name, a list style and `secret=True`, which used to be ignored, so a secret
   field was sent under its Python name and shown in logs. The default `style` of `QueryParam` is
-  now `None`: `"flat"` for a model and `"repeat"` for anything else.
+  now `None`: `"flat"` for a model and `"repeat"` for anything else. Markers on fields that cannot
+  take effect are now an error when the class is created: in a model sent with `style="deep"` or
+  `"json"`, with a style for nested data, or of another kind such as `Header`.
 - Two parameters of an endpoint that would send one query name are an error when the class is
   created.
 - Example responses: the endpoint option `examples` maps statuses to bodies as the server sends
@@ -45,19 +55,22 @@
   `api.users(5).orders.get(12)`. A service that already had such an annotation, and endpoints with
   that parameter, is now an error when the class is created; remove one of the two.
   `assert_same_api()` compares the bound values too.
-- Fixed: a request could be retried, and so take effect twice, when a generator or a middleware
-  sent a `POST` or `PATCH` from an endpoint declared with an idempotent method such as `GET`, or
-  a new request without the key from an endpoint with `idempotency_key`. Now the method that is
-  sent decides, unless the request has the key. `Retry(unsafe=True)` still repeats everything. So a
-  `GET` that a generator sends from a `POST` endpoint is now retried too.
 - XML: `Xml[Model]` from the new module `wirecall.xml` reads and sends XML bodies, results and
   `error_models` with dataclasses and markers such as `XmlElement` and `XmlAttribute`. It handles
   namespaces, lists inside an element, flags and unknown elements, refuses document types, and
   needs only the standard library. `examples/webdav.py` shows it with WebDAV.
+- `WaitTimeout`, `TokenError` and exceptions of your own that extend `WirecallError` can be copied
+  and pickled, so they pass from one process to another. An exception with a response can only be
+  copied.
 - `wirecall export module:Class -o openapi.json` and `wirecall.openapi.export()` write the OpenAPI
   3.1 definition of a client class. It says only what the class knows, and lists the rest.
 - `PartialError`, for methods around endpoints that report a success although parts failed, such as
   bulk calls and `207 Multi-Status`. It has the whole answer and the failures.
+- A field that is `None` in a model sent flat in the query is left out, whatever the converter writes.
+  Before, it could be sent as an empty parameter, as in `?status=`, with `PydanticConverter` and
+  `CattrsConverter`, or if `None` was not its default. Send `""` for an empty one.
+- When closing a connection fails, the log has only the type of the error, because its text could
+  hold a URL with a secret.
 - `error_models` accepts types that bring a reader of their own, with `ReadWith` or `__reader__`.
   `error.body` is `None` when such a reader raises a `ValueError`, `TypeError` or similar.
 

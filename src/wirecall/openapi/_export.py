@@ -76,6 +76,7 @@ _Way = Literal["read", "write", "patch"]
 _WAYS: tuple[_Way, ...] = ("read", "write", "patch")
 _SUFFIX = {"read": "", "write": "Input", "patch": "Patch"}
 _REF = "#/components/schemas/"
+_MARK = "x-wirecall-class"
 _METHODS = ("GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE")
 _JSON = "application/json"
 _FORM = "application/x-www-form-urlencoded"
@@ -393,21 +394,30 @@ class _Schemas:
         """Let a pydantic model describe itself, with its definitions as components."""
         mode = "validation" if way == "read" else "serialization"
         try:
-            schema = tp.model_json_schema(mode=mode, ref_template="#/$defs/{model}")
+            maker, classes = _class_finder()
+            options: Json = {"mode": mode, "ref_template": "#/$defs/{model}"}
+            if not _own_schema(tp):
+                options["schema_generator"] = maker
+            schema = tp.model_json_schema(**options)
         except Exception as error:
             self.note(f"{tp.__name__} has no schema: {type(error).__name__}")
             return {}
         inner = schema.pop("$defs", {})
+        marks = {name: item.get(_MARK) for name, item in inner.items()}
         numbers: dict[str, str] = {}
         for name in inner:
             # The model itself, if it contains itself.
-            if name == tp.__name__ and schema == {"$ref": f"#/$defs/{name}"}:
+            if schema == {"$ref": f"#/$defs/{name}"}:
                 numbers[name] = f"{_REF}{self._keys[tp, way]}"
                 schema = inner[name]
                 continue
             numbers[name] = f"{_REF}{len(self._schemas)}"
-            self._keys[_Part(tp, name), way] = len(self._schemas)
-            self._types.append((_Part(tp, name), way))
+            cls = classes.get(marks[name])
+            part = _Part(tp, name, cls)
+            self._keys[part, way] = len(self._schemas)
+            self._types.append((part, way))
+            if cls in self._given:
+                inner[name] = copy.deepcopy(dict(self._given[cls]))
             self._schemas.append(inner[name])
         omit = way != "read" and self.converter.omit_none
 
@@ -416,6 +426,7 @@ class _Schemas:
                 return [fix(item) for item in data]
             if not isinstance(data, dict):
                 return data
+            data.pop(_MARK, None)
             data = {
                 key: {name: fix(item) for name, item in value.items()}
                 if key in ("properties", "patternProperties")
@@ -457,7 +468,8 @@ class _Schemas:
 
         for name, number in numbers.items():
             index = int(number[len(_REF) :])
-            if index != self._keys[tp, way]:
+            given = classes.get(marks.get(name)) in self._given
+            if index != self._keys[tp, way] and not given:
                 self._schemas[index] = fix(inner[name])
         return typing.cast(Json, fix(schema))
 
@@ -478,7 +490,10 @@ class _Schemas:
         while True:
             texts = {
                 number: json.dumps(
-                    _rename(schema, {f"{_REF}{n}": str(s) for n, s in stands.items()}),
+                    _rename(
+                        _same(schema),
+                        {f"{_REF}{n}": str(s) for n, s in stands.items()},
+                    ),
                     sort_keys=True,
                     default=str,
                 )
@@ -514,7 +529,12 @@ class _Schemas:
                 taken.add(unique)
                 names[number] = unique
         refs = {f"{_REF}{n}": f"{_REF}{names[stands[n]]}" for n in stands}
-        found = {names[n]: _rename(self._schemas[n], refs) for n in sorted(names)}
+        # Of those that are the same, the one with most descriptions and defaults.
+        found: Json = {}
+        for number, schema in enumerate(self._schemas):
+            name, said = names[stands[number]], _rename(schema, refs)
+            if name not in found or _size(said) > _size(found[name]):
+                found[name] = said
         return dict(sorted(found.items())), refs
 
 
@@ -524,22 +544,92 @@ class _Part:
 
     model: Any
     name: str
+    cls: Any
+
+
+def _own_schema(model: Any) -> bool:
+    """Tell whether a pydantic model describes itself in a way of its own."""
+    from pydantic import BaseModel
+
+    usual: Any = BaseModel.model_json_schema
+    return getattr(model.model_json_schema, "__func__", None) is not usual.__func__
+
+
+def _class_finder() -> tuple[Any, dict[Any, Any]]:
+    """Return a schema generator for pydantic that marks the schemas of classes.
+
+    A mark is a number, by which the mapping gives the class. Pydantic itself tells
+    only a name, which two classes can share.
+    """
+    from pydantic.json_schema import GenerateJsonSchema
+
+    classes: dict[Any, Any] = {}
+
+    class Finder(GenerateJsonSchema):
+        def _marked(self, schema: Any, result: Any) -> Any:
+            cls = schema.get("cls")
+            if cls is None or "$ref" in result:
+                return result
+            classes[len(classes)] = cls
+            return {**result, _MARK: len(classes) - 1}
+
+        def model_schema(self, schema: Any) -> Any:
+            return self._marked(schema, super().model_schema(schema))
+
+        def dataclass_schema(self, schema: Any) -> Any:
+            return self._marked(schema, super().dataclass_schema(schema))
+
+        def enum_schema(self, schema: Any) -> Any:
+            return self._marked(schema, super().enum_schema(schema))
+
+        def typed_dict_schema(self, schema: Any) -> Any:
+            return self._marked(schema, super().typed_dict_schema(schema))
+
+    return Finder, classes
 
 
 def _group(tp: Any) -> Any:
-    """Return what the schemas of one class have in common.
-
-    A pydantic model describes the models inside it, of which only the name is known.
-    """
-    if isinstance(tp, _Part) or is_pydantic(tp):
-        name = tp.name if isinstance(tp, _Part) else tp.__name__
-        return "pydantic", re.sub(r"[^A-Za-z0-9]+", "", name)
+    """Return what the schemas of one class have in common."""
+    if isinstance(tp, _Part):
+        return ("pydantic", tp.name) if tp.cls is None else tp.cls
     return tp
+
+
+def _size(schema: Any) -> int:
+    """Tell how much a schema says."""
+    return len(json.dumps(schema, default=str))
+
+
+def _same(schema: Any) -> Any:
+    """Return what matters when two schemas of one class are compared.
+
+    Pydantic adds titles and defaults, and writes ``null`` in another way.
+    """
+    if isinstance(schema, list):
+        return [_same(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    found = {
+        key: {name: _same(item) for name, item in value.items()}
+        if key in ("properties", "patternProperties") and isinstance(value, dict)
+        else value
+        if key in ("const", "enum")
+        else _same(value)
+        for key, value in schema.items()
+        if key not in ("title", "description", "default")
+    }
+    kinds = found.get("type")
+    if isinstance(kinds, list) and len(kinds) == 2 and kinds[1] == "null":
+        rest = {**found, "type": kinds[0]}
+        return {"anyOf": [rest, {"type": "null"}]}
+    return found
 
 
 def _component_name(tp: Any) -> str:
     """Return a name such as ``PagePet`` for ``Page[Pet]``."""
     if isinstance(tp, _Part):
+        if tp.cls is not None and not getattr(tp.cls, "__parameters__", ()):
+            return _component_name(tp.cls)
         return re.sub(r"[^A-Za-z0-9._-]+", "", tp.name) or "Model"
     name = getattr(typing.get_origin(tp) or tp, "__name__", "Model")
     for arg in typing.get_args(tp):
@@ -923,13 +1013,24 @@ class _Exporter:
         for key, inner in properties.items():
             field = marked.get(key)
             item: Json = {"name": field.name if field else key, "in": "query"}
-            if self._needed(info) and key in schema.get("required", ()):
+            always = self._needed(info) and key in schema.get("required", ())
+            if always and not self._nullable(inner):  # a null is not sent
                 item["required"] = True
             item["schema"] = inner
             if field and field.style != "repeat":
                 item.update(_joined(field.style))
             found.append(item)
         return found
+
+    def _nullable(self, schema: Json) -> bool:
+        """Tell whether a schema says that a value can be null."""
+        schema = self.schemas.resolve(schema)
+        kinds = schema.get("type")
+        return (
+            kinds == "null"
+            or (isinstance(kinds, list) and "null" in kinds)
+            or any(self._nullable(item) for item in schema.get("anyOf", ()))
+        )
 
     # -- bodies ---------------------------------------------------------------
 

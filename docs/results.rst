@@ -8,6 +8,7 @@ Type                                           Result
 =============================================  =====================================
 ``None``                                       Nothing; the body is ignored
 A model, ``List[Pet]``, ``Dict[str, int]``     JSON, converted
+``Xml[Pet]``                                   XML, converted; see :doc:`xml`
 ``bytes``, ``str``                             The body
 ``Json[bytes]``, ``Json[str]``                 The string in a JSON body
 `JsonObject <wirecall.JsonObject>`             JSON with attribute access

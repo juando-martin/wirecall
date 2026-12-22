@@ -2,17 +2,22 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """Middleware around the calls of a client."""
 
+from typing import Any, Generator
+
 import anyio
 import pytest
 
 from wirecall import (
     GET,
+    INJECTED,
+    POST,
     AsyncClient,
     BearerAuth,
     Client,
     ConnectError,
     Middleware,
     RefreshingAuth,
+    Request,
     Retry,
     ServerError,
     Stream,
@@ -507,3 +512,24 @@ def test_a_failing_release_does_not_hide_a_hook_error_or_retry():
     with pytest.raises(ValueError, match="from the hook"):
         client.stream()
     assert len(mock.requests) == 1
+
+
+def test_changes_do_not_pile_up_when_a_generator_yields_its_request_again():
+    class Mark(Middleware):
+        def call(self, request, *, stream):
+            request.content = b"<" + request.content + b">"
+            return (yield request)
+
+    class Api(Client):
+        base_url = "https://x.test"
+        middleware = (Mark(),)
+
+        @POST("/")
+        def twice(self, *, request: Request = INJECTED) -> Generator[Any, Any, None]:
+            request.content = b"a"
+            yield request
+            yield request
+
+    mock = MockTransport().on("POST", "/")
+    Api(transport=mock).twice()
+    assert [request.content for request in mock.requests] == [b"<a>", b"<a>"]

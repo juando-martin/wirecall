@@ -1,15 +1,15 @@
 # Example responses and bound service paths
 
-Dec 22, 2026 · proposal, for 0.8.0; items 4 and 5 of the [roadmap](roadmap.md)
+Dec 22, 2026 · implemented, for 0.7.0; items 4 and 5 of the [roadmap](../proposed/roadmap.md)
 
 Two features that make clients easier to use and to test, without touching the core that sends:
 
 1. [Example responses](#example-responses): an endpoint carries example responses, and
    `MockTransport` returns them without setup. The generator takes them from the definition.
-   Implemented; see [testing](../implemented/testing.md#tools-for-authors).
+   Implemented; see [testing](testing.md#tools-for-authors).
 2. [Bound service paths](#bound-service-paths): `api.users(5).orders.list_all()`, where a service
    keeps the values of the placeholders in its path for all the endpoints below it.
-   Implemented; see [endpoints](../implemented/endpoints.md#bound-values).
+   Implemented; see [endpoints](endpoints.md#bound-values).
 
 They share one thing: the key of an endpoint is its method and its path with placeholders, such
 as `GET /users/{user_id}/orders`, the same as `request.endpoint` gives and as OpenAPI uses. They

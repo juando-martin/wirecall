@@ -1,19 +1,19 @@
 # Problem details, middleware and query models
 
-Dec 21, 2026 · proposal, for 0.7.0; the first three of the [roadmap](roadmap.md)
+Dec 21, 2026 · implemented, for 0.7.0; the first three of the [roadmap](../proposed/roadmap.md)
 
 Three features, designed together because they meet in one place: the request that a client sends
 and the error it raises.
 
 1. [Problem details](#problem-details): read `application/problem+json` bodies (RFC 9457) into
    `HTTPError.problem`, and map problem types to exceptions. Implemented; see
-   [errors](../implemented/errors-and-settings.md#errors).
+   [errors](errors-and-settings.md#errors).
 2. [Middleware](#middleware): hooks that wrap every call of a client, for tracing, metrics and
    headers, written once for sync and async clients. Implemented; see
-   [middleware](../implemented/middleware.md).
+   [middleware](middleware.md).
 3. [Query models](#query-models): `Query[Filters]` sends each field of a model as a query
    parameter, with names, styles and secrets taken from markers on the fields. Implemented; see
-   [parameters](../implemented/parameters.md).
+   [parameters](parameters.md).
 
 They are built and reviewed one after the other, in this order, each on its own branch.
 
@@ -150,7 +150,7 @@ instance may serve many calls at once, in threads or tasks, and copies of the cl
 
 ### Where they run
 
-In the [order of one call](../implemented/sending.md#order-of-one-call):
+In the [order of one call](sending.md#order-of-one-call):
 
 - `call()` runs inside `Client.send()`, around step 3: around the retry loop, the redirects, the
   waits for rate limits and auth. Middleware listed first is the outermost. An override of

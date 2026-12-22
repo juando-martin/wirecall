@@ -2766,3 +2766,33 @@ def test_an_options_webhook_is_kept(make):
     webhooks = {"ping": {"options": hook(obj(["type"], type={"const": "p"}))["post"]}}
     hooks = webhooks_of(make, spec(webhooks=webhooks))
     assert hooks.find("ping").match == {"type": "p"}
+
+
+def test_query_names_that_an_object_sends_too(make):
+    # Nobody can send a readOnly field, so it takes no name from another parameter.
+    fields = {"limit": {"type": "integer"}, "q": STR, "id": {**STR, "readOnly": True}}
+    schema = {"type": "object", "properties": fields}
+    made = make(
+        spec(
+            {
+                "/a": {
+                    "get": {
+                        "parameters": [
+                            {
+                                "name": "limit",
+                                "in": "query",
+                                "schema": {"type": "integer"},
+                            },
+                            {"name": "sort", "in": "query", "schema": STR},
+                            {"name": "id", "in": "query", "schema": STR},
+                            {"name": "filter", "in": "query", "schema": schema},
+                        ],
+                        "responses": {"204": {"description": ""}},
+                    }
+                }
+            }
+        )
+    )
+    what = "query parameter with a name that another one sends, left out"
+    assert list(make.result.notes[what]) == ["GET /a limit"]
+    assert made is not None

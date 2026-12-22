@@ -104,9 +104,11 @@ def test_examples_refs_and_what_is_left_out(make):
     assert a == {
         200: {"n": 1},
         404: MockResponse(
-            json={"title": "no"}, headers={"Content-Type": "application/problem+json"}
+            404,
+            json={"title": "no"},
+            headers={"Content-Type": "application/problem+json"},
         ),
-        409: MockResponse(content="busy", headers={"Content-Type": "text/plain"}),
+        409: MockResponse(409, content="busy", headers={"Content-Type": "text/plain"}),
         422: None,
     }
     notes = make.result.notes
@@ -225,3 +227,30 @@ def test_an_example_nested_too_deeply_is_left_out(make):
     make(spec({"/a": {"get": {"responses": answer("200", example=deep)}}}))
     assert examples_of(make) is None
     assert make.result.notes["example nested too deeply, left out"] == ["GET /a"]
+
+
+def test_the_mock_takes_the_examples_of_errors(make):
+    make(
+        spec(
+            {
+                "/a": {
+                    "get": {
+                        "responses": {
+                            "404": {
+                                "description": "",
+                                "content": {
+                                    "application/problem+json": {
+                                        "schema": {"type": "object"},
+                                        "example": {"title": "no"},
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    )
+    table = examples_of(make)
+    mock = MockTransport(examples=table)
+    assert mock.use_example("GET /a", 404) is mock

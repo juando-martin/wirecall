@@ -197,7 +197,7 @@ class BaseMockTransport:
                 return f" ({key} has examples; MockTransport(examples=True) uses them)"
             return ""
         if request._follow_up:
-            return f" ({key}: a redirect or a later page gets no example)"
+            return f" ({key}: only the first request of a call gets an example)"
         return f" ({key} has no 2xx example)"
 
 

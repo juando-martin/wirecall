@@ -2,7 +2,10 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """Problem details of RFC 9457 in errors."""
 
+import copy
+import dataclasses
 import json
+import pickle
 from dataclasses import dataclass
 
 import anyio
@@ -13,11 +16,14 @@ from wirecall import (
     AsyncClient,
     Client,
     HTTPError,
+    Json,
     NotFound,
+    PartialError,
     Problem,
     Response,
     ServerError,
 )
+from wirecall._errors import read_problem
 from wirecall.testing import AsyncMockTransport, MockTransport
 
 PROBLEM = {
@@ -276,3 +282,33 @@ def test_middleware_raises_with_the_errors_of_the_client():
     with pytest.raises(OutOfCredit):
         Bank(transport=mock, middleware=(Strict(),)).pay()
     assert raised == [OutOfCredit]
+
+
+def test_a_problem_can_be_copied_and_pickled():
+    problem = read_problem(
+        Response(
+            400,
+            {"Content-Type": "application/problem+json"},
+            b'{"title": "no", "balance": 30}',
+        )
+    )
+    assert problem is not None and problem.extensions == {"balance": 30}
+    assert copy.deepcopy(problem) == problem
+    assert dataclasses.asdict(problem)["extensions"] == {"balance": 30}
+    error = pickle.loads(pickle.dumps(PartialError(None, [problem])))
+    assert error.failures == [problem]
+
+
+def test_a_body_nested_too_deeply_is_not_text():
+    class Api(Client):
+        base_url = "https://x.test"
+        error_models = {400: Json[str]}
+
+        @GET("/")
+        def f(self) -> None: ...
+
+    deep = b"[" * 200_000 + b"]" * 200_000
+    mock = MockTransport().on("GET", "/", status=400, content=deep)
+    with pytest.raises(HTTPError) as caught:
+        Api(transport=mock).f()
+    assert caught.value.body is None

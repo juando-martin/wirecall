@@ -7,15 +7,29 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 if TYPE_CHECKING:
     from ._messages import BaseResponse
 
 
+def _restore(cls: type[WirecallError], *args: Any) -> WirecallError:
+    """Make an exception again without its constructor, which may take other values."""
+    return cls.__new__(cls, *args)
+
+
 class WirecallError(Exception):
     """Base class of every exception of the library."""
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Let it be copied, and pass from one process to another.
+
+        `Exception` would call the constructor with only the message.
+        """
+        # The attributes come later, as the state, so they can lead back to it.
+        parts: Any = super().__reduce__()
+        cls, args, *state = parts
+        return _restore, (cls, *args), *state
 
 
 class TransportError(WirecallError):
@@ -112,10 +126,6 @@ class PartialError(WirecallError):
         self.failures = list(failures)
         count = len(self.failures)
         super().__init__(f"{count} {'part' if count == 1 else 'parts'} failed")
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        """Let it be copied, and pass from one process to another."""
-        return type(self), (self.result, self.failures)
 
 
 class SignatureError(WirecallError):
@@ -282,7 +292,7 @@ def read_problem(response: BaseResponse) -> Optional[Problem]:
                 if isinstance(value, kind) and not isinstance(value, bool):
                     known[key] = value
             others = {k: v for k, v in data.items() if k not in _PROBLEM_MEMBERS}
-            problem = Problem(**known, extensions=MappingProxyType(others))
+            problem = Problem(**known, extensions=others)
     response._problem = problem
     return problem
 

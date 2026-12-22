@@ -3,7 +3,8 @@ Parameters
 
 Each parameter goes to one place in the request. The first rule that fits wins:
 
-1. A marker says where: ``Query``, ``Header``, ``Body``, ``Form`` or ``File``.
+1. A marker says where: ``Query``, ``Header``, ``Body``, ``Form`` or ``File``,
+   or ``Xml`` for :doc:`a body in XML <xml>`.
 2. A name that appears as ``{name}`` in the path goes into the path.
 3. A simple type goes into the query string. Simple types are text, numbers,
    ``bool``, ``Decimal``, ``UUID``, enums, literals, dates and times, and lists

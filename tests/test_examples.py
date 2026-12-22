@@ -4,13 +4,14 @@
 
 import asyncio
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Any, Generator, List, Optional
 
 import pytest
 
 from wirecall import (
     GET,
     HEAD,
+    INJECTED,
     AsyncClient,
     AsyncService,
     Client,
@@ -21,6 +22,7 @@ from wirecall import (
     MockResponse,
     Paginated,
     Problem,
+    Request,
     Response,
     Retry,
     Service,
@@ -169,7 +171,7 @@ def test_a_redirect_gets_no_example():
     mock = MockTransport(examples=True)
     api = Api(transport=mock)
     mock.use_example(api.old, 301)
-    with pytest.raises(AssertionError, match="a redirect or a later page"):
+    with pytest.raises(AssertionError, match="only the first request"):
         api.old()
 
 
@@ -194,7 +196,7 @@ def test_a_paginated_example_gives_one_page_and_never_loops():
 
     loop = iter(Api(transport=MockTransport(examples=True)).items())
     assert next(loop) == Item("a")
-    with pytest.raises(AssertionError, match="a later page"):
+    with pytest.raises(AssertionError, match="only the first request"):
         next(loop)
 
 
@@ -354,3 +356,18 @@ def test_check_examples_checks_each_endpoint_of_one_key():
 
     with pytest.raises(AssertionError, match=r"GET /x 200: .*\.b"):
         check_examples(Api)
+
+
+def test_only_the_first_request_of_a_generator_gets_an_example():
+    class Jobs(Client):
+        base_url = "https://x.test"
+
+        @GET("/job", examples={200: {"done": False}})
+        def wait(self, *, request: Request = INJECTED) -> Generator[Any, Any, None]:
+            while not (yield request).json()["done"]:
+                pass
+
+    mock = MockTransport(examples=True)
+    with pytest.raises(AssertionError, match="only the first request"):
+        Jobs(transport=mock).wait()
+    assert len(mock.requests) <= 2

@@ -142,6 +142,7 @@ def exported(cls: type, **options: Any) -> Tuple[Any, List[str]]:
     definition = export(cls, notes=notes, **options)
     check(definition)
     assert export(cls, **options) == definition
+    assert "x-wirecall" not in json.dumps(definition)
     return definition, notes
 
 
@@ -574,7 +575,8 @@ def test_hooks_and_given_schemas():
     schema, _, notes = schema_of(List[Money], converter)
     assert schema == {"type": "array", "items": {}}
     assert notes == [
-        "Money has a hook in the converter, so its schema is open; give one with schemas="
+        "Money has a hook in the converter, so its schema is open; "
+        "give one with schemas="
     ]
     given = {Money: {"type": "string", "pattern": "EUR$"}}
     schema, components, notes = schema_of(List[Money], converter, schemas=given)
@@ -958,7 +960,8 @@ def test_round_trip(tmp_path, monkeypatch):
 
 def test_the_command(tmp_path, monkeypatch, capsys):
     (tmp_path / "shop_to_export.py").write_text(
-        "from wirecall import *\nclass Shop(Client):\n    @GET('/')\n    def f(self) -> bytes: ...\n"
+        "from wirecall import *\nclass Shop(Client):\n"
+        "    @GET('/')\n    def f(self) -> bytes: ...\n"
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
@@ -968,6 +971,11 @@ def test_the_command(tmp_path, monkeypatch, capsys):
     assert main([*arguments, "--title", "Ñ"]) == 0
     assert json.loads(Path("api.json").read_text("utf-8"))["info"]["title"] == "Ñ"
     assert main([*arguments, "--title", "Ñ", "--check"]) == 0
+    # A failure leaves the old file.
+    before = Path("api.json").read_bytes()
+    assert main([*arguments, "--title", "\udce9"]) == 2
+    assert Path("api.json").read_bytes() == before
+    assert [item.name for item in tmp_path.glob("*.tmp")] == []
     assert main([*arguments, "--check"]) == 1
     capsys.readouterr()
     for wrong, message in (
@@ -1489,3 +1497,98 @@ def test_tags_that_overlap():
 
     schema, _, _ = schema_of(Annotated[Union[A, B], Discriminator("kind")])
     assert schema == {"anyOf": [{"$ref": f"{REF}A"}, {"$ref": f"{REF}B"}]}
+
+
+@dataclass
+class Spot:
+    """A place."""
+
+    x: int
+    color: Optional[Color] = None
+    note: Optional[str] = None
+
+
+class Car(pydantic.BaseModel):
+    color: Color
+    spot: Spot
+
+
+def test_a_class_used_directly_and_inside_a_pydantic_model():
+    class Api(Client):
+        @GET("/")
+        def find(self, color: Color) -> Tuple[Spot, Car]: ...
+
+        @POST("/")
+        def add(self, car: Car, dry: Query[Optional[Color]] = None) -> Car: ...
+
+    components = exported(Api)[0]["components"]["schemas"]
+    assert sorted(components) == ["Car", "Color", "Spot"]
+    assert "x-wirecall" not in json.dumps(components)
+    # A schema that is given counts inside too.
+    given = {Color: {"type": "string", "description": "Any."}}
+    components = exported(Api, schemas=given)[0]["components"]["schemas"]
+    assert components["Color"] == given[Color]
+
+
+def test_two_classes_with_one_name_inside_pydantic_models():
+    def model(tp: Any) -> Any:
+        inner = pydantic.create_model("Part", z=(tp, ...))
+        return pydantic.create_model(f"With{tp.__name__}", part=(inner, ...))
+
+    _, components, _ = schema_of(Tuple[model(int), model(str)])
+    assert sorted(components) == ["Part", "Part2", "Withint", "Withstr"]
+
+
+class OwnSchema(pydantic.BaseModel):
+    @classmethod
+    def model_json_schema(cls, mode="validation", ref_template=""):  # type: ignore
+        return {"type": "object", "x-own": True}
+
+
+@dataclass
+class Described:
+    n: Annotated[int, pydantic.Field(description="How many.")] = 5
+
+
+class Around(pydantic.BaseModel):
+    inner: Described
+
+
+def test_models_that_describe_themselves():
+    _, components, notes = schema_of(OwnSchema)
+    assert components == {"OwnSchema": {"type": "object", "x-own": True}}
+    assert not notes
+
+
+def test_the_order_of_the_endpoints_does_not_matter():
+    for tp in (Tuple[Described, Around], Tuple[Around, Described]):
+        _, components, _ = schema_of(tp)
+        assert components["Described"]["properties"]["n"]["description"] == "How many."
+
+
+def test_a_given_schema_inside_a_pydantic_model_stays_as_it_is():
+    class Api(Client):
+        @PATCH("/")
+        def f(self, around: Around) -> None: ...
+
+    given = {
+        "type": "object",
+        "required": ["n"],
+        "x": {"$ref": "https://x.test/Around"},
+    }
+    components = exported(Api, schemas={Described: given})[0]["components"]["schemas"]
+    assert components["Described"] == given and "DescribedPatch" not in components
+
+
+def test_a_query_field_that_can_be_null_is_not_required():
+    @dataclass
+    class Needed:
+        status: Optional[str]
+        n: int
+
+    class Api(Client):
+        @GET("/")
+        def f(self, needed: Query[Needed]) -> None: ...
+
+    found = by_name(only(Api)[0])
+    assert "required" not in found["status"] and found["n"]["required"] is True

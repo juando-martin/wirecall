@@ -89,8 +89,9 @@ $ wirecall export shop.client:PetStore -o openapi.json [--check] [--title T] [--
 - Enums and literals use the values that are sent. A union is `anyOf`, because more than one
   member may fit; with one tag that all members require, it is `oneOf` with the `discriminator` and
   its mapping.
-- Pydantic models use their own schema for each direction. It describes the models inside by name only,
-  so two with the same name and the same content are taken as one.
+- Pydantic models use their own schema for each direction. A generator that extends pydantic's marks the
+  schema of each class inside, so an enum or a model has one schema wherever it is used. Titles,
+  descriptions and defaults do not count when two schemas of one class are compared.
 - A class with a hook has an empty schema and a note, unless `schemas` has one.
 
 ## What was dropped

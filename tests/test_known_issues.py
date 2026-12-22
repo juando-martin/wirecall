@@ -602,7 +602,7 @@ def test_a_plain_asyncio_cancel_logs_that_the_release_goes_on_alone(caplog):
 
     asyncio.run(main())
     assert "it goes on alone" in caplog.text
-    assert "OSError('broken')" in caplog.text
+    assert "(OSError)" in caplog.text
 
 
 def test_a_second_close_waits_while_the_body_is_closed():
@@ -718,7 +718,7 @@ def test_an_error_of_a_release_does_not_replace_a_cancellation(caplog):
         return scope.cancelled_caught
 
     assert anyio.run(main) is True
-    assert "OSError('broken')" in caplog.text
+    assert "(OSError)" in caplog.text
 
 
 def test_an_asyncio_timeout_of_a_read_waits_for_the_release_for_a_while(
@@ -911,7 +911,7 @@ def test_an_error_closing_the_body_does_not_replace_a_cancellation(caplog):
                 await response.read()
 
     asyncio.run(main())
-    assert "OSError('body broken')" in caplog.text
+    assert "(OSError)" in caplog.text
 
 
 def test_a_close_task_that_is_cancelled_is_logged(caplog):

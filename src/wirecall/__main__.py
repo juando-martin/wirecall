@@ -98,6 +98,8 @@ def _export(options: argparse.Namespace) -> int:
         text = (
             json.dumps(definition, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         )
+        # Before the file is opened, which empties it.
+        data = text.encode("utf-8")
         for note in notes:
             print(f"note: {_printable(note)}", file=sys.stderr)
         path = Path(options.output)
@@ -106,7 +108,7 @@ def _export(options: argparse.Namespace) -> int:
             print(f"{path} is {'up to date' if old == text else 'out of date'}")
             return int(old != text)
         if old != text:
-            path.write_text(text, "utf-8")
+            path.write_bytes(data)
     except (OSError, TypeError, ValueError) as error:
         print(f"wirecall: {_printable(str(error))}", file=sys.stderr)
         return 2

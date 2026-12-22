@@ -369,6 +369,7 @@ class Client(BaseClient, Service):
         settings, owner, deadline = first._settings, first._owner, first._deadline
         generator = function(*bound.args, **bound.kwargs, request=first)
         response: Optional[Response] = None
+        later = False
         try:
             request = next(generator)
             while True:
@@ -386,6 +387,9 @@ class Client(BaseClient, Service):
                     request._converter = self.converter
                     if request.timeout is None:
                         request.timeout = first.timeout
+                # Only the first request can be answered with an example.
+                request._follow_up = request._follow_up or later
+                later = True
                 try:
                     response = self.send(request, stream=stream)
                 except WirecallError as error:

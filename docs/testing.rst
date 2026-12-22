@@ -70,8 +70,8 @@ no routes:
 - ``MockTransport(examples=EXAMPLES)`` adds examples by endpoint key, such as
   ``"GET /pets/{pet_id}"``, as the :doc:`generator <openapi>` writes them. They win over
   those of the decorators. `wirecall.Endpoint.key` gives the key of an endpoint.
-- Only the first request of a call gets an example: a redirect and the next page of a
-  :doc:`paginated <pagination>` result need routes.
+- Only the first request of a call gets an example: a redirect, the next page of a
+  :doc:`paginated <pagination>` result and what a generator sends later need routes.
 - Examples are not checked when the class is created. ``check_examples(Pets)`` converts
   each one to the result type of its endpoint, or to its error model, and fails with a
   list of those that do not fit.

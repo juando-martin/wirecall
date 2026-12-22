@@ -23,8 +23,8 @@ def is_idempotent(method: str) -> bool:
 class Retry:
     """A policy for sending a request again after a failure.
 
-    Only idempotent endpoints are retried, unless the connection could not be
-    opened and so nothing was sent.
+    Only idempotent requests are retried, unless the connection could not be
+    opened and so nothing was sent. An idempotency key makes any request one.
 
     Attributes:
         attempts: How many times to send at most, the first one included.

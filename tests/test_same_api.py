@@ -39,6 +39,7 @@ from wirecall import (
     Header,
     Headers,
     Lines,
+    Middleware,
     NotFound,
     ParamMarker,
     Query,
@@ -549,3 +550,19 @@ def test_unquoted_annotations_that_exist_only_for_type_checkers():
     assert _parameter_hints(result) == {"n": int}
     with pytest.raises(TypeError, match="parameter.*Missing"):
         _parameter_hints(parameter)
+
+
+def test_middleware_is_compared_by_its_classes():
+    class Trace(Middleware): ...
+
+    class Sync(Client):
+        middleware = (Trace(),)
+
+    class Good(AsyncClient):
+        middleware = (Trace(),)
+
+    class Bad(AsyncClient): ...
+
+    assert_same_api(Sync, Good)
+    with pytest.raises(AssertionError, match="middleware"):
+        assert_same_api(Sync, Bad)
