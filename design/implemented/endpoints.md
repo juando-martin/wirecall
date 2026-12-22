@@ -157,9 +157,8 @@ class Files(Service, path="/files"):
 - The method must be a valid HTTP token, checked at import time. It is sent as written, because method names are case-sensitive.
 - An unknown method is treated as not idempotent unless `idempotent=True` says otherwise. Parameters map as for any other method.
 
-This is enough for cache purging, `QUERY` and basic WebDAV calls. Full WebDAV support is out of scope for the core and belongs in a separate package built on it, for two reasons:
+This is enough for cache purging, `QUERY` and WebDAV calls, whose bodies are [typed XML](xml.md). A complete WebDAV client is out of scope for the core and belongs in a separate package built on it; `examples/webdav.py` shows the start of one. Mind this:
 
-- **XML.** The converter handles JSON only. Raw XML works through `BodyParam(content_type="application/xml")` and a `bytes` result.
 - **`207 Multi-Status`.** It passes the status check even when individual items failed. A generator can inspect the response; a stub does not notice.
 
 ## Generic services

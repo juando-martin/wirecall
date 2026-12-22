@@ -17,7 +17,7 @@ A signature can therefore cover the exact bytes. Content that is streamed can on
 
 On a streamed `Response`, `content`, `text` and `json()` read the rest of the body first. Its `repr()` and that of its `request` hide secrets.
 
-**Default headers.** The library sets `User-Agent: wirecall/<version>` and an `Accept` header that follows the return type, because some servers otherwise answer with HTML or XML: `application/json, */*;q=0.1` where JSON is expected, `application/x-ndjson, */*;q=0.1` for `Stream[Model]`, and `*/*` elsewhere. Any header set by the author wins, with one exception: a multipart body sets its own `Content-Type`, because the type holds the boundary, unless a `Header` parameter sets it. Forms and bodies with a declared `content_type` win over the defaults of the client and the service, but not over the decorator.
+**Default headers.** The library sets `User-Agent: wirecall/<version>` and an `Accept` header that follows the return type, because some servers otherwise answer with HTML or XML: `application/json, */*;q=0.1` where JSON is expected, `application/x-ndjson, */*;q=0.1` for `Stream[Model]`, `application/xml, text/xml;q=0.9, */*;q=0.1` for `Xml[Model]`, and `*/*` elsewhere. Any header set by the author wins, with one exception: a multipart body sets its own `Content-Type`, because the type holds the boundary, unless a `Header` parameter sets it. Forms and bodies with a declared `content_type` win over the defaults of the client and the service, but not over the decorator.
 
 ```python
 class Transport(Protocol):

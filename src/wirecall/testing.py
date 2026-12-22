@@ -350,7 +350,7 @@ def _check_plan(
     Those that cannot be judged are added to ``skipped``.
     """
     from ._endpoint import error_model
-    from ._readers import JsonReader, WithResponseReader
+    from ._readers import JsonReader, WithResponseReader, custom_reader
 
     converter = client.converter  # type: ignore[attr-defined]
     endpoint = plan.endpoint
@@ -377,6 +377,9 @@ def _check_plan(
             found = (error_model(m, status) for m in models)
             wanted = next((m for m in found if m is not None), None)
             if wanted is None:
+                continue
+            if custom_reader(wanted) is not None:
+                skipped.append(f"{where}: the error model is not read from JSON")
                 continue
         if data is _NOT_JSON:
             skipped.append(f"{where}: the example is not JSON")

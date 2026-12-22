@@ -50,6 +50,12 @@
   a new request without the key from an endpoint with `idempotency_key`. Now the method that is
   sent decides, unless the request has the key. `Retry(unsafe=True)` still repeats everything. So a
   `GET` that a generator sends from a `POST` endpoint is now retried too.
+- XML: `Xml[Model]` from the new module `wirecall.xml` reads and sends XML bodies, results and
+  `error_models` with dataclasses and markers such as `XmlElement` and `XmlAttribute`. It handles
+  namespaces, lists inside an element, flags and unknown elements, refuses document types, and
+  needs only the standard library. `examples/webdav.py` shows it with WebDAV.
+- `error_models` accepts types that bring a reader of their own, with `ReadWith` or `__reader__`.
+  `error.body` is `None` when such a reader raises a `ValueError`, `TypeError` or similar.
 
 ## 0.6.0 (2026-12-21)
 

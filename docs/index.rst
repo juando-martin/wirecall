@@ -23,6 +23,7 @@ read the answer. Clients can be synchronous or :doc:`asynchronous <async>`.
    sending
    async
    webhooks
+   xml
    openapi
    testing
 

@@ -28,6 +28,8 @@
 | `Lines` type | Concrete subclass of `Stream[str]` | Works at run time and for type checkers |
 | NDJSON media type | Not checked | Servers mislabel it |
 | Other HTTP methods | `HTTP()` and `verb()` in version 1; WebDAV as a separate package | Cheap in the core, while XML and multi-status handling are not |
+| XML | A module of its own, `wirecall.xml`, with markers on the usual models | Rare in new APIs, so nobody else pays for it |
+| Document types in XML | Refused | Attacks with entities need them, APIs do not |
 | Repeated CRUD endpoints | Generic services | Declared once per API |
 | 404 for a missing object | `HTTPError`, or `None` with `none_on=404` | The common case needs no generator, but nothing is hidden by default |
 | Retrying a POST | `idempotency_key=True`; `unsafe=True` as a last resort | A key lets the server discard duplicates |

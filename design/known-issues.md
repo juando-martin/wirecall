@@ -122,4 +122,7 @@ Findings that were checked and are wrong, or have no effect:
 - **Fixes, Dec 21:**
   - An error response that offers JSON and XML gets no note about the XML. The client asks for
     JSON, so the server answers with it.
+- **XML, Dec 22:**
+  - An empty list that is sent is read back as the default of its field, if that is another list. An
+    empty list leaves no trace in XML, and a list with such a default is rare.
 - **Pages design, Dec 20:** the other 23 points were adopted in the code, or are decisions above.

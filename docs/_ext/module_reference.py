@@ -10,13 +10,14 @@ from docutils import nodes
 from docutils.statemachine import StringList
 from sphinx.util.docutils import SphinxDirective
 
-ELSEWHERE = {"wirecall.pydantic", "wirecall.cattrs", "wirecall.openapi"}
+PACKAGES = ("wirecall", "wirecall.openapi", "wirecall.xml")
+ELSEWHERE = {"wirecall.pydantic", "wirecall.cattrs", "wirecall.openapi", "wirecall.xml"}
 
 
 def public_members(module):
     """Return the names that the page of the public API describes already."""
     members = vars(importlib.import_module(module))
-    packages = [importlib.import_module(n) for n in ("wirecall", "wirecall.openapi")]
+    packages = [importlib.import_module(n) for n in PACKAGES]
     return sorted(
         name
         for package in packages

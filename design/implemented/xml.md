@@ -1,6 +1,6 @@
 # XML bodies
 
-Dec 22, 2026 · item 6 of the [roadmap](roadmap.md); reviewed
+Dec 22, 2026 · implemented, for 0.7.0; reviewed
 
 Typed XML for requests, results and errors, with the standard library only. WebDAV is the main
 case, and storage APIs in the style of S3 and Azure the check that nothing is special to it. SOAP
@@ -49,8 +49,8 @@ class Storage(Client):
 | Marker | The field is |
 | --- | --- |
 | none | A child element with the wire name of the field; `JsonName` does not count |
-| `XmlElement(name, ns=None, inside=None)` | A child element with this name; a list inside another element, if `inside` |
-| `XmlAttribute(name, ns=None)` | An attribute |
+| `XmlElement(name, ns=None, inside=None)` | A child element with this name; `inside` names an element around it, or around the items of a list, with the namespace of the class |
+| `XmlAttribute(name, ns="")` | An attribute |
 | `XmlText()` | The text of the element |
 | `XmlFlag(name, ns=None)` | A `bool`: whether an empty element is there, as `<allprop/>` |
 | `XmlRest()` | A `List[Element]` of `xml.etree`: every child element that no other field took |
@@ -76,7 +76,8 @@ class Storage(Client):
 - A field, or the items of a list, can be a union of models that `xml_model` names. Then the names
   come from the classes, and a list keeps the order: `List[Union[Set, Remove]]` holds the
   instructions of a `PROPPATCH`.
-- An untyped `Element` keeps its own name, also as the whole body, and nothing checks it.
+- An untyped `Element` keeps its own name. As the whole body and in `XmlRest`, any will do; in another
+  field it must be the name of the field, or it could not be read again.
 
 ### Values
 
@@ -84,6 +85,7 @@ class Storage(Client):
   enums, literals, or `bytes` in base64. `bool` takes `true`, `false`, `1` and `0`. `datetime` takes
   ISO 8601 and the date of HTTP headers, which WebDAV mixes in one answer.
 - White space around everything but `str` is ignored; that of a `str` is kept.
+- An element that holds a simple value cannot have others inside.
 - A class with hooks in the converter counts as text: the hook gets the text.
 - Models are dataclasses and classes with annotated attributes, also generic ones. Pydantic
   models, `TypedDict`, mappings, `Any`, other unions than those above, and lists of lists are errors
@@ -94,7 +96,8 @@ class Storage(Client):
   rest. A model is read from an empty element, so all its fields are absent.
 - A list takes every element with its name, in order. A second element for a field that is not a
   list is an error, because one would be lost.
-- `None` and `UNSET` are not sent. An empty list with `inside` sends the empty outer element.
+- `None` and `UNSET` are not sent. A single element with another default than `None` is sent as
+  `xsi:nil="true"`, because leaving it out would be read as that default. An empty list with `inside` sends the empty outer element.
 - Several fields can share one `inside`, such as `<Blob>` and `<BlobPrefix>` in the `<Blobs>` of
   Azure. The outer element is sent once, where the first of them stands.
 - Elements and attributes that no field takes are ignored, or an error with
@@ -109,6 +112,7 @@ class Storage(Client):
   `xmlns=""`.
 - Characters that XML cannot hold, such as `\x00`, are a `ValueError`, not a broken document.
   `\r` is escaped, so it survives.
+- A subclass is sent with its own fields, and as the whole body with its own name.
 
 ### Reading
 
@@ -128,21 +132,24 @@ class Storage(Client):
 
 ## Implementation
 
-- `_xml.py` has the markers, the mapping and the writer; `xml.py` exports the public names.
-- `build_reader()` gives an `XmlReader` for a type with the marker `XmlBody`, as it does for
-  `JsonBody`. `XmlBody` derives from `BodyParam`, so the checks on bodies apply.
-- `error_models` checks an `Xml[...]` model with its reader, not as JSON.
-- `build_model()` finds the fields, and the step that makes the instance moves out of
-  `Converter._read_model` to be shared. The mapping of a class is worked out once per converter,
-  class and surrounding namespace.
+- `_xml.py` has the markers, the mapping and the writer; `xml.py` exports the public names. The core
+  imports neither.
+- `XmlBody` derives from `BodyParam` and says with `_wirecall_whole` that no key of JSON can join it,
+  so the checks of the core apply without knowing XML. It brings its own reader, which
+  `build_reader()` and the check of `error_models` ask for.
+- `mapper_of()` keeps one `Mapper` per converter. It works out each class once per surrounding
+  namespace, because an unnamed class takes that of the element around it.
+- `make_instance()` in `_converter.py` builds the object for JSON and for XML.
+- The writer is our own, because the one of `xml.etree` puts a prefix on every element.
 
 ## Proof
 
-Two small clients in `examples/`: WebDAV (`PROPFIND` with typed and unknown properties, `MKCOL`,
-`MOVE`, `LOCK`) and storage in the style of S3, tested against canned answers from the RFC and the
-S3 documents, both sync and async.
+`examples/webdav.py` is a small client for WebDAV (`PROPFIND`, `PROPPATCH`, `LOCK`, `MOVE`), tested with
+documents of RFC 4918. The tests of `_xml.py` have those of S3 and Azure. No real WebDAV server
+took part.
 
 ## Left out
 
-Streams of XML; pydantic models; mixed content; schemas; canonical XML and signatures; other formats, which markers and readers from
-outside can add.
+Streams of XML; pydantic models; hooks of other converters than the default one; mixed content;
+prefixes inside values, as in `xsi:type`; schemas; canonical XML and signatures;
+`application/problem+xml`; other formats, which markers and readers from outside can add.

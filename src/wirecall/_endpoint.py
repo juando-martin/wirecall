@@ -291,6 +291,8 @@ def check_error_models(models: ErrorModels, converter: ConverterProtocol) -> Non
     Raises:
         TypeError: A key is not a status, or a type cannot be read.
     """
+    from ._readers import check_reader, custom_reader
+
     check = getattr(converter, "check", None)
     for key, tp in models.items():
         status = type(key) is int and 300 <= key < 600
@@ -299,7 +301,10 @@ def check_error_models(models: ErrorModels, converter: ConverterProtocol) -> Non
                 f"error_models has the key {key!r}; use a status from 300 to 599, "
                 f"'4XX', '5XX' or 'default'"
             )
-        if check is not None:
+        custom = custom_reader(tp)
+        if custom is not None:
+            check_reader(custom, converter)
+        elif check is not None:
             check(tp)
 
 
@@ -814,6 +819,8 @@ def _check_bodies(
             f"mark each one with Body[...] to send them as keys of one object"
         )
     if len(bodies) > 1:
+        if any(body._wirecall_whole for body in bodies):
+            raise TypeError("an XML body cannot be combined with another body")
         if any(body.content_type for body in bodies):
             raise TypeError("a raw body cannot be combined with another body")
         keys = [
@@ -936,7 +943,7 @@ def _check_json(
             isinstance(marker, BodyParam)
             and not isinstance(marker, JsonBody)
             and not marker.embed
-            and is_raw_type(info.type)
+            and (is_raw_type(info.type) or marker._wirecall_whole)
         )
         if raw or isinstance(marker, (FormParam, FileParam)):
             raise TypeError(f"json cannot change the raw body or form of {info.name!r}")

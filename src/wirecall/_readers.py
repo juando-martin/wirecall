@@ -39,6 +39,7 @@ from ._types import (
     allows_none,
     is_list,
     is_simple,
+    is_union,
     metadata,
     strip,
     type_name,
@@ -627,11 +628,31 @@ class FileReader(StreamReader):
         return text_stream(response) if self.text else byte_stream(response)
 
 
-def _custom_reader(tp: Any) -> Optional[Reader]:
-    """Return the reader that a type or its annotation brings."""
+def custom_reader(tp: Any) -> Optional[Reader]:
+    """Return the reader that a type or its annotation brings, also in ``Optional``."""
+    part = tp
+    found = _own_reader(part, tp)
+    while found is None and is_union(strip(part)):
+        # Not `without_none`, which loses the markers around a union inside.
+        parts = [
+            item
+            for item in typing.get_args(strip(part))
+            if strip(item) not in (None, NoneType)
+        ]
+        if len(parts) != 1:
+            break
+        part = parts[0]
+        found = _own_reader(part, tp)
+    return found
+
+
+def _own_reader(tp: Any, whole: Any) -> Optional[Reader]:
+    """Return the reader of one type, which is part of a ``whole`` one."""
     for item in metadata(unalias(tp)):
         if isinstance(item, ReadWith):
             return item.reader
+        if hasattr(item, "_wirecall_reader"):
+            return typing.cast(Reader, item._wirecall_reader(whole))
     bare = strip(tp)
     make = getattr(typing.get_origin(bare) or bare, "__reader__", None)
     if make is not None:
@@ -652,7 +673,7 @@ def build_reader(tp: Any) -> Reader:
     """
     if tp is NO_ANNOTATION:
         return AutoReader()
-    custom = _custom_reader(tp) or _custom_reader(without_none(tp))
+    custom = custom_reader(tp)
     if custom is not None:
         return custom
     optional = allows_none(tp)

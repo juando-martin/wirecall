@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Coroutine,
@@ -53,8 +54,34 @@ from wirecall import (
     service,
     verb,
 )
+from wirecall.xml import Xml, XmlElement, dump_xml, load_xml, xml_model
 
 T = TypeVar("T")
+
+
+@xml_model("prop", ns="DAV:")
+@dataclass
+class Prop:
+    size: Annotated[Optional[int], XmlElement("getcontentlength")] = None
+
+
+class Files(Client):
+    @GET("/{name}")
+    def prop(self, name: str) -> Xml[Prop]: ...
+    @GET("/{name}")
+    def maybe(self, name: str) -> Optional[Xml[Prop]]: ...
+    @POST("/{name}")
+    def change(self, name: str, prop: Xml[Prop]) -> None: ...
+
+
+def check_xml(files: Files) -> None:
+    assert_type(files.prop("a"), Prop)
+    assert_type(files.maybe("a"), Optional[Prop])
+    files.change("a", Prop(size=1))
+    assert_type(load_xml(b"<prop/>", Prop), Prop)
+    assert_type(dump_xml(Prop()), bytes)
+
+
 PROPFIND = verb("PROPFIND", idempotent=True)
 
 

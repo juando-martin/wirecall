@@ -426,6 +426,30 @@ Errors
 .. autoclass:: wirecall.BodyNotReplayable
    :members:
 
+XML
+---
+
+.. autodata:: wirecall.xml.Xml
+   :no-value:
+
+.. autoclass:: wirecall.xml.XmlBody
+
+.. autoclass:: wirecall.xml.XmlElement
+
+.. autoclass:: wirecall.xml.XmlAttribute
+
+.. autoclass:: wirecall.xml.XmlText
+
+.. autoclass:: wirecall.xml.XmlFlag
+
+.. autoclass:: wirecall.xml.XmlRest
+
+.. autofunction:: wirecall.xml.xml_model
+
+.. autofunction:: wirecall.xml.dump_xml
+
+.. autofunction:: wirecall.xml.load_xml
+
 Generating clients
 ------------------
 

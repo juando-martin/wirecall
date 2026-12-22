@@ -12,7 +12,17 @@ import typing
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Annotated, Any, BinaryIO, Literal, Optional, TypeVar, Union
+from typing import (
+    IO,
+    Annotated,
+    Any,
+    BinaryIO,
+    ClassVar,
+    Literal,
+    Optional,
+    TypeVar,
+    Union,
+)
 from urllib.parse import quote
 
 from ._content import BodyContent, Content, FileWindow, as_content, is_file, is_raw
@@ -852,6 +862,9 @@ class BodyParam(ParamMarker):
     name: Optional[str] = None
     embed: bool = False
     content_type: Optional[str] = None
+
+    #: Whether it has a format of its own, so that no keys of JSON can join it.
+    _wirecall_whole: ClassVar[bool] = False
 
     def check(self, param: ParamInfo, converter: ConverterProtocol) -> None:
         """Check that the type can be sent."""

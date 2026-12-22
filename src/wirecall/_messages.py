@@ -34,7 +34,6 @@ from ._errors import (
     RequestTimeout,
     ResponseTooLarge,
     TransportError,
-    WirecallError,
     default_error,
 )
 from ._headers import Headers, HeaderSource, redact_headers, redact_url
@@ -446,6 +445,10 @@ class BaseResponse(BodyReader):
     @property
     def charset(self) -> str:
         """The charset of the Content-Type header, or UTF-8."""
+        return self._declared_charset() or "utf-8"
+
+    def _declared_charset(self) -> Optional[str]:
+        """Return the charset of the Content-Type header, if it has a usable one."""
         for item in self.headers.get("content-type", "").split(";")[1:]:
             name, _, value = item.partition("=")
             if name.strip().lower() == "charset":
@@ -456,7 +459,7 @@ class BaseResponse(BodyReader):
                     return charset
                 except (LookupError, ValueError):
                     break
-        return "utf-8"
+        return None
 
     @property
     def text(self) -> str:
@@ -519,7 +522,8 @@ class BaseResponse(BodyReader):
             return None
         try:
             return self.parse(model, check=False)
-        except WirecallError:
+        except Exception:
+            # A reader from outside may raise what it likes about a strange body.
             return None
 
     def raise_for_status(self) -> None:
