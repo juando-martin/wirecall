@@ -277,3 +277,56 @@ notes:
 
    result = generate(folder / "petstore.json")
    assert result.endpoints == 2 and not result.notes
+
+From a client to a definition
+-----------------------------
+
+`wirecall.openapi.export` goes the other way: it writes the OpenAPI 3.1 definition of a client that
+you wrote by hand, for an API that has none, or a wrong one. Other tools can then show it as
+documentation, make a mock server or a client in another language, or compare it with what the
+server publishes.
+
+.. code-block:: console
+
+   $ wirecall export shop.client:Shop -o openapi.json --title "The shop" --api-version 2
+   $ wirecall export shop.client:Shop -o openapi.json --title "The shop" --api-version 2 --check
+
+``--check`` writes nothing, and fails if the file is out of date. In Python, the definition is
+plain data:
+
+.. code-block:: python
+
+   from dataclasses import dataclass
+   from typing import Optional
+   from wirecall.openapi import export
+
+   @dataclass
+   class Item:
+       name: str
+
+   class Shop(Client):
+       base_url = "https://shop.example.com"
+
+       @GET("/items/{item_id}", none_on=404)
+       def item(self, item_id: int) -> Optional[Item]:
+           """Return an item."""
+           ...
+
+   notes = []
+   definition = export(Shop, version="2", notes=notes,
+                       security={"bearer": {"type": "http", "scheme": "bearer"}})
+   operation = definition["paths"]["/items/{item_id}"]["get"]
+   assert operation["summary"] == "Return an item."
+   assert list(operation["responses"]) == ["2XX", "404"]
+
+The definition says only what the client knows, and the command lists what it leaves out:
+
+- **The success status** is ``2XX``, unless the endpoint has ``examples`` for certain ones.
+- **Error answers** come from ``error_models`` and ``none_on``.
+- **Schemas** follow the default `Converter`. A class with a hook needs one in ``schemas=``, and with
+  another converter the schemas stay open. A class has two schemas, such as ``Price`` and
+  ``PriceInput``, only if it is written differently from how it is read.
+- **Not described:** the bodies of XML, streams and pages, the answers behind generators, and methods
+  that OpenAPI does not have, such as ``PROPFIND``.
+- **Fixed headers** are left out, because they can hold keys; the notes give their names. The same goes for fixed
+  values with names such as ``api_key`` or ``token``. Other fixed values, docstrings and examples are included, so look at them before you publish the file.

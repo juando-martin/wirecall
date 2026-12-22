@@ -129,3 +129,14 @@ Findings that were checked and are wrong, or have no effect:
   - An empty list that is sent is read back as the default of its field, if that is another list. An
     empty list leaves no trace in XML, and a list with such a default is rare.
 - **Pages design, Dec 20:** the other 23 points were adopted in the code, or are decisions above.
+- **OpenAPI export, Dec 22:**
+  - With `none_on`, the schema of the success does not allow `null`, although the client accepts one.
+    The `Optional` is there for the other status, and `null` would be wrong for almost every API.
+  - A list without a default is a required parameter, although an empty one sends nothing. The class
+    says that it is required, and a definition has no other place to say so.
+  - With `examples` for some success statuses, the definition names only those, not `2XX` as well. They
+    are what the class says that the server answers.
+  - An enum or a dataclass that is used directly and also inside a pydantic model has two schemas, such
+    as `Color` and `Color2`. Pydantic gives only the names of what is inside, and describes it in
+    its own way.
+  - The export fills the caches of the plans and of the converter, as the first call does.

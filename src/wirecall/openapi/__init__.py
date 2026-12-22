@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Juan Domingo Martín
-"""Generating client code from an OpenAPI definition.
+"""Clients from OpenAPI definitions, and definitions from clients.
 
-The command ``wirecall generate`` uses this module. Importing ``wirecall`` does not
-load it.
+The commands ``wirecall generate`` and ``wirecall export`` use this module. Importing
+``wirecall`` does not load it.
 """
 
 from __future__ import annotations
@@ -16,12 +16,13 @@ from typing import Optional, Union
 from ._definition import Definition
 from ._endpoints import Endpoints, render_client, render_examples
 from ._errors import GenerateError, Notes
+from ._export import export
 from ._layout import MARK, docstring, render_file
 from ._models import Models
 from ._settings import Settings, read_settings
 from ._webhooks import render_hooks
 
-__all__ = ["GenerateError", "Generated", "generate"]
+__all__ = ["GenerateError", "Generated", "export", "generate"]
 
 _FILES = (
     "__init__.py",

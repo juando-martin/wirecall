@@ -1,6 +1,6 @@
 # Roadmap
 
-None of this is implemented.
+Everything in the table is implemented and waits for 0.7.0. There are no further proposals yet.
 
 wirecall can [generate clients](../implemented/openapi.md) from an OpenAPI definition. Features
 that give those clients more without a body matter most now, and so do those that many clients
@@ -16,5 +16,5 @@ implemented.
 | 4 | Example responses | Examples declared on an endpoint, which `MockTransport` returns without setup. See [examples-and-bound-paths.md](examples-and-bound-paths.md) |
 | 5 | Bound service paths | `api.users(5).orders`, where the service keeps `user_id` for all its endpoints. Same proposal |
 | 6 | XML | Typed XML bodies, results and errors in `wirecall.xml`. See [xml.md](../implemented/xml.md). Other formats can use markers and readers |
-| 7 | OpenAPI from a client | A definition from the endpoints of a client class. See [openapi-export.md](openapi-export.md) |
+| 7 | OpenAPI from a client | A definition from the endpoints of a client class. See [openapi-export.md](../implemented/openapi-export.md) |
 | 8 | What WebDAV needs | XML, and `PartialError` for answers that hide failures. See [partial-failures.md](../implemented/partial-failures.md). WebDAV itself stays an example |

@@ -54,6 +54,8 @@
   `error_models` with dataclasses and markers such as `XmlElement` and `XmlAttribute`. It handles
   namespaces, lists inside an element, flags and unknown elements, refuses document types, and
   needs only the standard library. `examples/webdav.py` shows it with WebDAV.
+- `wirecall export module:Class -o openapi.json` and `wirecall.openapi.export()` write the OpenAPI
+  3.1 definition of a client class. It says only what the class knows, and lists the rest.
 - `PartialError`, for methods around endpoints that report a success although parts failed, such as
   bulk calls and `207 Multi-Status`. It has the whole answer and the failures.
 - `error_models` accepts types that bring a reader of their own, with `ReadWith` or `__reader__`.

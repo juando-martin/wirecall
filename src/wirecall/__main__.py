@@ -5,8 +5,12 @@
 from __future__ import annotations
 
 import argparse
+import importlib
+import json
+import os
 import sys
-from typing import Optional, Sequence
+from pathlib import Path
+from typing import Any, Optional, Sequence
 
 from ._version import __version__
 
@@ -39,16 +43,88 @@ def _parser() -> argparse.ArgumentParser:
     command.add_argument(
         "-v", "--verbose", action="store_true", help="list every place of each note"
     )
+    command = commands.add_parser(
+        "export",
+        help="write the OpenAPI definition of a client class",
+        description="Write the OpenAPI 3.1 definition of a client class, which is "
+        "imported for it.",
+    )
+    command.add_argument("client", help="the class, such as shop.client:Shop")
+    command.add_argument("-o", "--output", required=True, help="the JSON file to write")
+    command.add_argument("--title", help="the title; by default, the name of the class")
+    command.add_argument(
+        "--api-version", default="0.0.0", help="the version of the API"
+    )
+    command.add_argument(
+        "--check",
+        action="store_true",
+        help="write nothing, and fail if the file is out of date",
+    )
     return parser
+
+
+def _load(name: str) -> Any:
+    """Import a class given as ``module:Class``.
+
+    Raises:
+        ValueError: There is no such class.
+    """
+    module, colon, attribute = name.partition(":")
+    if not (module and colon and attribute):
+        raise ValueError(f"{name!r} is not of the form module:Class")
+    # As `python -m` does, but not the command itself.
+    sys.path.insert(0, os.getcwd())
+    try:
+        found = importlib.import_module(module)
+    except ModuleNotFoundError as error:
+        raise ValueError(f"cannot import {module}: {error}") from error
+    if not hasattr(found, attribute):
+        raise ValueError(f"{module} has no {attribute}")
+    return getattr(found, attribute)
+
+
+def _export(options: argparse.Namespace) -> int:
+    """Run ``wirecall export``."""
+    from .openapi import export
+
+    notes: list[str] = []
+    try:
+        definition = export(
+            _load(options.client),
+            title=options.title,
+            version=options.api_version,
+            notes=notes,
+        )
+        text = (
+            json.dumps(definition, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        )
+        for note in notes:
+            print(f"note: {_printable(note)}", file=sys.stderr)
+        path = Path(options.output)
+        old = path.read_text("utf-8") if path.exists() else None
+        if options.check:
+            print(f"{path} is {'up to date' if old == text else 'out of date'}")
+            return int(old != text)
+        if old != text:
+            path.write_text(text, "utf-8")
+    except (OSError, TypeError, ValueError) as error:
+        print(f"wirecall: {_printable(str(error))}", file=sys.stderr)
+        return 2
+    count = sum(len(item) for item in definition["paths"].values())
+    done = "no changes" if old == text else "written"
+    print(f"{path}: {count} operations; {done}")
+    return 0
 
 
 def main(arguments: Optional[Sequence[str]] = None) -> int:
     """Run the command.
 
     Returns:
-        0 for success, 1 if ``--check`` found old files, 2 for an error.
+        0 for success, 1 if ``--check`` found something out of date, 2 for an error.
     """
     options = _parser().parse_args(arguments)
+    if options.command == "export":
+        return _export(options)
     from .openapi import GenerateError, generate
 
     try:

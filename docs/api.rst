@@ -462,3 +462,8 @@ Generating clients
    :members:
 
 .. autoexception:: wirecall.openapi.GenerateError
+
+Describing clients
+------------------
+
+.. autofunction:: wirecall.openapi.export
