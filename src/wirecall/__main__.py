@@ -86,6 +86,11 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
         f"{options.output}: {result.endpoints} endpoints and {result.models} models; "
         f"{done}"
     )
+    if "examples.py" in result.changed:
+        print(
+            "examples.py has the examples of the definition as they are; check that "
+            "they hold nothing that should not be shared"
+        )
     return 0
 
 

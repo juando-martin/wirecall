@@ -61,6 +61,8 @@ Endpoints
 
 .. autofunction:: wirecall.endpoint_of
 
+.. autoclass:: wirecall.MockResponse
+
 .. autodata:: wirecall.ErrorModels
    :no-value:
 

@@ -5,53 +5,120 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import json as jsonlib
 import socket
 import ssl
 import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import Any, Optional, Self, Union
 from urllib.parse import urlsplit
 
 from ._clock import Clock, set_clock
 from ._content import AsyncContent, BodyContent, Content
+from ._endpoint import endpoint_of
+from ._examples import (
+    ExampleTable,
+    MockResponse,
+    Piece,
+    check_examples_option,
+    example_response,
+)
 from ._headers import Headers, HeaderSource
 from ._messages import AsyncResponse, Request, Response
 from ._same_api import assert_same_api
-
-Piece = Union[bytes, Exception]
-
-
-@dataclass
-class MockResponse:
-    """A canned response.
-
-    Attributes:
-        status: The HTTP status.
-        json: Data to send as JSON.
-        content: The raw body. A list of pieces arrives one by one, and an
-            exception among them is raised at that point.
-        headers: The header fields.
-    """
-
-    status: int = 200
-    json: Any = None
-    content: Union[bytes, str, Sequence[Piece]] = b""
-    headers: HeaderSource = field(default_factory=dict)
-
 
 Answer = Union[MockResponse, Exception, Callable[[Request], MockResponse]]
 
 
 class BaseMockTransport:
-    """What `MockTransport` and `AsyncMockTransport` share."""
+    """What `MockTransport` and `AsyncMockTransport` share.
 
-    def __init__(self) -> None:
+    Args:
+        examples: ``True`` answers a request that no route fits with an example
+            response of its endpoint. A mapping by endpoint key, such as
+            ``{"GET /pet/{pet_id}": {200: {...}}}``, adds examples, which win
+            over those of the decorators. ``False``, the default, uses none.
+    """
+
+    def __init__(self, *, examples: Union[bool, ExampleTable] = False) -> None:
         self.requests: list[Request] = []
         self.closed = False
         self._routes: list[tuple[str, str, list[Answer]]] = []
         self._lock = threading.Lock()
+        self._chosen: dict[str, int] = {}
+        if isinstance(examples, bool):
+            self._examples_on, self._table = examples, {}
+        elif isinstance(examples, Mapping):
+            for key, table in examples.items():
+                try:
+                    check_examples_option(table)
+                except TypeError as error:
+                    raise TypeError(f"{key}: {error}") from None
+            self._examples_on, self._table = True, dict(examples)
+        else:
+            raise TypeError("examples must be True, False or a mapping by endpoint")
+
+    def use_example(self, endpoint: Any, status: int) -> Self:
+        """Choose the example that later calls of an endpoint get.
+
+        Args:
+            endpoint: An endpoint of an instance, such as ``api.pets.get``, which
+                knows the paths of the services around it, or its key, such as
+                ``"GET /pet/{pet_id}"``.
+            status: The status of the example.
+
+        Returns:
+            The transport.
+
+        Raises:
+            TypeError: The endpoint comes from a class, or is not one.
+            KeyError: The endpoint has no example with that status.
+        """
+        if isinstance(endpoint, str):
+            key = endpoint
+        else:
+            if not inspect.ismethod(endpoint):
+                raise TypeError(
+                    "use_example() needs an endpoint of an instance, such as "
+                    "api.pets.get, or a key such as 'GET /pet/{pet_id}'; one of a "
+                    "class does not know where the class is attached"
+                )
+            found = endpoint_of(endpoint)
+            key = found.key
+            if status not in self._examples_of(key, found.options.get("examples")):
+                raise KeyError(f"{key} has no example with the status {status}")
+        with self._lock:
+            self._chosen[key] = status
+        return self
+
+    def _examples_of(self, key: str, declared: Any) -> dict[int, Any]:
+        """Return the examples of an endpoint, those of the transport first."""
+        return {**(declared or {}), **self._table.get(key, {})}
+
+    def _example(self, request: Request) -> Optional[MockResponse]:
+        """Return the example that answers a request, if any."""
+        endpoint = request.endpoint
+        if not self._examples_on or endpoint is None or request._follow_up:
+            return None
+        key = endpoint.key
+        examples = self._examples_of(key, endpoint.options.get("examples"))
+        status = self._chosen.get(key)
+        if status is not None:
+            if status not in examples:
+                raise AssertionError(f"{key} has no example with the status {status}")
+            return example_response(status, examples[status])
+        success = sorted(s for s in examples if 200 <= s < 300)
+        if not success:
+            return None
+        return example_response(success[0], examples[success[0]])
 
     def on(
         self,
@@ -106,18 +173,45 @@ class BaseMockTransport:
         return answer
 
     def _find(self, request: Request) -> Answer:
-        """Return the next answer of the route that fits a request."""
+        """Return the next answer of the route that fits a request, or an example."""
         for method, url, answers in self._routes:
             if method == request.method and _matches(url, request.url):
                 return answers.pop(0) if len(answers) > 1 else answers[0]
+        example = self._example(request)
+        if example is not None:
+            return example
         routes = "\n".join(f"  {m} {u}" for m, u, _ in self._routes) or "  (none)"
-        raise AssertionError(f"no route for {request.describe()}; routes:\n{routes}")
+        raise AssertionError(
+            f"no route for {request.describe()}{self._why_no_example(request)}; "
+            f"routes:\n{routes}"
+        )
+
+    def _why_no_example(self, request: Request) -> str:
+        """Say why no example answered a request, for the message."""
+        endpoint = request.endpoint
+        if endpoint is None:
+            return ""
+        key = endpoint.key
+        if not self._examples_on:
+            if endpoint.options.get("examples") or key in self._table:
+                return f" ({key} has examples; MockTransport(examples=True) uses them)"
+            return ""
+        if request._follow_up:
+            return f" ({key}: a redirect or a later page gets no example)"
+        return f" ({key} has no 2xx example)"
 
 
 class MockTransport(BaseMockTransport):
     """A transport that replays canned responses and records the requests.
 
-    A request that matches no route fails the test with an `AssertionError`.
+    A request that matches no route fails the test with an `AssertionError`,
+    unless ``examples`` is given and its endpoint has an example response.
+
+    Args:
+        examples: ``True`` answers a request that no route fits with an example
+            response of its endpoint. A mapping by endpoint key, such as
+            ``{"GET /pet/{pet_id}": {200: {...}}}``, adds examples, which win
+            over those of the decorators. ``False``, the default, uses none.
 
     Attributes:
         requests: The requests so far, after authentication. Their content has
@@ -173,6 +267,144 @@ class AsyncMockTransport(BaseMockTransport):
 
     async def __aexit__(self, *exc: object) -> None:
         await self.close()
+
+
+def check_examples(client: type, examples: Optional[ExampleTable] = None) -> list[str]:
+    """Check that the example responses of a client fit its types.
+
+    A 2xx example in JSON must convert to the result type of its endpoint, and
+    any other one to the error model of its status, if there is one.
+
+    Args:
+        client: The client class.
+        examples: More examples by endpoint key, as `MockTransport` takes them,
+            such as those that the generator writes.
+
+    Returns:
+        The examples that could not be judged without calling the endpoint, such
+        as those of generators, streams and `Response` results, as
+        ``"GET /path 200: why"``.
+
+    Raises:
+        AssertionError: Some examples do not fit, or a key of ``examples`` is no
+            endpoint of the client. The message lists them.
+    """
+    table = dict(examples or {})
+    failed: list[str] = []
+    skipped: list[str] = []
+    seen: set[str] = set()
+    # Each endpoint by itself: two with one key, such as with another fixed
+    # query, have examples and result types of their own.
+    for plan in _all_plans(client):
+        seen.add(plan.endpoint.key)
+        failed += _check_plan(plan, client, table, skipped)
+    unknown = sorted(set(table) - seen)
+    failed += [
+        f"{key}: no endpoint of {client.__name__} has this key" for key in unknown
+    ]
+    if failed:
+        raise AssertionError("examples that do not fit:\n  " + "\n  ".join(failed))
+    return skipped
+
+
+def _all_plans(client: type) -> list[Any]:
+    """Return the plans of all endpoints of a client, making those still missing.
+
+    A model defined after the client has no plan until the first call.
+
+    Raises:
+        TypeError: It is no client class, or is generic, or a type that an
+            endpoint names does not exist.
+    """
+    from ._base import _tree
+    from ._endpoint import Unresolved, endpoints_of, make_plan
+
+    plans = getattr(client, "_plans", None)
+    if plans is None:
+        raise TypeError("check_examples() needs a client class")
+    if getattr(client, "__parameters__", ()):
+        raise TypeError(
+            f"{client.__name__} is generic; check a subclass that fills it in"
+        )
+    converter = client.converter  # type: ignore[attr-defined]
+    found = []
+    for owner, prefix, names in _tree(client, ""):
+        for declaration in endpoints_of(owner).values():
+            plan = plans.get((declaration, owner, prefix, names))
+            if plan is None:
+                try:
+                    plan = make_plan(declaration, owner, prefix, converter, names)
+                except Unresolved as error:
+                    raise TypeError(
+                        f"{owner.__name__}.{declaration.name}: {error}"
+                    ) from error
+            found.append(plan)
+    return found
+
+
+def _check_plan(
+    plan: Any, client: type, table: Mapping[str, Any], skipped: list[str]
+) -> list[str]:
+    """Check the examples of one endpoint, and return those that do not fit.
+
+    Those that cannot be judged are added to ``skipped``.
+    """
+    from ._endpoint import error_model
+    from ._readers import JsonReader, WithResponseReader
+
+    converter = client.converter  # type: ignore[attr-defined]
+    endpoint = plan.endpoint
+    key = endpoint.key
+    failed: list[str] = []
+    given = {**endpoint.options.get("examples", {}), **table.get(key, {})}
+    reader = plan.spec.reader
+    if isinstance(reader, WithResponseReader):
+        reader = reader.inner
+    models = (
+        endpoint.options.get("error_models", {}),
+        getattr(plan.spec.owner, "error_models", {}),
+        getattr(client, "error_models", {}),
+    )
+    for status, value in sorted(given.items()):
+        data = _example_data(value)
+        where = f"{key} {status}"
+        if 200 <= status < 300:
+            if plan.spec.generator or not isinstance(reader, JsonReader):
+                skipped.append(f"{where}: the result is not read from JSON")
+                continue
+            wanted = reader.type
+        else:
+            found = (error_model(m, status) for m in models)
+            wanted = next((m for m in found if m is not None), None)
+            if wanted is None:
+                continue
+        if data is _NOT_JSON:
+            skipped.append(f"{where}: the example is not JSON")
+            continue
+        try:
+            converter.structure(data, wanted)
+        except Exception as error:
+            failed.append(f"{where}: {type(error).__name__}: {error}")
+    return failed
+
+
+_NOT_JSON = object()
+
+
+def _example_data(value: Any) -> Any:
+    """Return the JSON data of an example, or ``_NOT_JSON``."""
+    if not isinstance(value, MockResponse):
+        return value
+    if value.json is not None:
+        return value.json
+    content = value.content
+    media = Headers(value.headers).get("Content-Type", "")
+    if isinstance(content, (bytes, str)) and "json" in media:
+        try:
+            return jsonlib.loads(content)
+        except ValueError:
+            return _NOT_JSON
+    return _NOT_JSON
 
 
 def _matches(pattern: str, url: str) -> bool:
@@ -437,4 +669,5 @@ __all__ = [
     "read_request",
     "reply",
     "assert_same_api",
+    "check_examples",
 ]

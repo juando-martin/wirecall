@@ -174,6 +174,7 @@ class Settings:
         forms: The kinds of client to write.
         lenient: Whether every field of a received model may be missing.
         descriptions: Whether to copy the descriptions of parameters and fields.
+        examples: Whether to write the example responses into ``examples.py``.
         services: New names of services, by tag.
         models: New names of models, by the name in the definition.
         optional_fields: Fields that may be missing, by model.
@@ -189,6 +190,7 @@ class Settings:
     forms: list[Form] = field(default_factory=lambda: ["sync", "async"])
     lenient: bool = False
     descriptions: bool = True
+    examples: bool = True
     services: dict[str, str] = field(default_factory=dict)
     models: dict[str, str] = field(default_factory=dict)
     optional_fields: dict[str, list[str]] = field(default_factory=dict)

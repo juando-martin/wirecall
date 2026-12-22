@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from ._definition import Definition
-from ._endpoints import Endpoints, render_client
+from ._endpoints import Endpoints, render_client, render_examples
 from ._errors import GenerateError, Notes
 from ._layout import MARK, docstring, render_file
 from ._models import Models
@@ -23,7 +23,14 @@ from ._webhooks import render_hooks
 
 __all__ = ["GenerateError", "Generated", "generate"]
 
-_FILES = ("__init__.py", "models.py", "client.py", "async_client.py", "webhooks.py")
+_FILES = (
+    "__init__.py",
+    "models.py",
+    "client.py",
+    "async_client.py",
+    "webhooks.py",
+    "examples.py",
+)
 
 
 @dataclass
@@ -121,6 +128,15 @@ def _build(source: Definition, settings: Settings) -> Generated:
         body = render_hooks(title, *hooks, models.camel, models.best)
         doc = f"What {title} sends to you."
         files["webhooks.py"] = render_file(doc, body, local)
+    examples = render_examples(api)
+    if examples:
+        doc = (
+            f"Example responses of {title}, for tests: "
+            f"MockTransport(examples=EXAMPLES)."
+        )
+        # Long texts of the definition cannot be broken.
+        body = f"# ruff: noqa: E501\n{examples}"
+        files["examples.py"] = render_file(doc, body, library={"MockResponse"})
     count = sum(len(service.endpoints) for service in api.services)
     return Generated(
         files, notes.all(), count, len(models.classes), server=api.base_url
@@ -152,10 +168,10 @@ def _compare(result: Generated, folder: Path) -> None:
         elif name == "__init__.py" and there is not None and not ours:
             # A package may have an own one, to export what it likes.
             del result.files[name]
-        elif name == "webhooks.py" and there is not None and not ours:
-            # Probably the code that receives them; it stays.
+        elif name in ("webhooks.py", "examples.py") and there is not None and not ours:
+            # Probably code of the author for the same purpose; it stays.
             del result.files[name]
-            what = "own webhooks.py, which stays; the webhooks were left out"
+            what = f"own {name}, which stays; the {name[:-3]} were left out"
             result.notes.setdefault(what, []).append(str(folder / name))
         elif there is not None and not ours:
             raise GenerateError(

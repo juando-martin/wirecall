@@ -299,6 +299,7 @@ class Sender(Generic[ResponseT]):
             BodyNotReplayable: The body would have to be sent again.
         """
         new = request.copy()
+        new._follow_up = True
         try:
             target = urlsplit(response.resolve(location))
             host = target.netloc.rpartition("@")[2]

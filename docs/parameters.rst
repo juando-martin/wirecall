@@ -67,6 +67,54 @@ A value marked ``secret=True`` is hidden in logs and error messages. A path valu
 that is empty or contains a ``..`` segment raises a `ValueError`, because it could
 reach another endpoint.
 
+Values in service paths
+-----------------------
+
+A placeholder in the path of a service is a parameter of each of its endpoints. To give
+the value only once, annotate the placeholder in the service, and call the service with
+the value:
+
+.. code-block:: python
+
+   class Orders(Service, path="/orders"):
+       @GET()
+       def list_all(self) -> bytes: ...
+
+       @GET("/{order_id}")
+       def get(self, order_id: int) -> bytes: ...
+
+   class User(Service, path="/users/{user_id}"):
+       user_id: int
+       orders = service(Orders)
+
+       @GET()
+       def get(self) -> bytes: ...
+
+   class Accounts(Client):
+       users = service(User)
+
+   api = Accounts("https://api.example.com")
+   user = api.users(5)
+   assert build_request(user.get).url.endswith("/users/5")
+   assert build_request(user.orders.get, 12).url.endswith("/users/5/orders/12")
+   assert user.user_id == 5
+
+Each call gives a new service, and runs its ``__init__``, so two users never share state
+such as a cache. Settings of ``api.users``, such as a timeout, also apply to it.
+
+The value is checked at once, so ``api.users("")`` raises a `ValueError`. An endpoint
+called without it, as in ``api.users.get()``, raises a `TypeError`; type checkers do not
+notice this mistake. They do not check the values either, unless the service declares
+their types:
+
+.. code-block:: python
+
+   from typing import Self
+
+   class Customer(User):
+       def __call__(self, user_id: int) -> Self:
+           return super().__call__(user_id)
+
 Query models
 ------------
 

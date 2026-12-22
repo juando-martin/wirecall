@@ -18,6 +18,7 @@ wirecall generate openapi.json --output src/petstore
 | `client.py` | The sync services and the client |
 | `async_client.py` | The same in async form |
 | `webhooks.py` | The [webhooks](webhooks.md) and callbacks that the API sends, if it has any |
+| `examples.py` | The example responses, by endpoint key and status, if there are any. Only tests import it |
 | `__init__.py` | Only a docstring, so that importing one form does not load the other |
 
 ```python
@@ -163,6 +164,11 @@ says `Optional`.
   it stays in `error.response`.
 - **Webhooks and callbacks** go into `webhooks.py`, with a [`Webhook`](webhooks.md#generated-code) for
   each and its model in `models.py`.
+- **Example responses** go into `examples.py`, keyed by the generated method and path, so
+  `/bookings/{bookingId}` becomes `GET /bookings/{booking_id}`. Each status gets the example of the
+  media type that the endpoint reads; ranges, `default`, `externalValue`, examples over 64 KiB or
+  50 levels deep, and those of two endpoints with one key are left out with a note. See the
+  [design](../proposed/examples-and-bound-paths.md#generated-clients).
 - Links, cookie parameters and XML are reported.
 
 ## What wirecall got for it

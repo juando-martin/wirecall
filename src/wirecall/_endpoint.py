@@ -127,6 +127,10 @@ class EndpointOptions(TypedDict, total=False):
         pagination: How the pages of a list are linked: `CursorPages`, `LinkPages`,
             `OffsetPages` or `NumberPages`. The result type is then `Paginated` or
             `AsyncPaginated`.
+        examples: Example responses by status, for tests: JSON data as the
+            server sends it, or a `wirecall.MockResponse`. Sending ignores them;
+            a `wirecall.testing.MockTransport` with ``examples=True`` answers
+            with them.
     """
 
     headers: Mapping[str, Optional[str]]
@@ -150,6 +154,7 @@ class EndpointOptions(TypedDict, total=False):
     multipart: bool
     base_url: str
     pagination: Pagination
+    examples: Mapping[int, Any]
 
 
 class EndpointDecorator(Protocol):
@@ -191,6 +196,14 @@ class Endpoint:
     options: EndpointOptions
     signature: inspect.Signature = field(compare=False)
 
+    @property
+    def key(self) -> str:
+        """The method and the path with placeholders, such as ``GET /pet/{pet_id}``.
+
+        Example responses are found by it.
+        """
+        return f"{self.method} {self.path or '/'}"
+
 
 @dataclass(eq=False)
 class Declaration:
@@ -219,6 +232,7 @@ class Spec:
     reader: Reader
     none_on: frozenset[int]
     hints: dict[str, Any]
+    bound: list[str]
 
 
 class Unresolved(Exception):
@@ -523,6 +537,7 @@ def analyse(
     wire_name: Callable[[str], str],
     *,
     whole: bool = True,
+    bound: frozenset[str] = frozenset(),
 ) -> Spec:
     """Decide where each parameter goes and how the result is read.
 
@@ -532,6 +547,7 @@ def analyse(
         prefix: The path in front of the endpoint's own.
         wire_name: Turns a Python name into the one of the API.
         whole: Whether the prefix is complete, so that every placeholder is known.
+        bound: The placeholders whose values the services bind.
 
     Raises:
         TypeError: The declaration is not valid.
@@ -539,7 +555,7 @@ def analyse(
     """
     name = f"{owner.__name__}.{declaration.name}"
     try:
-        return _analyse(declaration, owner, name, prefix, wire_name, whole)
+        return _analyse(declaration, owner, name, prefix, wire_name, whole, bound)
     except TypeError as error:
         raise TypeError(f"{name}: {error}") from error
 
@@ -551,6 +567,7 @@ def _analyse(
     prefix: str,
     wire_name: Callable[[str], str],
     whole: bool,
+    bound: frozenset[str],
 ) -> Spec:
     """Work out the parameters and the result of an endpoint."""
     function, options = declaration.function, declaration.options
@@ -614,7 +631,7 @@ def _analyse(
         )
     if not generator and any(info.type is _request_type() for info, _ in parameters):
         raise TypeError("a stub cannot have a Request parameter; use a generator")
-    _check_placeholders(open_names, parameters, path)
+    _check_placeholders(open_names, parameters, path, bound)
     parameters = _check_bodies(declaration.method, parameters, unmarked_bodies, whole)
 
     result = hints.get("return", NO_ANNOTATION)
@@ -644,6 +661,7 @@ def _analyse(
         reader,
         none_on,
         hints,
+        [name for name in open_names if name in bound],
     )
 
 
@@ -730,7 +748,10 @@ def _check_unmarked(info: ParamInfo) -> None:
 
 
 def _check_placeholders(
-    names: list[str], parameters: list[tuple[ParamInfo, ParamMarker]], path: str
+    names: list[str],
+    parameters: list[tuple[ParamInfo, ParamMarker]],
+    path: str,
+    bound: frozenset[str],
 ) -> None:
     """Check that the path and the path parameters agree."""
     filled = [
@@ -739,7 +760,14 @@ def _check_placeholders(
         if isinstance(marker, PathParam)
     ]
     _check_once(filled, "fill the placeholder")
-    missing = [name for name in names if name not in filled]
+    for info, marker in parameters:
+        if isinstance(marker, PathParam) and (marker.name or info.name) in bound:
+            raise TypeError(
+                f"the parameter {info.name!r} fills the placeholder "
+                f"{{{marker.name or info.name}}}, which a service binds already; "
+                f"remove the parameter, or the annotation in the service"
+            )
+    missing = [name for name in names if name not in filled and name not in bound]
     if missing:
         raise TypeError(
             f"the path {path!r} needs a parameter for "
@@ -860,6 +888,10 @@ def _check_options(
     rate_limit = options.get("request_rate_limit")
     if rate_limit is not None:
         as_limits(rate_limit)
+    if "examples" in options:
+        from ._examples import check_examples_option
+
+        check_examples_option(options["examples"])
     chunk_size = options.get("chunk_size", 1)
     if not isinstance(chunk_size, int) or chunk_size < 1:
         raise TypeError("chunk_size must be a positive integer")
@@ -1009,9 +1041,15 @@ class Plan:
 
 
 def make_plan(
-    declaration: Declaration, owner: type, prefix: str, converter: ConverterProtocol
+    declaration: Declaration,
+    owner: type,
+    prefix: str,
+    converter: ConverterProtocol,
+    bound: frozenset[str] = frozenset(),
 ) -> Plan:
     """Check an endpoint with the converter of a client and prepare its calls.
+
+    ``bound`` has the placeholders whose values the services bind.
 
     Raises:
         TypeError: The declaration is not valid.
@@ -1019,7 +1057,7 @@ def make_plan(
     """
     from ._readers import check_reader
 
-    spec = analyse(declaration, owner, prefix, converter.wire_name)
+    spec = analyse(declaration, owner, prefix, converter.wire_name, bound=bound)
     try:
         for info, marker in spec.parameters:
             marker.check(info, converter)

@@ -122,6 +122,8 @@ class Request:
         self.content = content
         self.timeout: Timeout = timeout
         self.endpoint: Optional[Endpoint] = None
+        # A redirect or a later page, which example responses do not answer.
+        self._follow_up = False
         self._deadline: Optional[Deadline] = None
         self._converter: Optional[ConverterProtocol] = None
         self._secret_headers: frozenset[str] = frozenset()

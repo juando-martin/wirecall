@@ -642,6 +642,7 @@ class Loop(Generic[T]):
             following = None
             if not step.last:
                 following = source.prepared(step.value)
+                following._follow_up = True
                 self._check_progress(request, following)
             body = self._fingerprint(style, data, step, response)
         except _Misplaced as error:

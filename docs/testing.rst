@@ -5,6 +5,7 @@ Testing a client
 sent:
 
 .. setup
+   from dataclasses import dataclass
    from typing import Optional
    from wirecall import *
 
@@ -30,6 +31,50 @@ wait, or turn the client's limit off with ``request_rate_limit=None``.
 
 `wirecall.testing.AsyncMockTransport` does the same for an :doc:`asynchronous client
 <async>`.
+
+Example responses
+-----------------
+
+An endpoint can carry example responses, by status. A mock transport made with
+``examples=True`` answers with them, so a test of code that calls many endpoints needs
+no routes:
+
+.. code-block:: python
+
+   @dataclass
+   class Pet:
+       id: int
+       name: str
+
+   class Pets(Client):
+       @GET("/pets/{pet_id}", examples={
+           200: {"id": 1, "name": "Rex"},
+           404: MockResponse(404, json={"title": "No such pet"}),
+       })
+       def get(self, pet_id: int) -> Pet: ...
+
+   mock = MockTransport(examples=True)
+   pets = Pets("https://api.example.com", transport=mock)
+   assert pets.get(7).name == "Rex"           # the lowest 2xx example
+   mock.use_example(pets.get, 404)            # later calls get this one
+   try:
+       pets.get(7)
+   except NotFound as error:
+       assert error.response.status_code == 404
+
+- An example is the body as the server sends it, with the names on the wire, or a
+  `wirecall.MockResponse` for other media types, headers or a stream in pieces.
+  ``None`` is the JSON ``null``.
+- A route of ``on()`` wins over an example. Without ``examples=True``, examples are not
+  used, and a request without a route fails the test, as before.
+- ``MockTransport(examples=EXAMPLES)`` adds examples by endpoint key, such as
+  ``"GET /pets/{pet_id}"``, as the :doc:`generator <openapi>` writes them. They win over
+  those of the decorators. `wirecall.Endpoint.key` gives the key of an endpoint.
+- Only the first request of a call gets an example: a redirect and the next page of a
+  :doc:`paginated <pagination>` result need routes.
+- Examples are not checked when the class is created. ``check_examples(Pets)`` converts
+  each one to the result type of its endpoint, or to its error model, and fails with a
+  list of those that do not fit.
 
 `wirecall.testing.ScriptServer` is a real server on 127.0.0.1 whose every byte is
 up to the test. It can stall, send half a body, or hang up:
@@ -88,3 +133,6 @@ Reference
 .. automodule:: wirecall.testing
    :members:
    :inherited-members:
+   :exclude-members: MockResponse
+
+`wirecall.MockResponse` is importable from here too.

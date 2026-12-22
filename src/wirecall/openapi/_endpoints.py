@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -125,6 +126,8 @@ class Endpoint:
         options: The options of the decorator, as code.
         errors: The models for error bodies.
         doc: The docstring.
+        key: The method and the whole path, as `wirecall.Endpoint.key` gives.
+        examples: The example responses by status: JSON data, or a `Text`.
     """
 
     name: str
@@ -136,6 +139,23 @@ class Endpoint:
     options: dict[str, str]
     errors: dict[Any, str]
     doc: str
+    key: str = ""
+    examples: dict[int, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Text:
+    """An example that is not plain JSON: a body with its media type.
+
+    Attributes:
+        media: The media type.
+        data: JSON data for a JSON media type, or the text of the body.
+        json: Whether the data is JSON.
+    """
+
+    media: str
+    data: Any
+    json: bool
 
 
 @dataclass(frozen=True)
@@ -267,6 +287,7 @@ class Endpoints:
                     self._about_tag(label),
                 )
             )
+        _share_no_examples(services, self.notes)
         # After the endpoints, so that their models keep the names they had.
         for name_data_place in self._callbacks:
             self.callbacks += self.hooks.callbacks(*name_data_place)
@@ -625,6 +646,8 @@ class Endpoints:
                 break
         if data.get("callbacks"):
             self._callbacks.append((name, data, operation.place))
+        verb = operation.verb
+        method = verb.upper() if verb in VERBS else verb
         return Endpoint(
             name,
             operation,
@@ -635,7 +658,89 @@ class Endpoints:
             options,
             self._errors(operation, base),
             self._doc(operation, [*first, *rest], more),
+            f"{method} {path or '/'}",
+            self._examples(operation, variant),
         )
+
+    def _examples(self, operation: Operation, variant: Variant) -> dict[int, Any]:
+        """Return the example responses of an operation, by status.
+
+        Each status gets the example of the media type that the endpoint reads,
+        chosen as for the result. Ranges such as ``2XX`` and ``default`` have no
+        status to answer with.
+        """
+        if not self.settings.examples:
+            return {}
+        where = operation.place
+        found: dict[int, Any] = {}
+        for code, raw in _dict(operation.data.get("responses")).items():
+            if not (len(code) == 3 and code.isdigit() and 100 <= int(code) <= 599):
+                continue
+            status = int(code)
+            response, _ = self.definition.follow(raw, where)
+            content = {
+                k: v
+                for k, v in _dict(_dict(response).get("content")).items()
+                if "/" in k and isinstance(v, dict)
+            }
+            if 200 <= status < 300:
+                content = {
+                    k: v for k, v in content.items() if _is_events(k) == variant.events
+                }
+                wish = operation.settings.result_media
+                if wish in content:
+                    content = {wish: content[wish]}
+            if not content:
+                continue
+            media = min(content, key=_media_rank)
+            value = self._example_value(content[media], where)
+            if value is not _ABSENT:
+                entry = self._example_entry(media, value, where)
+                if entry is not _ABSENT:
+                    found[status] = entry
+        return found
+
+    def _example_value(self, media: Json, where: str) -> Any:
+        """Return the example of a media type, or ``_ABSENT``."""
+        if "example" in media:
+            return media["example"]
+        examples = _dict(media.get("examples"))
+        if not examples:
+            return _ABSENT
+        first, _ = self.definition.follow(next(iter(examples.values())), where)
+        first = _dict(first)
+        if "value" in first:
+            return first["value"]
+        if "externalValue" in first:
+            self.notes.add("example in another file (externalValue), left out", where)
+        return _ABSENT
+
+    def _example_entry(self, media: str, value: Any, where: str) -> Any:
+        """Return an example as it is written, or ``_ABSENT`` with a note."""
+        try:
+            text = json.dumps(value, default=_iso, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            self.notes.add("example with no JSON form, left out", where)
+            return _ABSENT
+        if len(text) > _EXAMPLE_LIMIT:
+            self.notes.add("example larger than 64 KiB, left out", where)
+            return _ABSENT
+        data = json.loads(text)
+        if _depth(data) > _EXAMPLE_DEPTH:
+            # Each level is a bracket, and Python reads only so many.
+            self.notes.add("example nested too deeply, left out", where)
+            return _ABSENT
+        bare = media.split(";")[0].strip().lower()
+        if _is_json(bare):
+            if bare == "application/json" or data is None:
+                return data
+            return Text(media, data, True)
+        if isinstance(data, str) and (bare.startswith("text/") or _is_events(bare)):
+            return Text(media, data, False)
+        self.notes.add(
+            "example of a body that is neither JSON nor text, left out", where
+        )
+        return _ABSENT
 
     def _pages(self, operation: Operation, base: str) -> Optional[Paged]:
         """Return how the result of an operation is cut into pages, if it is."""
@@ -1688,6 +1793,96 @@ def render_client(api: Api, camel: bool, best: bool, is_async: bool) -> str:
     body = "\n".join(wrap(line, 4) for line in lines)
     parts.append(f"class {name}({prefix}Client):\n{doc}\n{body}\n")
     return "\n\n".join(parts)
+
+
+def _share_no_examples(services: list[ServiceClass], notes: Notes) -> None:
+    """Drop the examples of endpoints that have one key with another one.
+
+    Two methods for one operation, or two operations whose paths differ only by
+    a fixed query, cannot tell a mock which of their examples to give.
+    """
+    keys = Counter(e.key for s in services for e in s.endpoints)
+    for service in services:
+        for endpoint in service.endpoints:
+            if keys[endpoint.key] > 1 and endpoint.examples:
+                endpoint.examples = {}
+                what = "examples of endpoints with the same method and path, left out"
+                notes.add(what, endpoint.key)
+
+
+_ABSENT = object()
+_EXAMPLE_LIMIT = 64 * 1024
+_EXAMPLE_DEPTH = 50
+
+
+def _depth(data: Any) -> int:
+    """Return how deeply JSON data is nested, without recursion."""
+    deepest = 0
+    stack = [(data, 1)]
+    while stack:
+        value, level = stack.pop()
+        if isinstance(value, dict):
+            value = list(value.values())
+        if isinstance(value, list):
+            deepest = max(deepest, level)
+            stack += [(item, level + 1) for item in value]
+    return deepest
+
+
+def _iso(value: Any) -> str:
+    """Write a date or a time that YAML made into an object as text."""
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    raise TypeError(f"{type(value).__name__} has no JSON form")
+
+
+def render_examples(api: Api) -> str:
+    """Write the example responses of all endpoints, or nothing if there are none."""
+    entries = []
+    for service in api.services:
+        for endpoint in service.endpoints:
+            if endpoint.examples:
+                statuses = [
+                    f"        {status}: {_example_code(value, 8)},"
+                    for status, value in endpoint.examples.items()
+                ]
+                body = "\n".join(statuses)
+                entries.append(f"    {literal(endpoint.key)}: {{\n{body}\n    }},")
+    if not entries:
+        return ""
+    return "EXAMPLES: Dict[str, Dict[int, Any]] = {\n" + "\n".join(entries) + "\n}\n"
+
+
+def _example_code(value: Any, indent: int) -> str:
+    """Write an example as Python code, one item on each line."""
+    if isinstance(value, Text):
+        pad = " " * (indent + 4)
+        body = "json" if value.json else "content"
+        lines = [
+            f"{pad}{body}={_data_code(value.data, indent + 4)},",
+            f"{pad}headers={{{literal('Content-Type')}: {literal(value.media)}}},",
+        ]
+        return "MockResponse(\n" + "\n".join(lines) + "\n" + " " * indent + ")"
+    return _data_code(value, indent)
+
+
+def _data_code(value: Any, indent: int) -> str:
+    """Write JSON data as Python code, with a trailing comma after each item."""
+    pad = " " * (indent + 4)
+    end = " " * indent
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = [
+            f"{pad}{literal(k)}: {_data_code(v, indent + 4)}," for k, v in value.items()
+        ]
+        return "{\n" + "\n".join(items) + f"\n{end}}}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        items = [f"{pad}{_data_code(v, indent + 4)}," for v in value]
+        return "[\n" + "\n".join(items) + f"\n{end}]"
+    return literal(value)
 
 
 def _dict(value: Any) -> dict[str, Any]:

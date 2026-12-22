@@ -18,6 +18,7 @@ File                 Contents
 ``client.py``        The services and the client
 ``async_client.py``  The same for :doc:`async`
 ``webhooks.py``      The :doc:`webhooks <webhooks>` that the API sends, if it has any
+``examples.py``      The example responses of the definition, for tests, if it has any
 ===================  ==============================================================
 
 .. setup
@@ -26,7 +27,8 @@ File                 Contents
    from wirecall.openapi import generate
    folder = pathlib.Path(tempfile.mkdtemp())
    pet = {"$ref": "#/components/schemas/Pet"}
-   answer = {"description": "", "content": {"application/json": {"schema": pet}}}
+   rex = {"id": 7, "name": "Rex", "status": "available"}
+   answer = {"description": "", "content": {"application/json": {"schema": pet, "example": rex}}}
    number = {"name": "petId", "in": "path", "required": True, "schema": {"type": "integer"}}
    (folder / "petstore.json").write_text(json.dumps({
        "openapi": "3.1.0", "info": {"title": "Petstore", "version": "1"},
@@ -88,6 +90,29 @@ names and parameters, and both clients share the models:
 
 Streams are opened with ``async with``; see :doc:`async`. If you need only one of the
 clients, write ``forms = ["sync"]`` or ``forms = ["async"]`` in the settings below.
+
+Example responses
+-----------------
+
+``examples.py`` has the example responses of the definition, by endpoint and status. A mock
+transport answers with them, so a test needs no routes, and ``check_examples()`` finds
+those that do not fit the types of the client:
+
+.. code-block:: python
+
+   from pets_api.client import Petstore
+   from pets_api.examples import EXAMPLES
+   from wirecall.testing import MockTransport, check_examples
+
+   api = Petstore(transport=MockTransport(examples=EXAMPLES))
+   assert api.pets.get(7).name == "Rex"
+   assert check_examples(Petstore, EXAMPLES) == []
+
+The client does not import the file, so a program that does not test never loads it.
+Each status gets the example of the media type that the endpoint reads. Examples over
+64 KiB, those in other files, and those of two endpoints with one method and path are
+left out, with a note. The examples are copied as they are: check that they hold
+nothing that should not be in your repository. See :doc:`testing` for more.
 
 Updating
 --------
@@ -178,6 +203,7 @@ A TOML file adjusts the result. Pass it with ``--config``. Every entry is option
    forms = ["sync"]             # "sync", "async" or both, which is the default
    lenient = true               # any field of a received model may be missing
    descriptions = false         # only one line of documentation for each method
+   examples = false             # no examples.py
 
    trusted_servers = ["https://upload.example.com"]  # these may get the credentials
 

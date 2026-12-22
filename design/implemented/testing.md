@@ -17,6 +17,14 @@ assert mock.requests[0].method == "GET"
 
 `on()` also accepts `status`, `headers` and `content`, or, as its third argument, a `MockResponse`, an exception to raise, a function of the request, or a list of these to give in turn. `content` may be a list of pieces, which arrive one by one, to test streams and broken connections. A request that matches nothing fails the test with the list of registered routes. `AsyncMockTransport` does the same for async clients.
 
+**Example responses.** An endpoint may carry examples by status, as the server would send them: `@GET("/{pet_id}", examples={200: {...}, 404: MockResponse(404, ...)})`. `MockTransport(examples=True)` answers with them when no route fits, the lowest 2xx first; `use_example(api.pets.get, 404)` picks another. A mapping by `Endpoint.key`, such as `"GET /pet/{pet_id}"`, adds examples that win over the decorators', as the generator writes them into `examples.py`. The rules, from the [design](../proposed/examples-and-bound-paths.md#example-responses):
+
+- Examples are opt-in, so declaring one never makes a test pass where a request used to fail it.
+- Only the first request of a call gets one. Redirects and the next pages of a paginated result are marked as follow-ups and need routes; otherwise a page that links to the next one would be answered with itself for ever. A retry is the same request and gets the same example.
+- An example is wire data, read with the converter of the client as a real body; `None` is JSON `null`. Sending ignores the option; its keys and values are checked when the class is created, but not whether the bodies fit the types, since definitions often have examples that do not. `check_examples(PetStore, EXAMPLES)` does that in one test, for each endpoint by itself, also those whose models came after the client; it lists what it cannot judge: generators, streams and `Response` results.
+- `use_example()` takes an endpoint of an instance, which knows the paths of the services around it, or a key. An endpoint of a class is refused, since the class may be attached in several places.
+- `MockResponse` is part of `wirecall`, so that a client does not import `wirecall.testing`.
+
 **`ScriptServer`** is a small server on `127.0.0.1`, built on raw sockets. The test decides exactly which bytes are sent and when, so it can stall, send half a body or hang up, which ordinary test servers do not do:
 
 ```python

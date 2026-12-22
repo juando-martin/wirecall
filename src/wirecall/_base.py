@@ -8,13 +8,16 @@ import inspect
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import suppress
+from dataclasses import replace
 from types import MappingProxyType
 from typing import (
+    TYPE_CHECKING,
     Any,
     ClassVar,
     Generic,
     Optional,
     ParamSpec,
+    Self,
     TypeVar,
     Union,
     cast,
@@ -23,6 +26,7 @@ from typing import (
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from ._auth import Auth, BasicAuth
+from ._bound import Bindable, Place, bind, check_bound, find_bound, make_binding
 from ._clock import Deadline
 from ._content import AsyncContent
 from ._converter import Converter, ConverterProtocol
@@ -82,18 +86,15 @@ BaseClientT = TypeVar("BaseClientT", bound="BaseClient")
 
 HeaderValues = Mapping[str, Optional[str]]
 
-_SERVICE_NAMES = frozenset(
-    {
-        "client",
-        "error_for_response",
-        "error_models",
-        "headers",
-        "timeout",
-        "deadline",
-        "retry",
-        "request_rate_limit",
-    }
+_SETTINGS = (
+    "error_models",
+    "headers",
+    "timeout",
+    "deadline",
+    "retry",
+    "request_rate_limit",
 )
+_SERVICE_NAMES = frozenset({"client", "error_for_response", *_SETTINGS})
 _CLIENT_NAMES = _SERVICE_NAMES | {
     "auth",
     "base_url",
@@ -150,6 +151,9 @@ class service(Generic[ServiceT]):
         attached = self.cls.__new__(self.cls)
         attached._prefix = join_path(instance._prefix, self.cls._path)
         attached.client = instance.client
+        attached._wirecall_place = instance._wirecall_place.below(
+            self._name, self.cls._wirecall_binds
+        )
         attached.__init__()  # type: ignore[misc]
         # The instance attribute hides this descriptor from now on. If another thread
         # was faster, its service counts.
@@ -172,6 +176,11 @@ class BaseService:
     _is_async: ClassVar[bool] = False
     _reserved: ClassVar[frozenset[str]] = _SERVICE_NAMES
 
+    # Long names, because services have private attributes of their own.
+    # The placeholders of its own path that the class binds, in their order.
+    _wirecall_binds: ClassVar[tuple[str, ...]] = ()
+    _wirecall_place: Place = Place()
+
     def __init_subclass__(cls, *, path: Optional[str] = None, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         if path is not None:
@@ -183,7 +192,73 @@ class BaseService:
                 f"the client, and use request.endpoint to tell endpoints apart"
             )
         _check_names(cls)
+        cls._wirecall_binds = find_bound(cls)
         _adopt_endpoints(cls)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Self:
+        """Return a copy of the service with values for the placeholders of its path.
+
+        It binds the placeholders that the class annotates, as in ``user_id: int``.
+        Every endpoint of the copy, and of the services below it, uses the values.
+
+        Args:
+            *args: The values, in the order of the placeholders.
+            **kwargs: The values by name.
+
+        Raises:
+            TypeError: The service binds nothing or is bound already, or the values
+                do not fit its placeholders.
+            ValueError: A value is empty or contains a ``..`` segment.
+        """
+        cls = type(self)
+        if not cls._wirecall_binds:
+            raise TypeError(
+                f"{cls.__name__} cannot be called: only a service that annotates a "
+                f"placeholder of its own path can bind a value"
+            )
+        place = self._wirecall_place
+        if place.values:
+            raise TypeError(
+                f"{cls.__name__} already has a value for "
+                f"{', '.join(cls._wirecall_binds)}"
+            )
+        client: BaseClient = self.client
+        binding = client._wirecall_binding(cls)
+        values, texts = bind(self, binding, client.converter, args, kwargs)
+        bound = cls.__new__(cls)
+        bound._prefix = self._prefix
+        bound.client = client
+        bound._wirecall_place = replace(
+            place, values=values, texts={**place.texts, **texts}
+        )
+        bound.__dict__.update(values)
+        # Settings given to the attached service apply to all values, but nothing
+        # that can change, such as a dict or a cache, is shared between them.
+        for name in _SETTINGS:
+            if name in self.__dict__:
+                value = self.__dict__[name]
+                setattr(bound, name, dict(value) if isinstance(value, dict) else value)
+        bound.__init__()  # type: ignore[misc]
+        return bound
+
+    if not TYPE_CHECKING:  # type checkers would accept any attribute
+
+        def __setattr__(self, name: str, value: Any) -> None:
+            self._wirecall_check(name)
+            super().__setattr__(name, value)
+
+        def __delattr__(self, name: str) -> None:
+            self._wirecall_check(name)
+            super().__delattr__(name)
+
+    def _wirecall_check(self, name: str) -> None:
+        """Raise if an attribute is part of the path."""
+        cls = type(self)
+        if name in cls._wirecall_binds:
+            raise AttributeError(
+                f"{cls.__name__}.{name} is part of the path and cannot be changed; "
+                f"bind another value with a new call"
+            )
 
 
 def _check_names(cls: type[BaseService]) -> None:
@@ -229,7 +304,14 @@ def _adopt_endpoints(cls: type[BaseService]) -> None:
             finish_wrapper(wrapper, resolve_hints(declaration, cls))
             if not is_open(declaration, cls):
                 # Only a client knows the placeholders of the enclosing services.
-                analyse(declaration, cls, cls._path, str, whole=False)
+                analyse(
+                    declaration,
+                    cls,
+                    cls._path,
+                    str,
+                    whole=False,
+                    bound=frozenset(cls._wirecall_binds),
+                )
         except Unresolved:
             # Tried again when a client class is created, and on the first call.
             continue
@@ -253,14 +335,22 @@ def _services_of(cls: type) -> dict[str, type[BaseService]]:
 
 
 def _tree(
-    cls: type[BaseService], prefix: str, above: tuple[type, ...] = ()
-) -> Iterator[tuple[type[BaseService], str]]:
-    """Yield a class and all the services below it, with their full paths."""
+    cls: type[BaseService],
+    prefix: str,
+    bound: frozenset[str] = frozenset(),
+    above: tuple[type, ...] = (),
+) -> Iterator[tuple[type[BaseService], str, frozenset[str]]]:
+    """Yield a class and all the services below it.
+
+    With each come its full path, and the placeholders in it that services bind.
+    """
     if cls in above:
         return
-    yield cls, prefix
+    bound = bound.union(cls._wirecall_binds)
+    yield cls, prefix, bound
     for child in _services_of(cls).values():
-        yield from _tree(child, join_path(prefix, child._path), (*above, cls))
+        path = join_path(prefix, child._path)
+        yield from _tree(child, path, bound, (*above, cls))
 
 
 def _check_errors(cls: type) -> bool:
@@ -314,6 +404,7 @@ class BaseClient(BaseService):
 
     _reserved = _CLIENT_NAMES
     _plans: ClassVar[dict[Any, Plan]] = {}
+    _wirecall_bindings: ClassVar[dict[type, dict[str, Bindable]]] = {}
     _problem_keys: ClassVar[bool] = False
     _unchecked: ClassVar[list[type[BaseService]]] = []
 
@@ -322,13 +413,14 @@ class BaseClient(BaseService):
             raise TypeError("a Client has no path; put it in base_url")
         super().__init_subclass__(**kwargs)
         cls._plans = {}
+        cls._wirecall_bindings = {}
         cls._unchecked = []
         cls._problem_keys = _check_errors(cls)
         if "middleware" in vars(cls):
             cls.middleware = check_middleware(vars(cls)["middleware"])
         if getattr(cls, "__parameters__", ()):
             return
-        for owner, prefix in _tree(cls, ""):
+        for owner, prefix, names in _tree(cls, ""):
             try:
                 check_error_models(owner.error_models, cls.converter)
             except TypeError as error:
@@ -336,13 +428,15 @@ class BaseClient(BaseService):
             except NameError:
                 # A model names a class that comes later, so the first call checks it.
                 cls._unchecked.append(owner)
+            with suppress(Unresolved):  # tried again when a value is bound
+                cls._wirecall_bindings[owner] = make_binding(owner, cls.converter)
             for declaration in endpoints_of(owner).values():
                 cls._check_server(owner, declaration)
                 try:
-                    plan = make_plan(declaration, owner, prefix, cls.converter)
+                    plan = make_plan(declaration, owner, prefix, cls.converter, names)
                 except Unresolved:
                     continue
-                cls._plans[declaration, owner, prefix] = plan
+                cls._plans[declaration, owner, prefix, names] = plan
                 _finish(owner, declaration, plan)
 
     @classmethod
@@ -541,13 +635,17 @@ class BaseClient(BaseService):
                 raise TypeError(f"{late.__name__}: {error}") from error
             with suppress(ValueError):  # another thread may have done the same
                 unchecked.remove(late)
-        key = (declaration, type(owner), owner._prefix)
+        key = (declaration, type(owner), owner._prefix, owner._wirecall_place.bindable)
         plans = type(self)._plans
         plan = plans.get(key)
         if plan is None:
             try:
                 plan = make_plan(
-                    declaration, type(owner), owner._prefix, self.converter
+                    declaration,
+                    type(owner),
+                    owner._prefix,
+                    self.converter,
+                    owner._wirecall_place.bindable,
                 )
             except Unresolved as error:
                 raise TypeError(
@@ -556,6 +654,16 @@ class BaseClient(BaseService):
             plans[key] = plan
             _finish(type(owner), declaration, plan)
         return plan
+
+    def _wirecall_binding(self, owner: type[BaseService]) -> dict[str, Bindable]:
+        """Return what a service binds, working it out if that was not possible yet."""
+        bindings = type(self)._wirecall_bindings
+        if owner not in bindings:
+            try:
+                bindings[owner] = make_binding(owner, self.converter)
+            except Unresolved as error:
+                raise TypeError(f"{owner.__name__}: {error}") from error
+        return bindings[owner]
 
     def _setting(
         self, name: str, options: Mapping[str, Any], owner: Optional[BaseService]
@@ -715,6 +823,7 @@ class BaseClient(BaseService):
         """Make the request of an endpoint from the arguments of a call."""
         spec, endpoint = plan.spec, plan.endpoint
         options = cast(Mapping[str, Any], endpoint.options)
+        check_bound(owner._wirecall_place, spec.name, spec.bound)
         try:
             bound = plan.signature.bind(owner, *args, **kwargs)
         except TypeError as error:
@@ -732,8 +841,10 @@ class BaseClient(BaseService):
                 marker.apply(builder, bound.arguments[info.name])
             except (TypeError, ValueError) as error:
                 raise type(error)(f"{spec.name}(): {error}") from error
-        path = fill(spec.path, builder.path_values)
-        if builder.path_values:
+        path_values = {name: owner._wirecall_place.texts[name] for name in spec.bound}
+        path_values.update(builder.path_values)
+        path = fill(spec.path, path_values)
+        if path_values:
             for segment in path.split("/"):
                 check_segments(unquote(segment))
         server = self._server(options)

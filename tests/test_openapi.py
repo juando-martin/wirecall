@@ -231,6 +231,14 @@ def everything():
                 }
             },
             "/log": {"get": {"responses": ok(ref("Event"), "application/x-ndjson")}},
+            "/hello": {
+                "get": {
+                    "responses": {
+                        "200": {"description": "", "content": {JSON: {"schema": obj(text=STR), "example": {"text": "hi " * 40, "n": [], "o": {}}}}},
+                        "404": {"description": "", "content": {"text/plain": {"schema": STR, "example": "no"}}},
+                    }
+                }
+            },
             "/orders": {
                 "post": {
                     "requestBody": body(

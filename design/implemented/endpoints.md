@@ -79,6 +79,7 @@ Decorator options, each overriding the client’s value for that endpoint only:
 - `stub`: `True` declares the method a stub whatever its body looks like
 - `idempotent`: whether the request may be retried automatically; the default depends on the method (see [Retries](sending.md#retries))
 - `idempotency_key`: `True`, or a header name, to send a unique key that makes a POST safe to retry (see [Retries](sending.md#retries))
+- `examples`: example responses by status, for tests; sending ignores them (see [Testing](testing.md#tools-for-authors))
 
 The decorator returns a real function that wraps the original with `functools.wraps`. Signature, docstring and `help()` are the author’s, with two changes that show callers what they can use: the injected `request` parameter is removed, and the return type of a generator is its result, such as `Optional[Pet]` instead of `Generator[Request, Response, Optional[Pet]]`. Both `__signature__` and `__annotations__` are changed, because Sphinx reads the second. `endpoint_of()` keeps the original. `endpoint_of(Pets.get)` returns the parsed endpoint for introspection and testing.
 
@@ -95,13 +96,38 @@ class Orders(Service, path="/users/{user_id}/orders"):
     def get(self, user_id: int, order_id: int) -> Order: ...
 ```
 
-Placeholders of an enclosing service count too. Binding the value once, as in `api.users(5).orders.list_all()`, is on the roadmap.
+Placeholders of an enclosing service count too.
+
+### Bound values
+
+A service that annotates a placeholder of its own path keeps the value instead, for its endpoints and for the services below it:
+
+```python
+class Orders(Service, path="/orders"):
+    @GET("/{order_id}")
+    def get(self, order_id: int) -> Order: ...
+
+class User(Service, path="/users/{user_id}"):
+    user_id: int
+    orders = service(Orders)
+
+api.users(5).orders.get(12)        # GET /users/5/orders/12
+```
+
+- **What binds.** An annotation with the name of a placeholder of the service’s own path, in the class or a base outside the library. `client` never binds, because annotating it names the type of the client. The name cannot start with `_`, be one that the library uses, or have a value, a method or a service in the class. `PathParam(multi=True)` works as on a parameter.
+- **One source for each placeholder.** It is a parameter or a bound value. Both, also through `PathParam("user_id")`, is an error when the class is created, so neither wins in silence.
+- **The call** is `BaseService.__call__(*args: Any, **kwargs: Any) -> Self`, which binds all the placeholders of the service at once. Type checkers know the result and everything below it, but not the arguments, nor that a service still needs values. An author who wants typed arguments overrides `__call__` and calls `super().__call__(...)`.
+- **Values are checked and encoded at the call**, with the converter of the client, so an empty value or `..` fails there. The text is kept, and changing a mutable value later does not change the path. `user.user_id` gives the value as it was given, and is read-only.
+- **The result is a new instance**, which can be shared between threads. `__init__` runs for each one, after the values are set, so state such as a cache is never shared between two users. It also runs once for the unbound service, which has no values. The settings that were given to that one, such as a `timeout`, are copied, before `__init__`, so what that sets wins; other attributes are not copied. The services below are made anew and cached on it, so settings given to those of the unbound one do not count. The new instance itself is not cached.
+- **Unbound use** is a `TypeError` on the call of the endpoint, which says what to do: `User.get() needs a value for user_id; call api.users(user_id) first`. In that text, `api` stands for the client.
+- **`request.endpoint.path`** and `endpoint_of()` keep the placeholders, so metrics and examples group the calls of all users.
+- **Left out:** binding on a client, whose path is empty; indexing, as `api.users[5]`; and bound values outside the path. The generator writes no bound services, because generated services follow the tags of the definition.
 
 ## When checks run
 
 Mistakes surface at import time, in two stages:
 
-1. **When the service class is created:** everything the class alone decides, such as body mode, the placeholders of its own path, conflicting markers and options that do not fit together. The decorator itself only records the method, so a service is always checked as a whole, after generic type variables are filled in.
+1. **When the service class is created:** everything the class alone decides, such as body mode, the placeholders of its own path and the values it binds, conflicting markers and options that do not fit together. The decorator itself only records the method, so a service is always checked as a whole, after generic type variables are filled in.
 2. **When the client class is created:** everything that depends on its converter or on where a service is attached, such as field names, whether a type can be converted, and placeholders of enclosing services, including the ones that a `PathParam` names. Hooks must be registered before that.
 
 Stage 2 builds one plan for each endpoint, service class and client class, because one service can be attached to clients with different converters. A call looks up its plan by the endpoint function itself, together with the classes of the instance and its client, and never by name. `super().get(id)` in a subclass of a generic service therefore uses the subclass’s types, and still calls the parent’s endpoint when the subclass overrides `get`.

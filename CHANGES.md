@@ -19,6 +19,15 @@
   now `None`: `"flat"` for a model and `"repeat"` for anything else.
 - Two parameters of an endpoint that would send one query name are an error when the class is
   created.
+- Example responses: the endpoint option `examples` maps statuses to bodies as the server sends
+  them. `MockTransport(examples=True)` answers with them when no route fits, and
+  `mock.use_example()` picks another status. `check_examples()` in `wirecall.testing` tells which
+  examples do not fit their types. `Endpoint.key` gives `"GET /pets/{pet_id}"`, by which a
+  `MockTransport(examples=...)` mapping finds them.
+- `MockResponse` can be imported from `wirecall` too, so that a client with examples does not
+  import `wirecall.testing`.
+- The generator writes the example responses of a definition into `examples.py`, which the client
+  does not import. `examples = false` in the configuration turns it off.
 - A JSON body nested deeper than Python can follow is a `DecodeError` in `parse()` and
   `response.json()`, and `None` in `error.data`, `error.body` and `error.message`. Before, it
   raised `RecursionError`, also in place of the `HTTPError` of an error response.
@@ -31,6 +40,11 @@
 - A huge piece of a body is no longer copied before the size limit is checked, and the line
   splitter looks for one line ending after the other. Before, a single large piece from a transport
   could take several times its size in memory for a moment.
+- Bound service paths: a service that annotates a placeholder of its own path, as in
+  `user_id: int`, is called with the value, which its endpoints and the services below it then use:
+  `api.users(5).orders.get(12)`. A service that already had such an annotation, and endpoints with
+  that parameter, is now an error when the class is created; remove one of the two.
+  `assert_same_api()` compares the bound values too.
 
 ## 0.6.0 (2026-12-21)
 

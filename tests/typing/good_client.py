@@ -13,6 +13,7 @@ from typing import (
     Generic,
     List,
     Optional,
+    Self,
     TypeVar,
     assert_type,
 )
@@ -260,3 +261,42 @@ async def use_async_pages(api: AsyncLists) -> None:
     assert_type([pet async for pet in api.pets()], List[Pet])
     async for page in api.pets().pages():
         assert_type(page.next, str | int | None)
+
+
+class Orders(Service, path="/orders"):
+    @GET("/{order_id}")
+    def get(self, order_id: int) -> str: ...
+
+
+class User(Service, path="/users/{user_id}"):
+    user_id: int
+    orders = service(Orders)
+
+
+class TypedUser(User):
+    def __call__(self, user_id: int) -> Self:
+        return super().__call__(user_id)
+
+
+class AsyncUser(AsyncService, path="/users/{user_id}"):
+    user_id: int
+
+    @GET()
+    async def get(self) -> str: ...
+
+
+class Shop(Client):
+    users = service(User)
+    typed = service(TypedUser)
+
+
+class AsyncShop(AsyncClient):
+    users = service(AsyncUser)
+
+
+async def use_bound(shop: Shop, async_shop: AsyncShop) -> None:
+    assert_type(shop.users(5), User)
+    assert_type(shop.users(user_id=5).user_id, int)
+    assert_type(shop.users(5).orders.get(12), str)
+    assert_type(shop.typed(5), TypedUser)
+    assert_type(await async_shop.users(5).get(), str)

@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from typing import Any, Optional
 
 from ._base import BaseClient, BaseService, _services_of
+from ._bound import make_binding
 from ._endpoint import (
     Spec,
     Unresolved,
@@ -111,7 +112,7 @@ class _Comparison:
             names = [wire_name("some_name") for wire_name in self._wire_names]
             if names[0] != names[1]:
                 yield _differ("converter: the name of some_name", *names)
-        yield from self._services("", left, right, left._path, right._path, ())
+        yield from self._services("", left, right, left._path, right._path)
 
     def _services(
         self,
@@ -120,7 +121,8 @@ class _Comparison:
         right: Any,
         left_path: str,
         right_path: str,
-        above: tuple[Any, ...],
+        bound: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset()),
+        above: tuple[Any, ...] = (),
     ) -> Iterator[str]:
         """Compare two classes with everything that is attached to them."""
         if left in above:
@@ -130,7 +132,12 @@ class _Comparison:
             ours, theirs = getattr(left, name), getattr(right, name)
             if not _same(ours, theirs):
                 yield _differ(where + name, ours, theirs)
-        yield from self._endpoints(where, left, right, left_path, right_path)
+        yield from self._bindings(where, left, right)
+        bound = (
+            bound[0].union(left._wirecall_binds),
+            bound[1].union(right._wirecall_binds),
+        )
+        yield from self._endpoints(where, left, right, left_path, right_path, bound)
         ours, theirs = _services_of(left), _services_of(right)
         yield from _missing(where, "service", ours, theirs, left, right)
         for name in ours:
@@ -142,16 +149,42 @@ class _Comparison:
                     other,
                     join_path(left_path, one._path),
                     join_path(right_path, other._path),
+                    bound,
                     (*above, left),
                 )
 
+    def _bindings(self, where: str, left: Any, right: Any) -> Iterator[str]:
+        """Compare the values that two services keep for their paths."""
+        if left._wirecall_binds != right._wirecall_binds:
+            names = ", ".join(left._wirecall_binds), ", ".join(right._wirecall_binds)
+            yield _differ(f"{where}bound values", *names)
+            return
+        found = []
+        for cls in (left, right):
+            try:
+                found.append(make_binding(cls, None))
+            except Unresolved as error:
+                raise TypeError(f"{cls.__name__}: {error}") from error
+        for name in left._wirecall_binds:
+            (one, marker), (other, other_marker) = found[0][name], found[1][name]
+            if not _same(one.type, other.type):
+                yield _differ(f"{where}{name}", one.type, other.type)
+            if marker != other_marker:
+                yield _differ(f"{where}{name}: marker", marker, other_marker)
+
     def _endpoints(
-        self, where: str, left: Any, right: Any, left_path: str, right_path: str
+        self,
+        where: str,
+        left: Any,
+        right: Any,
+        left_path: str,
+        right_path: str,
+        bound: tuple[frozenset[str], frozenset[str]],
     ) -> Iterator[str]:
         """Compare the endpoints of two classes."""
         ours, theirs = endpoints_of(left), endpoints_of(right)
         specs = {
-            name: self._analyse(0, declaration, left, left_path)
+            name: self._analyse(0, declaration, left, left_path, bound[0])
             for name, declaration in ours.items()
         }
         replaced = {
@@ -167,18 +200,27 @@ class _Comparison:
             if name in replaced:
                 found = _compare_method(spec, getattr(right, name))
             elif name in theirs:
-                other = self._analyse(1, theirs[name], right, right_path)
+                other = self._analyse(1, theirs[name], right, right_path, bound[1])
                 found = _compare_endpoint(spec, other)
             else:
                 continue
             for line in found:
                 yield f"{where}{name}: {line}"
 
-    def _analyse(self, form: int, declaration: Any, owner: Any, path: str) -> Spec:
+    def _analyse(
+        self,
+        form: int,
+        declaration: Any,
+        owner: Any,
+        path: str,
+        bound: frozenset[str],
+    ) -> Spec:
         """Work out an endpoint as its client would."""
         wire_name = self._wire_names[form]
         try:
-            return analyse(declaration, owner, path, wire_name, whole=self._whole)
+            return analyse(
+                declaration, owner, path, wire_name, whole=self._whole, bound=bound
+            )
         except Unresolved as error:
             raise TypeError(f"{owner.__name__}.{declaration.name}: {error}") from error
 

@@ -71,6 +71,7 @@ from ._errors import (
     WaitTimeout,
     WirecallError,
 )
+from ._examples import MockResponse
 from ._fields import Discriminator, JsonName
 from ._headers import Headers
 from ._jsonobject import JsonObject
@@ -203,6 +204,7 @@ __all__ = [
     "Lines",
     "LinkPages",
     "Middleware",
+    "MockResponse",
     "MultiAuth",
     "NotFound",
     "NumberPages",
