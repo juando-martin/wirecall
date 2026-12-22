@@ -48,7 +48,7 @@ from ._readers import (
     data_type,
     result_kind,
 )
-from ._retry import Retry
+from ._retry import Retry, is_idempotent
 from ._send import ResendTo, check_origin
 from ._stubs import body_mode
 from ._types import (
@@ -429,14 +429,6 @@ def PATCH(path: str = "", **options: Unpack[EndpointOptions]) -> EndpointDecorat
     because that could repeat its effect.
     """
     return _declare("PATCH", path, options, False)
-
-
-_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
-
-
-def is_idempotent(method: str) -> bool:
-    """Tell whether a method is idempotent unless declared otherwise."""
-    return method in _IDEMPOTENT
 
 
 def HTTP(

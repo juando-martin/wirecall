@@ -40,7 +40,7 @@ from ._middleware import (
     leave,
 )
 from ._rate import RateCount, Turn
-from ._retry import Retry
+from ._retry import Retry, is_idempotent
 
 logger = logging.getLogger("wirecall")
 
@@ -61,12 +61,18 @@ _SAFE_HEADERS = frozenset(
 
 @dataclass(frozen=True)
 class SendSettings:
-    """What applies to one call besides the request itself."""
+    """What applies to one call besides the request itself.
+
+    ``idempotent`` was declared for requests with ``method``. A request that has the
+    header ``key`` can be repeated whatever its method.
+    """
 
     home: tuple[str, str, Optional[int]]
     auth: Union[Auth, AsyncAuth, None] = None
     retry: Optional[Retry] = None
     idempotent: bool = False
+    method: Optional[str] = None
+    key: Optional[str] = None
     follow_redirects: bool = True
     resend_body_to: Optional[ResendTo] = None
     limits: Limits = field(default_factory=Limits)
@@ -179,9 +185,9 @@ class Sender(Generic[ResponseT]):
             more = policy is not None and number < policy.attempts
             if policy is not None and more and request.replayable:
                 again = (
-                    self._may_repeat(policy, failure, attempt)
+                    self._may_repeat(policy, request, failure, attempt)
                     if failure is not None
-                    else self._allowed(policy)
+                    else self._allowed(policy, request)
                     and response is not None
                     and response.status_code in policy.statuses
                 )
@@ -209,12 +215,26 @@ class Sender(Generic[ResponseT]):
             assert response is not None
             return response
 
-    def _allowed(self, policy: Retry) -> bool:
-        """Tell whether a request that may have arrived can be repeated."""
-        return self.settings.idempotent or policy.unsafe
+    def _allowed(self, policy: Retry, request: Request) -> bool:
+        """Tell whether a request that may have arrived can be repeated.
+
+        A generator, a middleware or a plain method may send a request with another
+        method than the endpoint, or without its idempotency key. What was declared
+        for the endpoint says nothing about that one, so its own method decides.
+        """
+        settings = self.settings
+        if policy.unsafe or (settings.key and settings.key in request.headers):
+            return True
+        if settings.method in (None, request.method):
+            return settings.idempotent
+        return is_idempotent(request.method)
 
     def _may_repeat(
-        self, policy: Retry, error: Optional[TransportError], attempt: _Attempt
+        self,
+        policy: Retry,
+        request: Request,
+        error: Optional[TransportError],
+        attempt: _Attempt,
     ) -> bool:
         """Tell whether to try again after a failure.
 
@@ -225,7 +245,7 @@ class Sender(Generic[ResponseT]):
             return False
         if isinstance(error, ConnectError) and not attempt.sent:
             return True
-        return self._allowed(policy)
+        return self._allowed(policy, request)
 
     # -- redirects ------------------------------------------------------------
 

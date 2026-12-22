@@ -11,7 +11,7 @@ from ._auth import AsyncAuth
 from ._base import BaseClient, BaseService, HeaderValues
 from ._clock import Deadline
 from ._core import AsyncOperations
-from ._endpoint import Declaration, Plan, is_idempotent
+from ._endpoint import Declaration, Plan
 from ._errors import HTTPError
 from ._lines import Decoder
 from ._messages import AsyncResponse, BaseResponse, Request, Timeout
@@ -27,7 +27,7 @@ from ._readers import (
     Reader,
     read_with,
 )
-from ._retry import Retry
+from ._retry import Retry, is_idempotent
 from ._send import ResendTo, Sender, SendSettings
 from ._sentinels import UNSET, Unset
 from ._streams import PendingResponse
@@ -240,7 +240,9 @@ class AsyncClient(BaseClient, AsyncService):
         """
         settings: Optional[SendSettings] = request._settings
         if settings is None:
-            settings = self._settings({}, None, is_idempotent(request.method))
+            settings = self._settings(
+                {}, None, is_idempotent(request.method), request.method
+            )
             request = self._completed(request)
         sender = Sender(
             AsyncOperations(self.transport),

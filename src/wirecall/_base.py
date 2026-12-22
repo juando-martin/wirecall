@@ -42,7 +42,6 @@ from ._endpoint import (
     error_model,
     fill,
     finish_wrapper,
-    is_idempotent,
     is_open,
     join_path,
     make_plan,
@@ -75,7 +74,7 @@ from ._readers import (
     read_with,
     result_kind,
 )
-from ._retry import Retry
+from ._retry import Retry, is_idempotent
 from ._send import ResendTo, SendSettings, check_origin
 from ._sentinels import UNSET, Unset
 from ._version import __version__
@@ -591,7 +590,7 @@ class BaseClient(BaseService):
         for name, value in (headers or {}).items():
             request.headers[name] = value
         request._trusted_headers = frozenset(name.lower() for name in headers or {})
-        request._settings = self._settings({}, None, is_idempotent(method))
+        request._settings = self._settings({}, None, is_idempotent(method), method)
         return request, reader
 
     def _completed(self, request: Request) -> Request:
@@ -682,7 +681,11 @@ class BaseClient(BaseService):
         return getattr(self, name)
 
     def _settings(
-        self, options: Mapping[str, Any], owner: Optional[BaseService], idempotent: bool
+        self,
+        options: Mapping[str, Any],
+        owner: Optional[BaseService],
+        idempotent: bool,
+        method: Optional[str] = None,
     ) -> SendSettings:
         """Gather what the sender needs for one call, by precedence."""
         resend = options.get("resend_body_to", self.resend_body_to)
@@ -690,7 +693,9 @@ class BaseClient(BaseService):
             home=origin_of(self._server(options)),
             auth=self._setting("auth", options, None),
             retry=self._setting("retry", options, owner),
-            idempotent=idempotent or bool(options.get("idempotency_key")),
+            idempotent=idempotent,
+            method=method,
+            key=_key_header(options),
             follow_redirects=options.get("follow_redirects", True),
             resend_body_to=resend,
             limits=Limits(
@@ -867,15 +872,15 @@ class BaseClient(BaseService):
             fixed,
             foreign=distrusted,
         )
-        key = options.get("idempotency_key")
-        if key:
-            name = key if isinstance(key, str) else "Idempotency-Key"
-            if name not in request.headers:
-                request.headers[name] = str(uuid.uuid4())
-                request._automatic_key = name
+        name = _key_header(options)
+        if name is not None and name not in request.headers:
+            request.headers[name] = str(uuid.uuid4())
+            request._automatic_key = name
         request.endpoint = endpoint
         request._owner = owner
-        request._settings = self._settings(options, owner, spec.declaration.idempotent)
+        request._settings = self._settings(
+            options, owner, spec.declaration.idempotent, endpoint.method
+        )
         return request, bound
 
     def _source(self, plan: Plan, request: Request) -> Source:
@@ -898,6 +903,14 @@ class BaseClient(BaseService):
         chunk = plan.endpoint.options.get("chunk_size", DEFAULT_CHUNK)
         context = Parser(self.converter, self, chunk).context(response, spec.result)
         return read_with(spec.reader, response, context)
+
+
+def _key_header(options: Mapping[str, Any]) -> Optional[str]:
+    """Return the header for the key of the option ``idempotency_key``, if set."""
+    key = options.get("idempotency_key")
+    if not key:
+        return None
+    return key if isinstance(key, str) else "Idempotency-Key"
 
 
 def _clean_base_url(url: str) -> tuple[str, Optional[Auth]]:

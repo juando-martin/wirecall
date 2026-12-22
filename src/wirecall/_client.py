@@ -11,14 +11,14 @@ from typing import Any, Optional, TypeVar, Union, overload
 from ._auth import Auth, check_sync_auth
 from ._base import BaseClient, BaseService, HeaderValues
 from ._core import BlockingOperations, run
-from ._endpoint import Declaration, Plan, is_idempotent
+from ._endpoint import Declaration, Plan
 from ._errors import HTTPError, WirecallError
 from ._messages import Request, Response, Timeout
 from ._middleware import Middleware
 from ._pages import Paginated
 from ._rate import RateLimits
 from ._readers import NO_ANNOTATION, PagesReader, Parser, read_with, result_kind
-from ._retry import Retry
+from ._retry import Retry, is_idempotent
 from ._send import ResendTo, Sender, SendSettings
 from ._sentinels import UNSET, Unset
 from ._transport import Transport
@@ -217,7 +217,9 @@ class Client(BaseClient, Service):
         """
         settings: Optional[SendSettings] = request._settings
         if settings is None:
-            settings = self._settings({}, None, is_idempotent(request.method))
+            settings = self._settings(
+                {}, None, is_idempotent(request.method), request.method
+            )
             request = self._completed(request)
         sender = Sender(
             BlockingOperations(self.transport),

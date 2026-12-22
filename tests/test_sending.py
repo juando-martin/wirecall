@@ -29,6 +29,7 @@ from wirecall import (
     Headers,
     HTTPError,
     Lines,
+    Middleware,
     NotFound,
     PoolTimeout,
     QueryParam,
@@ -403,6 +404,65 @@ def test_ways_to_retry_a_post(mock, clock):
     for call in (api.search, api.keyed, make(mock, retry=Retry(unsafe=True)).post):
         mock.on("POST", "/x", [MockResponse(503), OK])
         assert call(b"a") == b"ok"
+
+
+class Changing(Client):
+    """Endpoints that send another request than the one they declare."""
+
+    @GET("/x")
+    def new(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+        return (yield Request(method, "http://api.test/x")).parse(bytes)
+
+    @GET("/x")
+    def edited(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+        request.method = method
+        return (yield request).parse(bytes)
+
+    @POST("/x", idempotency_key=True)
+    def keyed(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+        return (yield Request(method, "http://api.test/x")).parse(bytes)
+
+    @POST("/x")
+    def posted(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+        return (yield Request(method, "http://api.test/x")).parse(bytes)
+
+    @POST("/x", idempotency_key=True)
+    def kept(self, method: str, *, request: Request = INJECTED) -> Generator[Request, Response, bytes]:
+        request.method = method
+        return (yield request).parse(bytes)
+
+
+@pytest.mark.parametrize("name", ["new", "edited", "keyed"])
+@pytest.mark.parametrize("failure", [MockResponse(503), RequestTimeout("slow")])
+def test_a_generator_that_sends_a_post_does_not_repeat_it(mock, clock, name, failure):
+    mock.on("POST", "/x", [failure, OK])
+    api = Changing("http://api.test", transport=mock, retry=THREE)
+    with pytest.raises((ServerError, RequestTimeout)):
+        getattr(api, name)("POST")
+    assert [r.method for r in mock.requests] == ["POST"]
+
+
+@pytest.mark.parametrize("name, method", [("new", "PUT"), ("edited", "DELETE"), ("kept", "PATCH"), ("posted", "GET"), ("keyed", "GET")])
+def test_a_generator_repeats_what_is_safe(mock, clock, name, method):
+    mock.on(method, "/x", [MockResponse(503), OK])
+    api = Changing("http://api.test", transport=mock, retry=THREE)
+    assert getattr(api, name)(method) == b"ok" and len(mock.requests) == 2
+
+
+def test_a_middleware_that_makes_a_post_does_not_repeat_it(mock, clock):
+    class Override(Middleware):
+        def call(self, request, *, stream):
+            request.method = "POST"
+            yield request
+
+    mock.on("POST", "/x", [MockResponse(503), OK])
+    api = make(mock, retry=THREE, middleware=[Override()])
+    with pytest.raises(ServerError):
+        api.get()
+    with pytest.raises(ServerError):
+        mock.on("POST", "/x", [MockResponse(503), OK])
+        api.send(Request("GET", "http://api.test/x"), stream=False).raise_for_status()
+    assert len(mock.requests) == 2
 
 
 def test_idempotency_key(mock, clock):

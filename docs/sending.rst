@@ -94,6 +94,9 @@ unless the connection could not be opened and so nothing was sent:
 ``POST`` needs ``idempotency_key=True``, which sends a key that the server can use
 to ignore duplicates. Use it only if the API documents support for it.
 
+The method that is sent decides. A ``POST`` that a :doc:`generator <generators>` sends from a
+``GET`` endpoint is not repeated.
+
 A timeout limits each wait. A ``deadline`` limits the whole call, with its retries
 and redirects.
 

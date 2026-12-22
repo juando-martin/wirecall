@@ -45,6 +45,11 @@
   `api.users(5).orders.get(12)`. A service that already had such an annotation, and endpoints with
   that parameter, is now an error when the class is created; remove one of the two.
   `assert_same_api()` compares the bound values too.
+- Fixed: a request could be retried, and so take effect twice, when a generator or a middleware
+  sent a `POST` or `PATCH` from an endpoint declared with an idempotent method such as `GET`, or
+  a new request without the key from an endpoint with `idempotency_key`. Now the method that is
+  sent decides, unless the request has the key. `Retry(unsafe=True)` still repeats everything. So a
+  `GET` that a generator sends from a `POST` endpoint is now retried too.
 
 ## 0.6.0 (2026-12-21)
 

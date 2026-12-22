@@ -11,6 +11,13 @@ from typing import Optional
 
 from ._messages import BaseResponse
 
+_IDEMPOTENT = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+
+
+def is_idempotent(method: str) -> bool:
+    """Tell whether a method is idempotent unless declared otherwise."""
+    return method in _IDEMPOTENT
+
 
 @dataclass(frozen=True)
 class Retry:
