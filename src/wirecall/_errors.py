@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Optional, cast
@@ -79,6 +79,43 @@ class WaitTimeout(WirecallError):
         self.last = last
         self.calls = calls
         self.seconds = seconds
+
+
+class PartialError(WirecallError):
+    """A call succeeded, but its answer lists parts that failed.
+
+    The library never raises it: the status does not tell. Raise it in a method around
+    an endpoint for bulk calls or ``207 Multi-Status``, so that code for several APIs
+    can catch one exception. Its text has the number of failures, but not their
+    content, which can hold secrets.
+
+    Args:
+        result: The whole answer, with the parts that went well.
+        failures: The parts that failed, one item for each.
+
+    Raises:
+        TypeError: The failures are a mapping or a text, whose items would be only
+            its keys or letters.
+
+    Attributes:
+        result: The whole answer, with the parts that went well.
+        failures: The list of the parts that failed.
+    """
+
+    def __init__(self, result: Any, failures: Iterable[Any]) -> None:
+        if isinstance(failures, (Mapping, str, bytes)):
+            raise TypeError(
+                f"failures must be a list with an item for each part, not "
+                f"{type(failures).__name__}"
+            )
+        self.result = result
+        self.failures = list(failures)
+        count = len(self.failures)
+        super().__init__(f"{count} {'part' if count == 1 else 'parts'} failed")
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Let it be copied, and pass from one process to another."""
+        return type(self), (self.result, self.failures)
 
 
 class SignatureError(WirecallError):

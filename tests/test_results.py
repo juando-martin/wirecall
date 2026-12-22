@@ -2,8 +2,10 @@
 # Copyright (C) 2026 Juan Domingo Martín
 """How responses become results, and what streams promise."""
 
+import copy
 import gc
 import io
+import pickle
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Optional
@@ -22,6 +24,7 @@ from wirecall import (
     JsonObject,
     Lines,
     NotFound,
+    PartialError,
     ReadWith,
     Response,
     ResponseTooLarge,
@@ -353,3 +356,14 @@ def test_delete_of_something_gone(mock):
     mock.on("DELETE", "/x", [MockResponse(204), MockResponse(404)])
     api = Api("http://api", transport=mock)
     api.delete(), api.delete()
+
+
+def test_partial_error():
+    error = PartialError({"all": 1}, (item for item in ("secret", "b")))
+    assert (error.result, error.failures) == ({"all": 1}, ["secret", "b"])
+    assert str(error) == "2 parts failed"
+    for same in (copy.copy(error), pickle.loads(pickle.dumps(error))):
+        assert (same.result, same.failures, str(same)) == (error.result, error.failures, str(error))
+    for wrong in ({"table": [1, 2]}, "abc"):
+        with pytest.raises(TypeError, match="an item for each part"):
+            PartialError(None, wrong)

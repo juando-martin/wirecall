@@ -27,7 +27,7 @@ and `wirecall.AsyncStream` instead, and has no file objects.
 
 .. setup
    from dataclasses import dataclass
-   from typing import Optional
+   from typing import List, Optional
    from wirecall import *
    mock.on("GET", "/pets/1", json={"id": 1}).on("GET", "/pets/2", status=404)
    mock.on("GET", "/log", content=b"one\ntwo\n")
@@ -62,6 +62,45 @@ Missing objects
    assert api.get(2) is None
 
 It is never on by default, because a wrong base URL answers 404 too.
+
+Answers that hide failures
+--------------------------
+
+Bulk endpoints, and those that answer ``207 Multi-Status``, can report a success although
+some or all of the parts failed. The library cannot know where an API says so. Put a method
+around such an endpoint that looks, and raises `PartialError`:
+
+.. code-block:: python
+
+   @dataclass
+   class Outcome:
+       id: str
+       status: int
+
+   @dataclass
+   class BulkAnswer:
+       items: List[Outcome]
+
+   class Search(Client):
+       base_url = "https://search.example.com"
+
+       @POST("/_delete")
+       def _delete(self, ids: Body[List[str]]) -> BulkAnswer: ...
+
+       def delete(self, ids: List[str]) -> BulkAnswer:
+           """Delete documents, and raise PartialError if some are still there."""
+           answer = self._delete(ids)
+           failed = [item for item in answer.items if item.status >= 400]
+           if failed:
+               raise PartialError(answer, failed)
+           return answer
+
+   mock.on("POST", "/_delete", json={"items": [{"id": "a", "status": 200}, {"id": "b", "status": 409}]})
+   try:
+       Search().delete(["a", "b"])
+   except PartialError as error:
+       assert [item.id for item in error.failures] == ["b"]
+       assert len(error.result.items) == 2
 
 Streams
 -------

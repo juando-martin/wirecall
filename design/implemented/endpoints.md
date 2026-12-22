@@ -159,7 +159,7 @@ class Files(Service, path="/files"):
 
 This is enough for cache purging, `QUERY` and WebDAV calls, whose bodies are [typed XML](xml.md). A complete WebDAV client is out of scope for the core and belongs in a separate package built on it; `examples/webdav.py` shows the start of one. Mind this:
 
-- **`207 Multi-Status`.** It passes the status check even when individual items failed. A generator can inspect the response; a stub does not notice.
+- **`207 Multi-Status`.** It passes the status check even when individual items failed. A generator can inspect the response; a stub does not notice, so wrap it in a method that raises [`PartialError`](partial-failures.md).
 
 ## Generic services
 

@@ -8,13 +8,14 @@ the URL of a WebDAV server and a folder::
     python examples/webdav.py http://127.0.0.1:8081 documents/
 """
 
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, List, Literal, Optional, Union
 from xml.etree.ElementTree import Element
 
-from wirecall import Client, Header, HeaderParam, PathParam, verb
+from wirecall import Client, Header, HeaderParam, PartialError, PathParam, verb
 from wirecall.xml import Xml, XmlElement, XmlFlag, XmlRest, xml_model
 
 DAV = "DAV:"
@@ -61,6 +62,12 @@ class Prop:
     others: Annotated[List[Element], XmlRest()] = field(default_factory=list)
 
 
+def code_of(status: str) -> int:
+    """Return the code in ``HTTP/1.1 200 OK``, or 0 if there is none."""
+    found = re.search(r"\b[1-5]\d\d\b", status)
+    return int(found[0]) if found else 0
+
+
 @dataclass
 class PropStat:
     """Some properties, and what happened to them."""
@@ -70,8 +77,8 @@ class PropStat:
 
     @property
     def code(self) -> int:
-        """The code in the status line, such as ``HTTP/1.1 200 OK``."""
-        return int(self.status.split()[1])
+        """The code in the status line."""
+        return code_of(self.status)
 
 
 @dataclass
@@ -182,9 +189,26 @@ class WebDav(Client):
         ...
 
     @PROPPATCH("/{path}")
-    def change(self, path: FilePath, update: Xml[PropertyUpdate]) -> Xml[MultiStatus]:
-        """Change properties: all of them, or none if one fails."""
+    def _change(self, path: FilePath, update: Xml[PropertyUpdate]) -> Xml[MultiStatus]:
+        """Change properties. The status is 207 also if that fails."""
         ...
+
+    def change(self, path: str, update: PropertyUpdate) -> MultiStatus:
+        """Change properties: all of them, or none if one fails.
+
+        Raises:
+            PartialError: The server refused. The failures are groups of properties
+                with the status of each, or resources with a status of their own.
+        """
+        answer = self._change(path, update)
+        failed: List[Union[Resource, PropStat]] = []
+        for found in answer.responses:
+            if found.status is not None and code_of(found.status) // 100 != 2:
+                failed.append(found)
+            failed += [group for group in found.groups if group.code // 100 != 2]
+        if failed:
+            raise PartialError(answer, failed)
+        return answer
 
     @MKCOL("/{path}")
     def make_folder(self, path: FilePath) -> None:

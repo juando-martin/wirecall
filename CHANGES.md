@@ -54,6 +54,8 @@
   `error_models` with dataclasses and markers such as `XmlElement` and `XmlAttribute`. It handles
   namespaces, lists inside an element, flags and unknown elements, refuses document types, and
   needs only the standard library. `examples/webdav.py` shows it with WebDAV.
+- `PartialError`, for methods around endpoints that report a success although parts failed, such as
+  bulk calls and `207 Multi-Status`. It has the whole answer and the failures.
 - `error_models` accepts types that bring a reader of their own, with `ReadWith` or `__reader__`.
   `error.body` is `None` when such a reader raises a `ValueError`, `TypeError` or similar.
 

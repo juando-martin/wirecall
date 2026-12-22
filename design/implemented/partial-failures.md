@@ -1,6 +1,6 @@
 # Answers that hide failures
 
-Dec 22, 2026 · reviewed; what WebDAV needs besides [XML](../implemented/xml.md) and other APIs need too
+Dec 22, 2026 · implemented, for 0.7.0; reviewed; what WebDAV needs besides [XML](xml.md) and other APIs need too
 
 A `207 Multi-Status` passes the status check even if every item failed. The same happens with
 bulk endpoints that answer 200 and list errors inside, such as `{"errors": true, "items": [...]}`
@@ -31,6 +31,7 @@ class Search(Client):
 
 - `PartialError(result, failures)` derives from `WirecallError`, not from `HTTPError`, because the
   status is not an error. Its text has the number of failures, not their content.
+- The library never raises it.
 - Code that uses several clients can catch one exception for all of them.
 
 ## What was dropped

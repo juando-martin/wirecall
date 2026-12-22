@@ -30,7 +30,10 @@ Each row was checked against the code of Dec 21, 2026, most of them with a test.
 
 ## Open bugs
 
-None. Of the 15 that the reviews of Dec 19 to 21 left open, 13 were fixed for 0.6.0 (see
+- A `WaitTimeout` cannot be pickled, so it cannot pass from one process to another. The same may hold
+  for other exceptions with arguments of their own (0.7.0, Dec 22).
+
+Of the 15 that the reviews of Dec 19 to 21 left open, 13 were fixed for 0.6.0 (see
 `CHANGES.md`). One became a decision below, because its fix broke the meaning of `expires_in`. Of
 another, relative servers, only the servers of operations were fixed; that of the whole definition
 is a decision below.

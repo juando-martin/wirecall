@@ -10,7 +10,7 @@ from xml.etree.ElementTree import Element, canonicalize
 
 import pytest
 
-from wirecall import Client
+from wirecall import Client, PartialError
 from wirecall.testing import MockTransport
 
 PATH = Path(__file__).parent.parent / "examples" / "webdav.py"
@@ -147,8 +147,10 @@ def test_proppatch(dav):
             dav.Set(dav.Prop(name="x")),
         ]
     )
-    (found,) = api.change("container/", changes).responses
-    assert [group.code for group in found.groups] == [424, 409]
+    with pytest.raises(PartialError, match="^2 parts failed$") as caught:
+        api.change("container/", changes)
+    assert [group.code for group in caught.value.failures] == [424, 409]
+    assert len(caught.value.result.responses) == 1
     assert same(
         mock.requests[0].content,
         '<D:propertyupdate xmlns:D="DAV:" xmlns:Z="http://ns.example.com/standards/z39.50/">'
@@ -157,6 +159,21 @@ def test_proppatch(dav):
         "<D:set><D:prop><D:displayname>x</D:displayname></D:prop></D:set>"
         "</D:propertyupdate>",
     )
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        "<status>HTTP/1.1 403 Forbidden</status>",
+        "<propstat><prop/><status/></propstat>",
+        "<propstat><prop/><status>403 Forbidden</status></propstat>",
+    ],
+)
+def test_other_forms_of_failure(dav, inner):
+    body = f'<multistatus xmlns="DAV:"><response><href>/a</href>{inner}</response></multistatus>'
+    api, _ = client(dav, "PROPPATCH", body)
+    with pytest.raises(PartialError, match="1 part failed"):
+        api.change("container/", dav.PropertyUpdate([]))
 
 
 def test_lock(dav):

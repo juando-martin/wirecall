@@ -375,6 +375,9 @@ Errors
 .. autoclass:: wirecall.WaitTimeout
    :members:
 
+.. autoclass:: wirecall.PartialError
+   :members:
+
 .. autoclass:: wirecall.SignatureError
    :members:
 
