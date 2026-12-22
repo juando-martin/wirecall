@@ -138,4 +138,6 @@ Findings that were checked and are wrong, or have no effect:
     empty list leaves no trace in XML, and a list with such a default is rare.
 - **Pages design, Dec 20:** the other 23 points were adopted in the code, or are decisions above.
 - **OpenAPI export, Dec 22:**
+  - `wirecall export` writes the file in place, so a disk that fills up leaves it cut. Running it again
+    writes it whole; a temporary file would lose permissions and links.
   - The export fills the caches of the plans and of the converter, as the first call does.

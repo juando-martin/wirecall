@@ -103,17 +103,17 @@ def _export(options: argparse.Namespace) -> int:
         for note in notes:
             print(f"note: {_printable(note)}", file=sys.stderr)
         path = Path(options.output)
-        old = path.read_text("utf-8") if path.exists() else None
+        old = path.read_bytes() if path.exists() else None
         if options.check:
-            print(f"{path} is {'up to date' if old == text else 'out of date'}")
-            return int(old != text)
-        if old != text:
+            print(f"{path} is {'up to date' if old == data else 'out of date'}")
+            return int(old != data)
+        if old != data:
             path.write_bytes(data)
     except (OSError, TypeError, ValueError) as error:
         print(f"wirecall: {_printable(str(error))}", file=sys.stderr)
         return 2
     count = sum(len(item) for item in definition["paths"].values())
-    done = "no changes" if old == text else "written"
+    done = "no changes" if old == data else "written"
     print(f"{path}: {count} operations; {done}")
     return 0
 

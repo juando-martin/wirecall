@@ -927,17 +927,18 @@ class Endpoints:
                 flat = options.get("style") == "flat"
                 keys = {wire}
                 if flat:
-                    schema, _ = self.definition.follow(data.get("schema"))
+                    schema, source = self.definition.follow(data.get("schema"))
                     fields = self.models.shape(schema).flat().properties
                     parts = {
                         key: self.definition.follow(item)[0]
                         for key, item in fields.items()
                     }
-                    # The model has no fields that only the server sends.
+                    whole = not self.models.only_sent(source)
                     keys = {
                         key
                         for key, part in parts.items()
-                        if part.get("readOnly") is not True
+                        if whole
+                        or part.get("readOnly") is not True
                         or part.get("writeOnly") is True
                     }
                 sent.append((keys, flat, found[-1], where))

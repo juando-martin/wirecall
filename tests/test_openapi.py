@@ -2796,3 +2796,31 @@ def test_query_names_that_an_object_sends_too(make):
     what = "query parameter with a name that another one sends, left out"
     assert list(make.result.notes[what]) == ["GET /a limit"]
     assert made is not None
+
+
+def test_a_read_only_field_of_a_model_that_is_also_received(make):
+    definition = spec(
+        {
+            "/a": {
+                "get": {
+                    "operationId": "find",
+                    "parameters": [
+                        {"name": "id", "in": "query", "schema": STR},
+                        {
+                            "name": "filter",
+                            "in": "query",
+                            "schema": {"$ref": "#/components/schemas/Filter"},
+                        },
+                    ],
+                    "responses": ok({"$ref": "#/components/schemas/Filter"}),
+                }
+            }
+        }
+    )
+    fields = {"q": STR, "id": {**STR, "readOnly": True}}
+    definition.setdefault("components", {})["schemas"] = {
+        "Filter": {"type": "object", "properties": fields}
+    }
+    make(definition)  # imports the client, which fails if two send one name
+    what = "query parameter with a name that another one sends, left out"
+    assert list(make.result.notes[what]) == ["GET /a id"]

@@ -26,10 +26,15 @@ class WirecallError(Exception):
 
         `Exception` would call the constructor with only the message.
         """
+        args = self.args
+        if isinstance(self, OSError):  # it keeps the names of files elsewhere
+            args = cast(Any, OSError.__reduce__(self))[1]
         # The attributes come later, as the state, so they can lead back to it.
-        parts: Any = super().__reduce__()
-        cls, args, *state = parts
-        return _restore, (cls, *args), *state
+        return _restore, (type(self), *args), self.__dict__.copy()
+
+    def __setstate__(self, state: Optional[dict[str, Any]]) -> None:
+        """Set the attributes of a copy, also those that cannot be assigned."""
+        self.__dict__.update(state or {})
 
 
 class TransportError(WirecallError):

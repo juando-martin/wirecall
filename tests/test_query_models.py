@@ -441,6 +441,34 @@ def test_a_converter_that_leaves_out_defaults():
     assert build_request(Api14().get, Filters("es")).url.endswith("/x?l=es")
 
 
+def test_a_renamed_field_says_nothing_about_a_default_that_is_left_out():
+    pytest.importorskip("cattrs")
+    from cattrs.gen import make_dict_unstructure_fn, override
+    from cattrs.preconf.json import make_converter
+
+    from wirecall.cattrs import CattrsConverter
+
+    @dataclass
+    class Find:
+        lang: Annotated[str, QueryParam("l")] = "en"
+        page: int = 1
+
+    made = make_converter(omit_if_default=True)
+    hook = make_dict_unstructure_fn(
+        Find, made, _cattrs_omit_if_default=True, page=override(rename="p")
+    )
+    made.register_unstructure_hook(Find, hook)
+
+    class Api18(Client):
+        base_url = "https://api.example"
+        converter = CattrsConverter(made)
+
+        @GET("/x")
+        def get(self, f: Query[Find]) -> None: ...
+
+    assert build_request(Api18().get, Find(page=2)).url.endswith("/x?p=2")
+
+
 def test_a_secret_default_that_the_converter_renames_is_an_error():
     pytest.importorskip("cattrs")
     from cattrs.gen import make_dict_unstructure_fn, override

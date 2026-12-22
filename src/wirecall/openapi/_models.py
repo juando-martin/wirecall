@@ -1083,6 +1083,17 @@ class Models:
         self._waiting.clear()
         self._owner = None
 
+    def only_sent(self, ref: Optional[str]) -> bool:
+        """Tell whether the class for a schema that is sent has no ``readOnly`` fields.
+
+        A class that is also received keeps them, unless it became two.
+        """
+        if ref is None or ref in self.split:
+            return True
+        if self.before is None:
+            return False
+        return _facing(self.before.ways.get(ref, SENT)) == SENT
+
     def _one_way(self, schema: Any) -> Optional[Way]:
         """Return the only direction of a property, if it has one."""
         for node in (schema, self.definition.follow(schema)[0]):

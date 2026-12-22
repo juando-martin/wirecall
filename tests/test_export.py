@@ -1592,3 +1592,57 @@ def test_a_query_field_that_can_be_null_is_not_required():
 
     found = by_name(only(Api)[0])
     assert "required" not in found["status"] and found["n"]["required"] is True
+
+
+ORDER_SCHEMA = {
+    "type": "object",
+    "properties": {"money": {"$ref": "#/$defs/Money"}},
+    "$defs": {"Money": {"type": "string"}},
+}
+
+
+class Constant(pydantic.BaseModel):
+    @classmethod
+    def model_json_schema(cls, mode="validation", ref_template=""):  # type: ignore
+        return ORDER_SCHEMA
+
+
+class Team(pydantic.BaseModel):
+    inner: Described
+
+    @classmethod
+    def model_json_schema(cls, **options: Any) -> Any:
+        return {**super().model_json_schema(**options), "x-team": "shop"}
+
+
+def test_more_models_that_describe_themselves():
+    class Api(Client):
+        @POST("/")
+        def f(self, body: Constant) -> Constant: ...
+
+    for _ in range(2):
+        components = exported(Api)[0]["components"]["schemas"]
+        assert sorted(components) == ["Constant", "Money"]
+    assert "$defs" in ORDER_SCHEMA
+    given = {Described: {"type": "object", "x": 1}}
+    _, components, _ = schema_of(Tuple[Team, Described], schemas=given)
+    assert components["Described"] == given[Described] and len(components) == 2
+    assert components["Team"]["x-team"] == "shop"
+
+
+def test_query_fields_whose_schema_allows_null():
+    @dataclass
+    class Find:
+        kind: Literal["a", None]
+        any: Any
+        n: int
+
+    class Api(Client):
+        @GET("/")
+        def f(self, find: Query[Find]) -> None: ...
+
+    found = by_name(only(Api)[0])
+    assert [name for name, item in found.items() if "required" in item] == ["n"]
+    given = {"type": "object", "properties": {"q": True}, "required": ["q"]}
+    found = by_name(only(Api, schemas={Find: given})[0])
+    assert found == {"q": {"in": "query", "schema": True}}

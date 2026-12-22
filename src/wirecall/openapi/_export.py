@@ -396,9 +396,9 @@ class _Schemas:
         try:
             maker, classes = _class_finder()
             options: Json = {"mode": mode, "ref_template": "#/$defs/{model}"}
-            if not _own_schema(tp):
+            if _takes_generator(tp):
                 options["schema_generator"] = maker
-            schema = tp.model_json_schema(**options)
+            schema = copy.deepcopy(tp.model_json_schema(**options))
         except Exception as error:
             self.note(f"{tp.__name__} has no schema: {type(error).__name__}")
             return {}
@@ -547,12 +547,14 @@ class _Part:
     cls: Any
 
 
-def _own_schema(model: Any) -> bool:
-    """Tell whether a pydantic model describes itself in a way of its own."""
-    from pydantic import BaseModel
+def _takes_generator(model: Any) -> bool:
+    """Tell whether a pydantic model takes a schema generator and has no other."""
+    from pydantic.json_schema import GenerateJsonSchema
 
-    usual: Any = BaseModel.model_json_schema
-    return getattr(model.model_json_schema, "__func__", None) is not usual.__func__
+    found = inspect.signature(model.model_json_schema).parameters
+    if "schema_generator" in found:
+        return found["schema_generator"].default is GenerateJsonSchema
+    return any(item.kind is item.VAR_KEYWORD for item in found.values())
 
 
 def _class_finder() -> tuple[Any, dict[Any, Any]]:
@@ -1022,12 +1024,17 @@ class _Exporter:
             found.append(item)
         return found
 
-    def _nullable(self, schema: Json) -> bool:
-        """Tell whether a schema says that a value can be null."""
+    def _nullable(self, schema: Any) -> bool:
+        """Tell whether a schema allows null."""
+        if not isinstance(schema, dict):
+            return bool(schema)  # true allows everything
         schema = self.schemas.resolve(schema)
         kinds = schema.get("type")
         return (
-            kinds == "null"
+            not schema
+            or None in schema.get("enum", ())
+            or ("const" in schema and schema["const"] is None)
+            or kinds == "null"
             or (isinstance(kinds, list) and "null" in kinds)
             or any(self._nullable(item) for item in schema.get("anyOf", ()))
         )

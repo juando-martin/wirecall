@@ -837,8 +837,9 @@ class QueryParam(ParamMarker):
                 continue
             given = _field_value(value, marked)
             # Some converters leave out what is the default. A key that no field
-            # has may be the field under another name.
-            left_out = written <= known and _is_default(value, marked, given)
+            # has may be the field under another name, which must not show a secret.
+            sure = written <= known or not marked.secret
+            left_out = sure and _is_default(value, marked, given)
             if not _is_empty(given) and not left_out:
                 # The converter wrote the field under another key: its marker,
                 # maybe secret=True, would be lost.

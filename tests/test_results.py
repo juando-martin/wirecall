@@ -5,6 +5,7 @@
 import copy
 import gc
 import io
+import json
 import pickle
 from dataclasses import dataclass
 from decimal import Decimal
@@ -470,3 +471,17 @@ def test_errors_that_lead_back_to_themselves_or_have_another_base():
 
     same = copy.copy(FileError(2, "nope", "f.txt"))
     assert same.filename == "f.txt" and "f.txt" in str(same)
+
+
+def test_errors_with_other_ways_to_be_made_can_be_copied():
+    class BadJson(WirecallError, json.JSONDecodeError): ...
+
+    @dataclass(frozen=True)
+    class Quota(WirecallError):
+        left: int
+
+    error = BadJson("bad", "doc", 1)
+    error.extra = 3
+    same = copy.copy(error)
+    assert (same.msg, same.pos, same.extra, str(same)) == ("bad", 1, 3, str(error))
+    assert copy.copy(Quota(1)).left == 1
