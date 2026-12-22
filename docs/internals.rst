@@ -7,7 +7,7 @@ These modules may change at any time. A call passes through them in this order:
    marker for each parameter and one reader for the result.
 2. ``_client`` or ``_async_client`` looks the plan up. ``_base``, which both share,
    lets the markers of ``_markers`` fill in a request.
-3. ``_send`` waits for the rate limits of ``_rate``, adds credentials of ``_auth``,
+3. ``_send`` asks ``_cache`` for a kept answer. Without one, it waits for the rate limits of ``_rate``, adds credentials of ``_auth``,
    follows redirects and retries. It is written as coroutines. An asynchronous client
    awaits them, and for a synchronous one ``_core`` runs them without an event loop.
    ``_oauth2`` gets the tokens of OAuth2 for ``_auth``.

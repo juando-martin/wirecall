@@ -844,7 +844,8 @@ def read_with(reader: Reader, response: BaseResponse, context: ReadContext) -> A
         result = reader.read(cast(Response, response), context)
         response._kept = True
         return result
-    return reader.read(cast(Response, response), context)
+    with response._reading():
+        return reader.read(cast(Response, response), context)
 
 
 def result_kind(tp: Any) -> Any:

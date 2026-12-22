@@ -10,6 +10,7 @@ from typing import Any, Optional, TypeVar, Union, overload
 
 from ._auth import Auth, check_sync_auth
 from ._base import BaseClient, BaseService, HeaderValues
+from ._cache import Cache
 from ._core import BlockingOperations, run
 from ._endpoint import Declaration, Plan
 from ._errors import HTTPError, WirecallError
@@ -46,6 +47,7 @@ class Service(BaseService):
         retry: The retry policy.
         request_rate_limit: One `RateLimit` or several for its endpoints. They
             count besides those of the client.
+        cache: How to keep answers, as a `Cache`, or ``None`` to keep none.
     """
 
     def error_for_response(self, response: Response) -> HTTPError:
@@ -90,6 +92,9 @@ class Client(BaseClient, Service):
         request_rate_limit: One `RateLimit` or several for every request. They
             replace those of the class. ``None`` takes them away, but not
             those of services and endpoints.
+        cache: How to keep answers and use them again, as a `Cache`. Off by default.
+        cache_size: The most bytes to keep, 16 MiB by default. An answer over a
+            quarter of it is not kept.
         transport: The transport to use instead of a new `HttpxTransport`. You
             close it.
         resend_body_to: Other origins to which a redirect may send a body again.
@@ -122,6 +127,8 @@ class Client(BaseClient, Service):
         auth: Optional[Auth] = None,
         retry: Union[Retry, None, Unset] = UNSET,
         request_rate_limit: Union[RateLimits, Unset] = UNSET,
+        cache: Union[Cache, None, Unset] = UNSET,
+        cache_size: Union[int, Unset] = UNSET,
         transport: Optional[Transport] = None,
         resend_body_to: Union[ResendTo, None, Unset] = UNSET,
         max_response_size: Union[int, None, Unset] = UNSET,
@@ -134,6 +141,8 @@ class Client(BaseClient, Service):
             "deadline": deadline,
             "retry": retry,
             "request_rate_limit": request_rate_limit,
+            "cache": cache,
+            "cache_size": cache_size,
             "resend_body_to": resend_body_to,
             "max_response_size": max_response_size,
             "max_line_length": max_line_length,
@@ -170,20 +179,23 @@ class Client(BaseClient, Service):
         deadline: Union[float, None, Unset] = UNSET,
         headers: Optional[HeaderValues] = None,
         retry: Union[Retry, None, Unset] = UNSET,
+        cache: Union[Cache, None, Unset] = UNSET,
         auth: Union[Auth, None, Unset] = UNSET,
         middleware: Union[Sequence[Middleware], Unset] = UNSET,
     ) -> ClientT:
         """Return a copy of the client with other settings.
 
-        They win over the ones of the endpoints, except that ``retry=None`` and
-        ``auth=None`` on an endpoint always hold. The copy shares the transport,
-        and closing it does not close the transport.
+        They win over the ones of the endpoints, except that ``retry=None``,
+        ``auth=None`` and ``cache=None`` on an endpoint always hold. The copy shares the
+        transport, and closing it does not close the transport.
 
         Args:
             timeout: Seconds for each wait, or a ``(connect, read)`` pair.
             deadline: Seconds allowed for each whole call.
             headers: Headers to add to every request.
             retry: The retry policy, or ``None`` for none.
+            cache: How to keep answers; ``Cache(ttl=0)`` asks the server again. The
+                copy shares what the client keeps.
             auth: The credentials, or ``None`` for none.
             middleware: The middleware of the copy, which replaces the tuple of
                 the client; ``(*client.middleware, extra)`` adds one.
@@ -193,6 +205,7 @@ class Client(BaseClient, Service):
             "timeout": timeout,
             "deadline": deadline,
             "retry": retry,
+            "cache": cache,
             "auth": auth,
             "middleware": middleware,
         }

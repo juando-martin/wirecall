@@ -25,6 +25,7 @@ from typing import (
 )
 
 from ._auth import Auth
+from ._cache import Cache, check_cache
 from ._headers import Headers
 from ._markers import (
     BodyParam,
@@ -101,6 +102,9 @@ class EndpointOptions(TypedDict, total=False):
         request_rate_limit: One `RateLimit` or several, which count besides
             those of the service and the client. ``None`` means that no limit
             applies, for endpoints that the server does not count.
+        cache: How to keep the answers of a ``GET``, as a `Cache`, or ``None`` to
+            never keep them. `Paginated` results and generators do not take over
+            the setting of the client, and only the first can have their own.
         auth: An `Auth` object, or ``None`` to never send credentials.
         raise_for_status: ``False`` returns error responses; only for endpoints
             that return `Response`.
@@ -140,6 +144,7 @@ class EndpointOptions(TypedDict, total=False):
     deadline: Optional[float]
     retry: Optional[Retry]
     request_rate_limit: RateLimits
+    cache: Optional[Cache]
     auth: Optional[Auth]
     raise_for_status: bool
     stream: bool
@@ -646,7 +651,7 @@ def _analyse(
         check_form(result, reader, is_async, opens=opens)
         if is_async:
             _check_opening(opens, result, options)
-    none_on = _check_options(declaration, result, generator)
+    none_on = _check_options(declaration, result, generator, reader.stream)
     return Spec(
         declaration,
         owner,
@@ -868,7 +873,7 @@ def _generator_reader(result: Any) -> Reader:
 
 
 def _check_options(
-    declaration: Declaration, result: Any, generator: bool
+    declaration: Declaration, result: Any, generator: bool, streams: bool
 ) -> frozenset[int]:
     """Check that the options fit together and return the statuses of none_on."""
     options = declaration.options
@@ -887,6 +892,11 @@ def _check_options(
     rate_limit = options.get("request_rate_limit")
     if rate_limit is not None:
         as_limits(rate_limit)
+    if check_cache(options.get("cache")) is not None:
+        if declaration.method != "GET":
+            raise TypeError("cache works only for GET")
+        if generator or streams or options.get("stream"):
+            raise TypeError("cache does not work for a generator or a stream")
     if "examples" in options:
         from ._examples import check_examples_option
 

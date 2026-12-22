@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
 from ._clock import get_clock
 
 if TYPE_CHECKING:
+    from ._headers import Headers
     from ._messages import AsyncResponse, BaseResponse, Request, Response
     from ._transport import AsyncTransport, Transport
 
@@ -59,6 +60,12 @@ class Operations(Protocol[ResponseCo]):
         """Wait for a number of seconds."""
         ...
 
+    def answer(
+        self, status: int, headers: Headers, content: bytes, request: Request
+    ) -> ResponseCo:
+        """Return a response that needs no connection."""
+        ...
+
 
 class BlockingOperations:
     """The operations of a synchronous client. They block and never suspend.
@@ -80,6 +87,14 @@ class BlockingOperations:
         """Block this thread."""
         get_clock().sleep(seconds)
 
+    def answer(
+        self, status: int, headers: Headers, content: bytes, request: Request
+    ) -> Response:
+        """Return a response that needs no connection."""
+        from ._messages import Response
+
+        return Response(status, headers, content, request=request)
+
 
 class AsyncOperations:
     """The operations of an asynchronous client, which wait for the event loop.
@@ -100,3 +115,11 @@ class AsyncOperations:
     async def sleep(self, seconds: float) -> None:
         """Let other tasks run meanwhile."""
         await get_clock().async_sleep(seconds)
+
+    def answer(
+        self, status: int, headers: Headers, content: bytes, request: Request
+    ) -> AsyncResponse:
+        """Return a response that needs no connection."""
+        from ._messages import AsyncResponse
+
+        return AsyncResponse(status, headers, content, request=request)

@@ -1,6 +1,14 @@
 # Roadmap
 
-Everything in the table is implemented in 0.7.0. There are no further proposals yet.
+## Proposed
+
+| | Feature | Shape it could take |
+| --- | --- | --- |
+| 1 | GraphQL | Queries and mutations as endpoints, in the separate module `wirecall.graphql`. See [graphql.md](graphql.md) |
+
+## Implemented
+
+Everything in this table is implemented in 0.7.0, except caching, which comes in the next version.
 
 wirecall can [generate clients](../implemented/openapi.md) from an OpenAPI definition. Features
 that give those clients more without a body matter most now, and so do those that many clients
@@ -18,3 +26,4 @@ implemented.
 | 6 | XML | Typed XML bodies, results and errors in `wirecall.xml`. See [xml.md](../implemented/xml.md). Other formats can use markers and readers |
 | 7 | OpenAPI from a client | A definition from the endpoints of a client class. See [openapi-export.md](../implemented/openapi-export.md) |
 | 8 | What WebDAV needs | XML, and `PartialError` for answers that hide failures. See [partial-failures.md](../implemented/partial-failures.md). WebDAV itself stays an example |
+| 9 | Caching | `cache=Cache(...)` keeps the answers of `GET` requests, by the rules of HTTP or for a fixed time. See [caching.md](../implemented/caching.md) |

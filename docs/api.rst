@@ -285,6 +285,19 @@ Retries
 .. autoclass:: wirecall.Retry
    :members:
 
+Caching
+-------
+
+.. autoclass:: wirecall.Cache
+
+.. autofunction:: wirecall.clear_cache
+
+.. autofunction:: wirecall.cache_info
+
+.. autoclass:: wirecall.CacheInfo
+
+.. autoclass:: wirecall.CacheEntry
+
 Webhooks
 --------
 

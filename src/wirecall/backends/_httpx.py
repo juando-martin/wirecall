@@ -285,7 +285,8 @@ class HttpxTransport:
         limits: The sizes of the connection pool, as ``httpx2.Limits``.
         http2: Whether to offer HTTP/2, which needs the ``h2`` package.
         cookies: Whether to keep cookies and send them back. The cookies belong
-            to the transport, so do not share it between users.
+            to the transport, so do not share it between users. A client with a
+            `Cache` then needs its ``key``.
         client: An ``httpx2.Client`` to use instead. You close it, and the
             other arguments must not be given.
     """
@@ -303,6 +304,7 @@ class HttpxTransport:
         settings = _client_settings(verify, proxy, limits, http2, client)
         self._owns_client = client is None
         self._cookies = cookies
+        self.keeps_cookies = cookies
         self._client: httpx2.Client = client or httpx2.Client(**settings)
 
     def send(self, request: Request) -> Response:
@@ -415,7 +417,8 @@ class AsyncHttpxTransport:
             it has 100 connections.
         http2: Whether to offer HTTP/2, which needs the ``h2`` package.
         cookies: Whether to keep cookies and send them back. The cookies belong
-            to the transport, so do not share it between users.
+            to the transport, so do not share it between users. A client with a
+            `Cache` then needs its ``key``.
         pool_timeout: Seconds to wait for a free connection when all are in use.
             The deadline of a call can shorten it. ``None`` sets no other limit.
         client: An ``httpx2.AsyncClient`` to use instead. You close it, and the
@@ -436,6 +439,7 @@ class AsyncHttpxTransport:
         settings = _client_settings(verify, proxy, limits, http2, client)
         self._owns_client = client is None
         self._cookies = cookies
+        self.keeps_cookies = cookies
         self._pool_timeout = pool_timeout
         self._client: httpx2.AsyncClient = client or httpx2.AsyncClient(**settings)
 

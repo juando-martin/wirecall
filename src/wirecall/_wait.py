@@ -11,6 +11,7 @@ import math
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional, TypeVar
 
+from ._cache import polling
 from ._clock import Clock, get_clock
 from ._errors import WaitTimeout
 from ._messages import AsyncResponse, BaseResponse, Response, retry_after_of
@@ -249,7 +250,8 @@ def wait_until(
     _check_arguments(done, interval, deadline, max_interval)
     loop = _Loop(interval, deadline, max_interval)
     while True:
-        result = call()
+        with polling():
+            result = call()
         loop.calls += 1
         if inspect.isawaitable(result) or _open_async(result):
             _refuse_awaitable(
@@ -296,7 +298,8 @@ async def async_wait_until(
     _check_arguments(done, interval, deadline, max_interval)
     loop = _Loop(interval, deadline, max_interval)
     while True:
-        pending: Awaitable[T] = call()
+        with polling():
+            pending: Awaitable[T] = call()
         loop.calls += 1
         if not inspect.isawaitable(pending):
             if _open_async(pending):
@@ -306,7 +309,8 @@ async def async_wait_until(
             if _open_sync(pending):
                 _close_sync(pending)
             raise TypeError("call returned no awaitable; use wait_until")
-        result: T = await pending
+        with polling():
+            result: T = await pending
         if _open_async(result):
             await _close_async(result)
             raise TypeError(_STREAM)

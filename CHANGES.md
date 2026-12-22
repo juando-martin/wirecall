@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Before you upgrade:** the names `cache` and `cache_size` are now reserved on clients, and `cache` on
+services too. An endpoint, a service or another attribute with one of them raises a `TypeError` when
+the class is created. Rename it.
+
+- Caching: `cache=Cache()` on a client, a service or an endpoint keeps the answers of `GET` requests in
+  memory, by the rules of HTTP, and `Cache(ttl=60)` for a fixed time. It is off by default. A change
+  forgets the answers of its own path only; `clear_cache(client, "/pets")` forgets another one, and
+  `cache_info(client)` shows what is kept. If the credentials can change between calls,
+  `Cache(key=...)` has to say whose answers they are.
+- `response.from_cache` tells whether a body was kept from an earlier answer.
 - `wirecall export` describes two endpoints as one operation if they differ only in one fixed value,
   such as `stream`, and in the media type of the answer. Before, it left the second one out.
 

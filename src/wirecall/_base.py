@@ -27,6 +27,7 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 from ._auth import Auth, BasicAuth
 from ._bound import Bindable, Place, bind, check_bound, find_bound, make_binding
+from ._cache import DEFAULT_SIZE, Cache, Store, check_cache, choose
 from ._clock import Deadline
 from ._content import AsyncContent
 from ._converter import Converter, ConverterProtocol
@@ -92,11 +93,13 @@ _SETTINGS = (
     "deadline",
     "retry",
     "request_rate_limit",
+    "cache",
 )
 _SERVICE_NAMES = frozenset({"client", "error_for_response", *_SETTINGS})
 _CLIENT_NAMES = _SERVICE_NAMES | {
     "auth",
     "base_url",
+    "cache_size",
     "close",
     "converter",
     "error_body_chars",
@@ -168,6 +171,7 @@ class BaseService:
     deadline: Union[float, None, Unset] = UNSET
     retry: Union[Retry, None, Unset] = UNSET
     request_rate_limit: RateLimits = None
+    cache: Union[Cache, None, Unset] = UNSET
     error_models: ErrorModels = {}
 
     _path: ClassVar[str] = ""
@@ -393,6 +397,8 @@ class BaseClient(BaseService):
     timeout: Union[Timeout, Unset] = (5.0, 30.0)
     deadline: Union[float, None, Unset] = None
     retry: Union[Retry, None, Unset] = None
+    cache: Union[Cache, None, Unset] = None
+    cache_size: int = DEFAULT_SIZE
     resend_body_to: Optional[ResendTo] = None
     max_response_size: Optional[int] = None
     max_line_length: Optional[int] = DEFAULT_LINE_LIMIT
@@ -502,6 +508,8 @@ class BaseClient(BaseService):
         self.middleware = check_middleware(self.middleware)
         as_limits(self.request_rate_limit)
         self._rate_counts = RateCounts()
+        check_cache(self.cache)
+        self._wirecall_store = Store(self.cache_size)
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} {self.base_url}>"
@@ -520,6 +528,11 @@ class BaseClient(BaseService):
         middleware = given.pop("middleware", UNSET)
         if middleware is not UNSET:
             copy.middleware = check_middleware(middleware)
+        cache, before = given.get("cache", UNSET), self._overrides.get("cache")
+        if cache is not UNSET:
+            check_cache(cache)
+        if isinstance(cache, Cache) and cache.key is None and before is not None:
+            given["cache"] = Cache(cache.ttl, key=before.key)
         copy._overrides = {
             **self._overrides,
             **{name: value for name, value in given.items() if value is not UNSET},
@@ -544,6 +557,12 @@ class BaseClient(BaseService):
 
     # -- building -------------------------------------------------------------
 
+    def _absolute(self, path: str) -> str:
+        """Return the URL for a path after ``base_url``, or for an absolute URL."""
+        if path.lower().startswith(("http://", "https://")):
+            return path
+        return join_path(self.base_url, path)
+
     def _undeclared(
         self,
         method: str,
@@ -563,14 +582,13 @@ class BaseClient(BaseService):
             raise TypeError("json and content cannot be combined")
         reader = build_reader(returns)
         check_form(returns, reader, self._is_async, opens=opens)
-        absolute = path.lower().startswith(("http://", "https://"))
-        url = path if absolute else join_path(self.base_url, path)
+        url = self._absolute(path)
         local: dict[str, Any] = {}
         if timeout is not UNSET:
             local["timeout"] = timeout
         if deadline is not UNSET:
             local["deadline"] = deadline
-        foreign = absolute and origin_of(url) != origin_of(self.base_url)
+        foreign = origin_of(url) != origin_of(self.base_url)
         builder = RequestBuilder(self.converter, partial=method == "PATCH")
         if json is not UNSET:
             builder.set_json(json)
@@ -668,7 +686,8 @@ class BaseClient(BaseService):
         self, name: str, options: Mapping[str, Any], owner: Optional[BaseService]
     ) -> Any:
         """Look a setting up, from the most specific place to the least."""
-        if name in ("retry", "auth") and name in options and options[name] is None:
+        off = ("retry", "auth", "cache")
+        if name in off and name in options and options[name] is None:
             return None
         if name in self._overrides:
             return self._overrides[name]
@@ -688,6 +707,7 @@ class BaseClient(BaseService):
         method: Optional[str] = None,
     ) -> SendSettings:
         """Gather what the sender needs for one call, by precedence."""
+        cache = self._setting("cache", options, owner)
         resend = options.get("resend_body_to", self.resend_body_to)
         return SendSettings(
             home=origin_of(self._server(options)),
@@ -704,6 +724,9 @@ class BaseClient(BaseService):
             cut_errors=options.get("raise_for_status", True),
             rates=self._rates(options, owner),
             middleware=tuple(self.middleware),
+            cache=choose(cache, options, owner, self),
+            store=self._wirecall_store,
+            cookies=bool(getattr(self.transport, "keeps_cookies", False)),
         )
 
     def _rates(
@@ -881,6 +904,11 @@ class BaseClient(BaseService):
         request._settings = self._settings(
             options, owner, spec.declaration.idempotent, endpoint.method
         )
+        asks_anew = spec.generator or isinstance(spec.reader, PagesReader)
+        if asks_anew and "cache" not in options:
+            # Pages of different ages do not fit together, and a generator may ask
+            # until something has changed.
+            request._settings = replace(request._settings, cache=None)
         return request, bound
 
     def _source(self, plan: Plan, request: Request) -> Source:

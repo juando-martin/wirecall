@@ -62,6 +62,8 @@ body. The return type says how to read the response.
 - **Retries, rate limits and deadlines.** Retries are off by default. When they are on, a
   request is repeated only if that is safe. A rate limit makes requests wait in place of being
   refused with 429, and a deadline can limit the whole call.
+- **Caching.** Answers can be kept in memory, by the rules of HTTP or for a fixed time, and never
+  reach another account.
 - **Safe defaults.** Calls time out, known secrets are hidden in logs, and
   credentials are sent only to the origin of the API.
 - **Webhooks.** `read_webhook()` checks the signature of a webhook, of Standard Webhooks,

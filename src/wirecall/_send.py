@@ -11,6 +11,20 @@ from typing import Any, Generic, Optional, Union
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
 from ._auth import AsyncAuth, Auth, AuthSteps, MultiAuth, RefreshingAuth
+from ._cache import (
+    SAFE_METHODS,
+    Asking,
+    Cache,
+    Entry,
+    Key,
+    Moment,
+    Store,
+    can_cache,
+    entry_of,
+    key_of,
+    refreshed,
+    shown_url,
+)
 from ._clock import get_clock
 from ._core import Operations, ResponseT
 from ._errors import (
@@ -64,7 +78,8 @@ class SendSettings:
     """What applies to one call besides the request itself.
 
     ``idempotent`` was declared for requests with ``method``. A request that has the
-    header ``key`` can be repeated whatever its method.
+    header ``key`` can be repeated whatever its method. ``cookies`` tells whether
+    the transport adds cookies.
     """
 
     home: tuple[str, str, Optional[int]]
@@ -79,6 +94,9 @@ class SendSettings:
     cut_errors: bool = True
     rates: tuple[RateCount, ...] = ()
     middleware: tuple[Middleware, ...] = ()
+    cache: Optional[Cache] = None
+    store: Optional[Store] = None
+    cookies: bool = False
 
 
 class _Attempt:
@@ -135,6 +153,8 @@ class Sender(Generic[ResponseT]):
         self.stream = stream
         self.bind = bind
         self._sent = False
+        self._last = _Attempt()
+        self._changed: set[str] = set()
 
     # -- retries --------------------------------------------------------------
 
@@ -155,7 +175,7 @@ class Sender(Generic[ResponseT]):
         response: Optional[ResponseT] = None
         error: Optional[BaseException] = None
         try:
-            response = await self._retrying(request)
+            response = await self._cached(request)
         except HookFailed as failed:
             error = failed.error
         except BaseException as failure:
@@ -172,13 +192,126 @@ class Sender(Generic[ResponseT]):
         assert response is not None
         return response
 
+    # -- the cache ------------------------------------------------------------
+
+    async def _cached(self, request: Request) -> ResponseT:
+        """Answer from the cache if that is allowed, and forget what changes."""
+        settings = self.settings
+        store, policy = settings.store, settings.cache
+        if store is None:
+            return await self._retrying(request)
+        try:
+            response = await self._answered(request, policy, store)
+            if response.status_code in (404, 410):
+                self._changed.add(request.url)
+            if self.stream and self._changed:
+                # The server may go on with the change until the end of the body.
+                response._on_end = lambda: _forget_all(store, self._changed)
+            return response
+        finally:
+            # Also after an error, because the request may have arrived.
+            if self._changed and request.method not in SAFE_METHODS:
+                # An auth may have sent it to another path than that of the key.
+                self._changed.add(request.url)
+            _forget_all(store, self._changed)
+
+    async def _answered(
+        self, request: Request, policy: Optional[Cache], store: Store
+    ) -> ResponseT:
+        """Answer from the cache if that is allowed, or ask the server."""
+        settings = self.settings
+        if policy is None or self.stream or not can_cache(request):
+            return await self._retrying(request)
+        home = origin_of(request.url) == settings.home
+        auth = settings.auth if home else None
+        key = key_of(policy, request, auth, settings.cookies)
+        entry = store.get(key)
+        if entry is not None and entry.fresh(policy):
+            deadline = request._deadline
+            if deadline is not None and deadline.expired():
+                raise DeadlineExceeded(
+                    f"{request.describe()}: the deadline of "
+                    f"{deadline.seconds:g} s passed"
+                )
+            store.hit()
+            return self._from_cache(entry, request, store, key)
+        with store.ask(key) as asking:
+            return await self._asked(request, policy, store, asking, entry)
+
+    async def _asked(
+        self,
+        request: Request,
+        policy: Cache,
+        store: Store,
+        asking: Asking,
+        entry: Optional[Entry],
+    ) -> ResponseT:
+        """Ask the server, whether an old answer has changed if there is one."""
+        if entry is not None and entry.conditions:
+            conditional = request.copy()
+            for name, value in entry.conditions.items():
+                conditional.headers[name] = value
+            start = Moment.now()
+            response = await self._retrying(conditional)
+            if response.status_code != 304:
+                self._keep(request, response, policy, store, asking, start)
+                return response
+            sent = response.request
+            await response._discard()
+            same = entry.confirmed_by(response.headers)
+            if same and not self._last.redirects:
+                entry = refreshed(entry, response.headers, start)
+                store.put(asking, entry if entry.worth_keeping(policy) else None)
+                asking.outcome = "revalidated"
+                return self._from_cache(entry, sent, store, asking.key)
+            # It confirms another answer than the kept one.
+        start = Moment.now()
+        response = await self._retrying(request)
+        self._keep(request, response, policy, store, asking, start)
+        return response
+
+    def _keep(
+        self,
+        request: Request,
+        response: ResponseT,
+        policy: Cache,
+        store: Store,
+        asking: Asking,
+        start: Moment,
+    ) -> None:
+        """Keep an answer if it can be used again."""
+        if response.status_code != 200:
+            return
+        url = shown_url(request, response.request)
+        entry = entry_of(url, response.headers, response._load(), start)
+        keep = not self._last.redirects and entry.worth_keeping(policy)
+        store.put(asking, entry if keep else None)
+        response._on_unusable = lambda: store.discard(asking.key, entry)
+
+    def _from_cache(
+        self, entry: Entry, request: Request, store: Store, key: Key
+    ) -> ResponseT:
+        """Return a response with a kept body."""
+        logger.debug(
+            "%s: %s: answered from the cache", _name(request), request.describe()
+        )
+        headers = Headers(entry.headers)
+        headers["Age"] = str(int(entry.age))
+        response = self.operations.answer(200, headers, entry.content, request)
+        response._limits = self.settings.limits
+        response.from_cache = True
+        response._on_unusable = lambda: store.discard(key, entry)
+        return response
+
+    # -- attempts -------------------------------------------------------------
+
     async def _retrying(self, request: Request) -> ResponseT:
         """Send a request, again if the retry policy says so."""
         policy = self.settings.retry
         number = 0
         while True:
             number += 1
-            attempt = _Attempt(number)
+            attempt = self._last = _Attempt(number)
             response: Optional[ResponseT] = None
             failure: Optional[TransportError] = None
             try:
@@ -579,6 +712,8 @@ class Sender(Generic[ResponseT]):
         start = clock.monotonic()
         outcome: Any = "failed"
         try:
+            if request.method not in SAFE_METHODS:
+                self._changed.add(request.url)
             try:
                 response = await self.operations.send(request)
             except TransportError as error:
@@ -586,6 +721,8 @@ class Sender(Generic[ResponseT]):
                 raise
             attempt.sent = self._sent = True
             outcome = response.status_code
+            if outcome in (404, 410):
+                self._changed.add(request.url)
             try:
                 self._tell(request, response, None, clock.monotonic() - start, attempt)
             except BaseException:
@@ -647,6 +784,12 @@ class Sender(Generic[ResponseT]):
                 if not isinstance(failure, Exception):
                     raise
                 raise HookFailed(failure) from None
+
+
+def _forget_all(store: Store, urls: Collection[str]) -> None:
+    """Forget the answers of the paths of some URLs."""
+    for url in urls:
+        store.forget(url)
 
 
 async def _release_quietly(response: BaseResponse) -> None:

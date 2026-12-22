@@ -37,11 +37,13 @@ _SERVICE_SETTINGS = (
     "deadline",
     "retry",
     "request_rate_limit",
+    "cache",
     "error_models",
 )
 _CLIENT_SETTINGS = (
     *_SERVICE_SETTINGS,
     "base_url",
+    "cache_size",
     "errors",
     "resend_body_to",
     "max_response_size",

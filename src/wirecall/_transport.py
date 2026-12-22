@@ -17,6 +17,10 @@ class Transport(Protocol):
     as soon as the headers have arrived, with the body left unread, and hands
     over the decompressed body as it arrives. It raises only exceptions of this
     library, also while the body is read.
+
+    One that keeps cookies and sends them back, or that passes requests to such a
+    transport, must have an attribute ``keeps_cookies = True``. Otherwise a `Cache`
+    could give one user the answers of another.
     """
 
     def send(self, request: Request) -> Response:

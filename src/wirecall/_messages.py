@@ -17,6 +17,7 @@ from collections.abc import (
     Iterable,
     Iterator,
 )
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast, overload
@@ -239,6 +240,14 @@ class BodyReader:
     _deadline: Optional[Deadline]
     _limits: Limits
     _shorten_timeout: Optional[Callable[[float], None]]
+    # Called once, when no more of the body will be read.
+    _on_end: Optional[Callable[[], None]] = None
+
+    def _ended(self) -> None:
+        """Mark it closed, and tell who wants to know."""
+        self._closed = True
+        if self._on_end is not None:
+            self._on_end()
 
     def describe(self) -> str:
         """Return the method and the URL, with secrets hidden."""
@@ -351,8 +360,10 @@ class BodyReader:
     async def _shut(self) -> None:
         """Release the connection, once."""
         if not self._closed:
-            self._closed = True
-            await self._release()
+            try:
+                self._ended()
+            finally:
+                await self._release()
 
 
 class BaseResponse(BodyReader):
@@ -365,6 +376,7 @@ class BaseResponse(BodyReader):
         status_code: The HTTP status.
         headers: The header fields.
         request: The request as it was sent, after authentication.
+        from_cache: Whether the body was kept from an earlier answer; see `Cache`.
     """
 
     def __init__(
@@ -373,6 +385,7 @@ class BaseResponse(BodyReader):
         self.status_code = status_code
         self.headers = Headers(headers)
         self.request = request or Request("GET", "http://unknown/")
+        self.from_cache = False
         self._content = None
         self._closed = False
         self._finished = False
@@ -387,6 +400,8 @@ class BaseResponse(BodyReader):
         # Set by a transport that had to shorten the read timeout.
         self._lift_timeout: Optional[Callable[[], None]] = None
         self._shorten_timeout = None
+        # Forgets the kept body of this response; see `_reading`.
+        self._on_unusable: Optional[Callable[[], None]] = None
 
     @property
     def url(self) -> str:
@@ -409,6 +424,19 @@ class BaseResponse(BodyReader):
         return self.request.describe()
 
     # -- body -----------------------------------------------------------------
+
+    @contextmanager
+    def _reading(self) -> Iterator[None]:
+        """Forget the kept body if it cannot be read as what it should be.
+
+        It may be the page of a proxy, and the next call may get a good one.
+        """
+        try:
+            yield
+        except Exception:
+            if self._on_unusable is not None:
+                self._on_unusable()
+            raise
 
     def _load(self) -> bytes:
         """Return the body, which must have been read."""
@@ -472,13 +500,14 @@ class BaseResponse(BodyReader):
         Raises:
             DecodeError: The body is not JSON.
         """
-        try:
-            return json.loads(self.content)
-        except (ValueError, RecursionError) as error:
-            # A body nested deeper than Python can follow is not usable JSON either.
-            raise DecodeError(
-                f"{self.describe()}: the body is not JSON: {error}", self
-            ) from error
+        with self._reading():
+            try:
+                return json.loads(self.content)
+            except (ValueError, RecursionError) as error:
+                # A body nested deeper than Python can follow is not usable either.
+                raise DecodeError(
+                    f"{self.describe()}: the body is not JSON: {error}", self
+                ) from error
 
     # -- result ---------------------------------------------------------------
 
@@ -912,7 +941,7 @@ class AsyncResponse(BaseResponse):
             if not release.settled.is_set() and not inside:
                 await self._wait_other(release)
             return
-        self._closed = True
+        self._ended()
         release = self._releasing = _Release(self)
         raw_error: Optional[BaseException] = None
         # A close of the response from inside its own release must not wait for it.

@@ -168,7 +168,7 @@ Settings
 
 The most specific value wins: `Client.with_options <wirecall.Client.with_options>`,
 then the decorator, the service, the client object and the client class. An
-endpoint declared with ``retry=None`` or ``auth=None`` keeps that in any case.
+endpoint declared with ``retry=None``, ``auth=None`` or ``cache=None`` keeps that in any case.
 
 .. code-block:: python
 
@@ -291,9 +291,11 @@ TLS, proxies and pool sizes belong to `wirecall.HttpxTransport`. Pass one to the
 client to configure it, and close it yourself. Asynchronous clients use
 `wirecall.AsyncHttpxTransport`, which also has a ``pool_timeout``; see :doc:`async`.
 
+.. _logging:
+
 Logging
 -------
 
-The ``wirecall`` logger writes one DEBUG line per attempt and one INFO line per
-retry, with secrets hidden and without bodies. The loggers of httpx2 are silent
+The ``wirecall`` logger writes one DEBUG line per attempt or answer from the cache, and one
+INFO line per retry, with secrets hidden and without bodies. The loggers of httpx2 are silent
 during these calls, because they would show full URLs.

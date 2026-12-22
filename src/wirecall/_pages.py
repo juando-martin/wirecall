@@ -620,6 +620,11 @@ class Loop(Generic[T]):
 
         If it raises, the loop has not moved, and asks for the same page again.
         """
+        with response._reading():
+            return self._receive(response)
+
+    def _receive(self, response: BaseResponse) -> Page[T]:
+        """Do the work of `receive`."""
         source, request = self._source, self._next
         assert request is not None
         style, label = source.style, source.label()

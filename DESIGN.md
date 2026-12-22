@@ -45,6 +45,7 @@ This is how version 0.7.0 works, and why.
 | [Answers that hide failures](design/implemented/partial-failures.md) | `PartialError`, for 207 and bulk endpoints |
 | [Waiters](design/implemented/waiters.md) | `wait_until()`: calling until a condition holds, with an interval, a deadline and `Retry-After` |
 | [Rate limiting](design/implemented/rate-limiting.md) | Waiting before sending in place of a 429: who counts what, pauses, and waits that are too long |
+| [Caching](design/implemented/caching.md) | Keeping the answers of `GET` requests: for how long, whose they are, and what a change forgets |
 | [Async clients](design/implemented/async.md) | How the async form differs from the sync one, streams, tokens and cancellation |
 | [Errors, logging, timeouts and settings](design/implemented/errors-and-settings.md) | Exceptions, hidden secrets, deadlines, and which setting wins |
 | [Generating clients from OpenAPI](design/implemented/openapi.md) | The command, what it writes and why, and its results with 13 public definitions |

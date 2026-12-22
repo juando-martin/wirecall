@@ -17,6 +17,7 @@ from ._auth import (
     RefreshingAuth,
 )
 from ._base import build_request, service
+from ._cache import Cache, CacheEntry, CacheInfo, cache_info, clear_cache
 from ._client import Client, Service
 from ._converter import (
     BaseConverter,
@@ -170,6 +171,9 @@ __all__ = [
     "Json",
     "JsonBody",
     "ByteStream",
+    "Cache",
+    "CacheEntry",
+    "CacheInfo",
     "Client",
     "ClientCredentials",
     "ClientError",
@@ -266,7 +270,9 @@ __all__ = [
     "__version__",
     "async_wait_until",
     "build_request",
+    "cache_info",
     "camel_case",
+    "clear_cache",
     "endpoint_of",
     "read_webhook",
     "service",
